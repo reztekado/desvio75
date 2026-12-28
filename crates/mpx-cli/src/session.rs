@@ -127,6 +127,7 @@ impl Options {
             },
             rds2: self.rds2,
             sca: sca.collect::<Result<_, _>>()?,
+            clock_ppm: 0.0,
         })
     }
 }
@@ -154,10 +155,15 @@ impl<'a> Session<'a> {
         kernels: Kernels,
         options: &'a Options,
         front_end: FrontEndConfig,
+        clock_ppm: f64,
     ) -> Result<Self, Error> {
+        let config = AnalyzerConfig {
+            clock_ppm,
+            ..options.config(front_end)?
+        };
         Ok(Self {
             options,
-            analyzer: Analyzer::new(kernels, &options.config(front_end)?),
+            analyzer: Analyzer::new(kernels, &config),
             adc: AdcMeter::default(),
             seconds: 0.0,
             last_report: 0.0,

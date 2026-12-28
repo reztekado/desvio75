@@ -62,7 +62,7 @@ impl RtlSdr {
 impl Tuner for RtlSdr {
     fn set_center(&mut self, frequency: f64) -> Result<(), Error> {
         // With a clock that is too fast, the tuner receives a frequency that is too high.
-        let frequency = frequency / (1.0 + self.ppm * 1e-6);
+        let frequency = corrected_frequency(frequency, self.ppm);
         Ok(self.device.set_frequency(frequency.round() as u32)?)
     }
 
@@ -144,4 +144,26 @@ pub fn select_gain(tuner: &mut dyn Tuner) -> Result<usize, Error> {
     tuner.set_gain(index)?;
     tuner.settle()?;
     Ok(index)
+}
+
+/// Frequency that a dongle must get to receive at `frequency`, if its clock has an error.
+fn corrected_frequency(frequency: f64, ppm: f64) -> f64 {
+    frequency / (1.0 + ppm * 1e-6)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A station at 100 MHz appeared 214 Hz too high with a clock error of -2.14 ppm.
+    #[test]
+    fn clock_error_has_the_correct_sign() {
+        let ppm = -2.14;
+        let real = |setting: f64| setting * (1.0 + ppm * 1e-6);
+        let (station, center) = (100e6, 99.7e6);
+        let without_correction = station - real(center) - 300e3;
+        assert!((without_correction - 213.4).abs() < 0.1);
+        let with_correction = station - real(corrected_frequency(center, ppm)) - 300e3;
+        assert!(with_correction.abs() < 1e-3);
+    }
 }

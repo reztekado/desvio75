@@ -167,6 +167,22 @@ fn wrong_pilot_frequency_is_measured() {
 }
 
 #[test]
+fn clock_error_corrects_the_pilot_frequency() {
+    let config = AnalyzerConfig {
+        clock_ppm: -2.0,
+        ..Default::default()
+    };
+    // A clock that is 2 ppm too slow shows the correct pilot at a frequency that is too high.
+    let mut mpx = station();
+    mpx.pilot = Some(Pilot {
+        frequency: 19_000.038,
+        deviation: 6750.0,
+    });
+    let frequency = measure_mpx(&config, &mpx, 3.0).pilot.frequency;
+    near("pilot frequency", frequency, 19e3, 0.001);
+}
+
+#[test]
 fn rds_without_lock() {
     let mut mpx = station();
     mpx.rds[0].frequency += 0.5;

@@ -82,7 +82,7 @@ pub fn run_file(arguments: &FileArguments, kernels: Kernels) -> Result<(), Error
         Box::new(file.map_err(|error| format!("{}: {error}", arguments.input))?)
     };
     let front_end = arguments.receiver.front_end()?;
-    let mut session = Session::new(kernels, &arguments.options, front_end)?;
+    let mut session = Session::new(kernels, &arguments.options, front_end, 0.0)?;
     let mut bytes = vec![0; BLOCK];
     loop {
         let count = read_block(&mut input, &mut bytes)?;
@@ -103,7 +103,7 @@ fn run_wav(path: &Path, arguments: &FileArguments, kernels: Kernels) -> Result<(
     let (full_scale, channel) = arguments.mpx.values()?;
     let mut file = MpxFile::open(path, full_scale, channel)?;
     show_bandwidth(file.bandwidth());
-    let mut session = Session::new(kernels, &arguments.options, FrontEndConfig::default())?;
+    let mut session = Session::new(kernels, &arguments.options, FrontEndConfig::default(), 0.0)?;
     loop {
         let block = file.read()?;
         let is_end = block.is_none() || session.is_complete();
@@ -126,7 +126,7 @@ pub fn run_sound_card(arguments: &SoundCardArguments, kernels: Kernels) -> Resul
     let device = arguments.device.as_deref();
     let mut card = SoundCard::open(device, arguments.rate, full_scale, channel)?;
     show_bandwidth(card.bandwidth());
-    let mut session = Session::new(kernels, &arguments.options, FrontEndConfig::default())?;
+    let mut session = Session::new(kernels, &arguments.options, FrontEndConfig::default(), 0.0)?;
     let mut reported = 0;
     loop {
         session.add_mpx_samples(&card.read()?);

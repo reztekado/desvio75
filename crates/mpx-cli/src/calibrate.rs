@@ -18,6 +18,14 @@ pub enum CalibrateCommand {
     Level(LevelArguments),
     /// Measure the clock error with a signal of a known frequency
     Frequency(FrequencyArguments),
+    /// Store a known clock error
+    Clock {
+        /// Clock error in ppm. A negative value is a clock that is too slow
+        #[arg(allow_negative_numbers = true)]
+        ppm: f64,
+        #[command(flatten)]
+        device: DeviceOptions,
+    },
     /// Show the stored calibration
     Show {
         /// Name of the profile. Usually, this is the serial number of the dongle
@@ -67,6 +75,7 @@ pub fn run(command: &CalibrateCommand, kernels: Kernels) -> Result<(), Error> {
     match command {
         CalibrateCommand::Level(arguments) => calibrate_level(arguments, kernels),
         CalibrateCommand::Frequency(arguments) => calibrate_frequency(arguments, kernels),
+        CalibrateCommand::Clock { ppm, device } => store_clock_error(*ppm, device),
         CalibrateCommand::Show { profile } => show(profile),
     }
 }
@@ -286,6 +295,20 @@ fn calibrate_frequency(arguments: &FrequencyArguments, kernels: Kernels) -> Resu
         profile.ppm = Some((ppm * 100.0).round() / 100.0);
         println!("Saved in {}.", profile.save(&name)?.display());
     }
+    Ok(())
+}
+
+fn store_clock_error(ppm: f64, device: &DeviceOptions) -> Result<(), Error> {
+    /// Dongles without a temperature-compensated clock can have errors of this size.
+    const MAX_PPM: f64 = 200.0;
+    if ppm.is_nan() || ppm.abs() > MAX_PPM {
+        return Err(format!("the clock error must be from -{MAX_PPM} to {MAX_PPM} ppm").into());
+    }
+    let name = device.profile_name()?;
+    let mut profile = Profile::load(&name)?;
+    profile.ppm = Some(ppm);
+    let path = profile.save(&name)?;
+    println!("Clock error {ppm} ppm saved in {}.", path.display());
     Ok(())
 }
 

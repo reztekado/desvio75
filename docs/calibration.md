@@ -49,8 +49,15 @@ mpx measure 100.0 --loss 10.2
 
 ## Clock error
 
-The RTL-SDR Blog V3 has a specified error of 1 ppm, which is 100 Hz at 100 MHz. If you have a signal
-with a more accurate frequency, you can measure the error:
+The clock error changes the carrier offset (1 ppm is 100 Hz at 100 MHz) and the measured pilot
+frequency. A clock that is too slow has a negative error, and stations appear at a frequency that is
+too high. If you know the error, store it. This example is for -2 ppm:
+
+```bash
+mpx calibrate clock -2
+```
+
+If you have a signal with a very accurate frequency, you can measure the error:
 
 ```bash
 mpx calibrate frequency 100.0

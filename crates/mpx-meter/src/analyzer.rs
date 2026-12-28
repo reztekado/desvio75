@@ -28,6 +28,9 @@ pub struct AnalyzerConfig {
     /// Also receives the three additional subcarriers of RDS2.
     pub rds2: bool,
     pub sca: Vec<ScaConfig>,
+    /// Error of the receiver clock in parts per million. A positive value is a clock that is too
+    /// fast. It corrects the measured pilot frequency.
+    pub clock_ppm: f64,
 }
 
 /// Results of all measurements. Deviations and frequencies are in Hz.
@@ -60,6 +63,7 @@ pub struct Analyzer {
     settling: usize,
     carrier: CarrierMeter,
     has_receiver: bool,
+    clock_ppm: f64,
     deviation: DeviationMeter,
     power: PowerMeter,
     pilot: PilotMeter,
@@ -81,6 +85,7 @@ impl Analyzer {
             settling: SETTLING_BLOCKS,
             carrier: CarrierMeter::new(BLOCK_LEN),
             has_receiver: false,
+            clock_ppm: config.clock_ppm,
             deviation: DeviationMeter::new(kernels, config.deviation),
             power: PowerMeter::new(),
             pilot: PilotMeter::new(kernels),
@@ -169,12 +174,15 @@ impl Analyzer {
     }
 
     pub fn report(&self) -> Report {
+        // With a clock that is too fast, all frequencies appear too low.
+        let mut pilot = self.pilot.report();
+        pilot.frequency *= 1.0 + self.clock_ppm * 1e-6;
         Report {
             carrier_offset: self.carrier.offset(),
             deviation: self.deviation.report(),
             statistics: self.deviation.statistics().clone(),
             power: self.power.report(),
-            pilot: self.pilot.report(),
+            pilot,
             stereo: self.stereo.report(),
             rds: self.rds.report(),
             rds2: self.rds2.iter().map(RdsReceiver::report).collect(),

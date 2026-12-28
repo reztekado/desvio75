@@ -51,10 +51,20 @@ impl DeviceOptions {
         Ok(found.swap_remove(position))
     }
 
-    /// Opens the dongle. Gives its profile and the name of the profile.
+    /// Name of the calibration profile for the selected dongle.
+    pub fn profile_name(&self) -> Result<String, Error> {
+        match (&self.profile, self.device.as_deref()) {
+            (Some(name), _) => Ok(name.clone()),
+            (None, Some(SIMULATOR)) => Ok(SIMULATOR.to_owned()),
+            (None, _) => Ok(self.find()?.serial),
+        }
+    }
+
+    /// Opens the dongle. Gives its profile and the name of the profile. The clock error `ppm`
+    /// replaces the value of the profile.
     pub fn open(&self, ppm: Option<f64>) -> Result<(Box<dyn Tuner>, Profile, String), Error> {
+        let name = self.profile_name()?;
         if self.device.as_deref() == Some(SIMULATOR) {
-            let name = self.profile.clone().unwrap_or_else(|| SIMULATOR.to_owned());
             let mpx = Preset::find("station")
                 .map(Preset::config)
                 .unwrap_or_default();
@@ -66,7 +76,6 @@ impl DeviceOptions {
             return Ok((Box::new(tuner), Profile::load(&name)?, name));
         }
         let info = self.find()?;
-        let name = self.profile.clone().unwrap_or_else(|| info.serial.clone());
         let profile = Profile::load(&name)?;
         let ppm = ppm.or(profile.ppm).unwrap_or(0.0);
         let mut tuner = RtlSdr::open(&info, ppm)?;
@@ -145,8 +154,9 @@ fn set_gain(tuner: &mut dyn Tuner, gain: &str) -> Result<usize, Error> {
 pub fn measure(arguments: &MeasureArguments, kernels: Kernels) -> Result<(), Error> {
     let frequency = valid_frequency(arguments.frequency)?;
     let front_end = arguments.receiver.front_end()?;
-    let mut session = Session::new(kernels, &arguments.options, front_end)?;
     let (mut tuner, profile, _) = arguments.device.open(arguments.ppm)?;
+    let ppm = arguments.ppm.or(profile.ppm).unwrap_or(0.0);
+    let mut session = Session::new(kernels, &arguments.options, front_end, ppm)?;
     tuner.set_center(frequency - front_end.carrier_offset)?;
     let index = set_gain(tuner.as_mut(), &arguments.gain)?;
     let gain = tuner.gains()[index];

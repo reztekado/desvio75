@@ -17,7 +17,7 @@ const PART_TIME: f64 = 5e-3;
 pub struct PilotReport {
     pub present: bool,
     pub deviation: f64,
-    /// Frequency in Hz, relative to the clock of the receiver.
+    /// Frequency in Hz.
     pub frequency: f64,
     /// Amplitude modulation of the pilot in percent. It shows multipath reception or clipping.
     pub am_percent: f64,
