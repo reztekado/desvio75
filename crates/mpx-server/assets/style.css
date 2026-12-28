@@ -102,6 +102,8 @@ header {
 .lamp.on::before { content: "● "; color: var(--good); }
 .lamp.alarm::before { content: "▲ "; color: var(--critical); }
 .lamp.alarm { border-color: var(--critical); color: var(--text); }
+.lamp.alarm.warning { border-color: var(--warning); }
+.lamp.alarm.warning::before { color: var(--warning); }
 #controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
 #controls select { padding: 5px 4px; }
 #controls label { white-space: nowrap; color: var(--muted); }
@@ -180,6 +182,7 @@ footer {
 .meter .zone { background: var(--zone); }
 .meter .amount { background: var(--series-1); border-radius: 0 4px 4px 0; }
 .meter .over { background: var(--critical); }
+.meter[data-state="warning"] .over { background: var(--warning); }
 .meter .needle { width: 4px; margin-left: -2px; background: var(--series-1); border-radius: 2px; }
 .meter .hold { width: 2px; background: var(--text); }
 .meter .scale { grid-column: 1; color: var(--muted); font-size: 12px; }
@@ -285,7 +288,6 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .reading[data-state="good"] .value { color: var(--lit); }
 .reading[data-state="warning"] .value { color: var(--warning-text); }
 .reading[data-state="critical"] .value { color: var(--critical-text); }
-.reading:is([data-state="warning"], [data-state="critical"]) .name::after { content: "▲"; color: var(--warning-text); }
 @container (max-width: 440px) { .reading .name small { display: none; } }
 .loudness { flex: 1; display: flex; gap: 6px; min-height: 0; }
 .loudness .levels { flex: 4; display: flex; flex-direction: column; gap: 3px; min-width: 0; }

@@ -3,6 +3,8 @@
 import { Afterglow, Plot, VectorScope, Waterfall, element } from "/charts.js";
 
 const FULL_DEVIATION = 75e3;
+/** Full deviation and the measurement uncertainty of 2 kHz in ITU-R SM.1268. */
+const SURE_EXCESS = 77e3;
 const STREAMS = { rf: 1, spectrum: 2, scope: 3, vector: 4, mask: 5 };
 const PROGRAM_TYPES = [
   "", "News", "Current affairs", "Information", "Sport", "Education", "Drama", "Culture",
@@ -174,6 +176,7 @@ function showHeader() {
     data?.pi != null && `PI ${data.pi.toString(16).toUpperCase().padStart(4, "0")}`,
     data?.pty != null && PROGRAM_TYPES[data.pty],
   ].filter(Boolean).join(" · ");
+  const highest = report && Math.max(report.deviation.positive, report.deviation.negative);
   const lamps = [
     ["Carrier", report?.reflection?.carrier_present],
     ["Stereo", report?.pilot.present],
@@ -181,13 +184,13 @@ function showHeader() {
     ["TP", data?.traffic_program],
     ["TA", data?.traffic_announcement],
     [data?.music === false ? "Speech" : "Music", data?.music != null],
-    [`> ${limitText(FULL_DEVIATION)}`, report && Math.max(report.deviation.positive, report.deviation.negative) > FULL_DEVIATION, true],
-    ["Converter limit", report?.input.clipped_percent > 0, true],
-    ["Audio clipping", app.audio.some((audio) => audio?.is_clipped), true],
-    ["Lost samples", report?.input.lost_seconds > 0, true],
+    [`> ${limitText(FULL_DEVIATION)}`, highest > FULL_DEVIATION, deviationState(highest)],
+    ["Converter limit", report?.input.clipped_percent > 0, "critical"],
+    ["Audio clipping", app.audio.some((audio) => audio?.is_clipped), "critical"],
+    ["Lost samples", report?.input.lost_seconds > 0, "critical"],
   ];
   byId("lamps").replaceChildren(...lamps.map(([name, on, alarm]) =>
-    element("li", { className: `lamp ${alarm ? "fault" : ""} ${on ? (alarm ? "alarm" : "on") : ""}`, textContent: name })));
+    element("li", { className: `lamp ${alarm ? "fault" : ""} ${on ? (alarm ? `alarm ${alarm}` : "on") : ""}`, textContent: name })));
   byId("run").textContent = state?.running ? "■ Stop" : "▶ Start";
   byId("play").textContent = state?.listening ? "■ Mute" : "▶ Listen";
   byId("play").setAttribute("aria-pressed", String(Boolean(state?.listening)));
@@ -316,18 +319,28 @@ const legend = (...entries) => element("div", { className: "legend" }, ...entrie
   return element("span", {}, key, name);
 }));
 
-/** Table with changing values. Each row is [name, function of the report, true for text]. */
+/** Clock of the station: "2026-12-28T20:03-03:00" is "2026-12-28 20:03 (UTC−3)". */
+const clockText = (time) => time && time.replace(/^(.+)T(.+)([+-])(\d\d):(\d\d)$/, (_, date, clock, sign, hours, minutes) => {
+  const offset = `${Number(hours)}${minutes === "00" ? "" : `:${minutes}`}`;
+  return `${date} ${clock} (UTC${offset === "0" ? "" : (sign === "-" ? "−" : "+") + offset})`;
+});
+const clockTitle = (time) => `Clock of the station (RDS)${time ? `: ${time}` : ""}`;
+
+/** Table with changing values. Each row is [name, function of the report, true for text, function for the tooltip]. */
 class Values {
   constructor(rows) {
-    this.rows = rows.map(([name, read, isText]) => {
+    this.rows = rows.map(([name, read, isText, title]) => {
       const cell = element("td", { className: isText ? "text" : "", textContent: "–" });
-      return { cell, read, node: element("tr", {}, element("th", { textContent: name }), cell) };
+      return { cell, read, title, node: element("tr", {}, element("th", { textContent: name }), cell) };
     });
     this.node = element("table", {}, element("tbody", {}, ...this.rows.map((row) => row.node)));
   }
 
   show(report) {
-    for (const { cell, read } of this.rows) cell.textContent = read(report) || "–";
+    for (const { cell, read, title } of this.rows) {
+      cell.textContent = read(report) || "–";
+      if (title) cell.title = title(report);
+    }
   }
 }
 
@@ -374,6 +387,7 @@ class Meter {
     }
     this.hold.hidden = hold === undefined || !valid;
     if (!this.hold.hidden) this.hold.style.left = `calc(${this.part(hold)}% - 2px)`;
+    this.node.dataset.state = state;
     this.status.className = `status ${valid ? state : ""}`;
     this.status.textContent = valid ? text : "No value";
   }
@@ -387,7 +401,10 @@ const rdsPhaseError = (phase) => {
   const distance = Math.abs(phase);
   return Math.min(distance, 90 - distance);
 };
-const within = (ok, good, bad, state = "warning") => (ok ? ["good", good] : [state, bad]);
+/** Between the limit and the limit with the uncertainty, it is not sure that the station has too much deviation. */
+const deviationState = (peak) => (peak <= FULL_DEVIATION ? "good" : peak <= SURE_EXCESS ? "warning" : "critical");
+const DEVIATION_RESULTS = { good: "Below the limit", warning: "Not sure (± 2 kHz)", critical: "Above the limit" };
+const within = (ok, good, bad) => (ok ? ["good", good] : ["warning", bad]);
 const historyColumns = (points, key, scale = 1) =>
   points.map((point) => (point[key] === null ? NaN : point[key] * scale));
 
@@ -447,7 +464,7 @@ function overview() {
       ["Positive peak", d("positive")], ["Negative peak", d("negative")],
       ["Average of the peaks", d("average")], ["Lowest peak", d("minimum")], ["Highest since reset", d("hold")],
       [`Blocks above ${limitText(FULL_DEVIATION)}`, (r) => String(r.statistics.overshoots)],
-      [`Samples above ${limitText(77e3)}`, (r) => `${((100 * r.statistics.samples_above_limit) / Math.max(1, r.statistics.samples)).toFixed(6)}%`],
+      [`Samples above ${limitText(SURE_EXCESS)}`, (r) => `${((100 * r.statistics.samples_above_limit) / Math.max(1, r.statistics.samples)).toFixed(6)}%`],
       ["MPX power, 1 s", (r) => `${number(r.power.one_second, 2)} dBr`],
       ["MPX power, maximum", (r) => `${number(r.power.maximum, 2)} dBr`],
     ])],
@@ -496,7 +513,7 @@ function overview() {
       const { deviation: dev, statistics, power: p, pilot, rds, stereo, reflection } = r;
       const known = r.carrier_offset !== null;
       meters.deviation.show(known ? inUnit(dev.peak) : null,
-        within(dev.peak <= FULL_DEVIATION, "Below the limit", "Above the limit", "critical"), inUnit(dev.hold));
+        [deviationState(dev.peak), DEVIATION_RESULTS[deviationState(dev.peak)]], inUnit(dev.hold));
       const window = p.window_seconds < 60 ? `Only ${p.window_seconds} s available` : "Below the limit";
       meters.power.show(p.sixty_seconds, within(p.sixty_seconds <= app.state.settings.power_limit_db + 0.2, window, "Above the limit"));
       const pilotOk = pilot.deviation >= 6e3 && pilot.deviation <= 7.5e3;
@@ -581,7 +598,7 @@ function monitor() {
   const cell = (className, title = "") => element("div", { className: `cell ${className}`, title, textContent: "–" });
   const station = {
     frequency: cell("frequency", "Frequency in MHz"), ps: cell("ps", "Station name (PS)"), pi: cell("pi", "Program identification (PI)"),
-    text: cell("text", "RadioText"), pty: cell("pty", "Program type (PTY)"), clock: cell("clock", "Clock of the station (RDS)"),
+    text: cell("text", "RadioText"), pty: cell("pty", "Program type (PTY)"), clock: cell("clock"),
     errors: cell("errors", "RDS blocks with errors"),
   };
   const flag = (name, title, read) => ({ node: element("div", { className: "cell flag", title, textContent: name }), read });
@@ -680,7 +697,8 @@ function monitor() {
       station.pi.textContent = d.pi === null ? "–" : d.pi.toString(16).toUpperCase().padStart(4, "0");
       station.text.textContent = d.radio_text?.trim() || "–";
       station.pty.textContent = d.pty === null ? "–" : PROGRAM_TYPES[d.pty] || "No program type";
-      station.clock.textContent = d.clock_time ?? "–";
+      station.clock.textContent = clockText(d.clock_time) ?? "–";
+      station.clock.title = clockTitle(d.clock_time);
       station.errors.textContent = rds.block_error_rate === null ? "–" : `${number(100 * rds.block_error_rate)}%`;
       for (const { node: lamp, read } of Object.values(flags)) lamp.classList.toggle("on", Boolean(read(r)));
 
@@ -695,7 +713,7 @@ function monitor() {
       const range = (value, min, max) => (value >= min && value <= max ? "good" : "warning");
       tiles.power.show(signed(power.sixty_seconds, 1), power.sixty_seconds === null ? "" : power.sixty_seconds <= limit ? "good" : "warning");
       tiles.modulation.show(known ? `${number(inUnit(dev.positive), 0)} ${number(inUnit(dev.negative), 0)}` : "–",
-        !known ? "" : Math.max(dev.positive, dev.negative) <= FULL_DEVIATION ? "good" : "critical");
+        known ? deviationState(Math.max(dev.positive, dev.negative)) : "");
       tiles.pilot.show(pilot.present ? number(inUnit(pilot.deviation)) : "–", pilot.present ? range(pilot.deviation, 6e3, 7.5e3) : "");
       tiles.rds.show(rds.status === "none" ? "–" : number(inUnit(rds.deviation)), rds.status === "none" ? "" : range(rds.deviation, 1e3, 7.5e3));
       tiles.channels.show(["left", "right"].map((key) => number(inUnit(stereo[key].peak), 0)).join(" "));
@@ -895,7 +913,7 @@ function statistics() {
   const carriers = new Plot({ x: minutesAxis(), y: deviationAxis(small), unit: name, xUnit: "min" });
   const percent = (value) => (value >= 0.01 ? String(value) : value.toExponential(0));
   const exceedance = new Plot({ x: deviationAxis(large), y: { min: 1e-5, max: 100, log: true, label: "Samples above (%)", format: percent }, unit: "% of the samples", xUnit: name });
-  exceedance.lines = [{ x: inUnit(77e3), name: limitText(77e3) }, { y: 1e-4, name: "0.0001%" }];
+  exceedance.lines = [{ x: inUnit(SURE_EXCESS), name: limitText(SURE_EXCESS) }, { y: 1e-4, name: "0.0001%" }];
   const peaks = new Plot({ x: { min: 0, max: large, label: `Peak deviation in 50 ms (${name})` }, y: { min: 0, max: 10, label: "Blocks (%)" }, unit: "% of the blocks", xUnit: name });
   peaks.lines = [limit];
   const status = element("div", { className: "status big" });
@@ -926,7 +944,7 @@ function statistics() {
       status.className = `status big ${!s.samples ? "" : fraction > 1e-6 ? "critical" : complete ? "good" : ""}`;
       status.textContent = !s.samples ? "The measurement starts…"
         : fraction > 1e-6 ? "Above the limit" : complete ? "Within the limit" : "Within the limit until now";
-      detail.textContent = `${(100 * fraction).toFixed(6)}% of the samples above ${limitText(77e3)} (limit 0.0001%) · `
+      detail.textContent = `${(100 * fraction).toFixed(6)}% of the samples above ${limitText(SURE_EXCESS)} (limit 0.0001%) · `
         + `Highest peak ${withUnit(s.maximum)} · Time ${duration(s.seconds)}${complete ? "" : " (15 minutes are necessary)"}`;
       let above = 0;
       const share = [...s.sample_histogram].reverse().map((count) => (above += count)).reverse();
@@ -960,7 +978,7 @@ function rds() {
     ["Decoder identification", flags, true],
     ["Alternative frequencies", data((d) => d.alternative_frequencies.map((f) => (f / 10).toFixed(1)).join(", ")), true],
     ["Extended country code", data((d) => d.ecc !== null && hex(d.ecc).slice(2)), true],
-    ["Clock", data((d) => d.clock_time), true],
+    ["Clock", data((d) => clockText(d.clock_time)), true, data((d) => clockTitle(d.clock_time))],
     ["Other networks", data((d) => Object.entries(d.other_networks).map(([pi, n]) => `${hex(Number(pi))} ${n.name}`).join(", ")), true],
     ["Applications", data((d) => Object.entries(d.applications).map(([group, id]) => `${group}: ${hex(id)}`).join(", ")), true],
     ["Traffic message channel", data((d) => yesNo(d.traffic_message_channel)), true],

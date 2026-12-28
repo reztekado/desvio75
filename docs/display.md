@@ -59,7 +59,10 @@ the SCA subcarriers stay in kHz.
 - **Top:** carrier to noise ratio, input level (only after a calibration) and converter peak, the frequency
   and the RDS data. Lit flags are on: TP, TA, MS (music), ST (stereo), AH (artificial head) and CMP
   (compressed). The percentage shows the RDS blocks with errors.
-- **Numbers:** green is in the limits. Yellow or red with a ▲ is outside the limits.
+- **Numbers:** green is in the limits, and yellow is outside the limits.
+- **Deviation:** the measurement uncertainty in ITU-R SM.1268 is 2 kHz. Thus the deviation and the lamp
+  *> 75 kHz* are yellow from 75 to 77 kHz: it is not sure that the station has too much deviation. They
+  are red only above 77 kHz.
 - **Level bars:** RMS of L and R after the de-emphasis. The line is the peak without de-emphasis. 0 dB is
   75 kHz deviation.
 - **RF spectrum:** the full range of the receiver. Click on a station to tune to it. The bright part is the
