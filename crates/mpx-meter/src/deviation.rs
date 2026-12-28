@@ -5,7 +5,7 @@ use crate::{BLOCKS_PER_SECOND, FULL_DEVIATION};
 use mpx_dsp::Kernels;
 use mpx_dsp::filter::LowPass;
 use mpx_dsp::fir::{Fir, Interpolator};
-use mpx_dsp::frontend::{MPX_RATE, peak_interpolator};
+use mpx_dsp::frontend::{MPX_BANDWIDTH, MPX_RATE, peak_interpolator};
 use serde::{Deserialize, Serialize};
 
 /// 75 kHz and the measurement uncertainty of 2 kHz.
@@ -47,12 +47,42 @@ impl PeakResponse {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct DeviationConfig {
     pub response: PeakResponse,
-    /// Measures only the components to 60 kHz. This removes a large part of the receiver
-    /// noise, but also subcarriers above RDS.
-    pub limit_to_60_khz: bool,
+    /// Highest frequency in Hz that the measurement includes. A low value removes a large part of
+    /// the receiver noise, but also the subcarriers above it. [`Self::MAX_BANDWIDTH`] is the full
+    /// MPX signal, without a filter.
+    pub bandwidth: f64,
+}
+
+impl DeviationConfig {
+    /// Includes RDS at 57 kHz.
+    pub const MIN_BANDWIDTH: f64 = 60e3;
+    pub const MAX_BANDWIDTH: f64 = MPX_BANDWIDTH;
+    /// Distance from the end of the flat range to the full attenuation.
+    const TRANSITION: f64 = 6e3;
+
+    fn filter(&self, kernels: Kernels) -> Option<Fir> {
+        (self.bandwidth < Self::MAX_BANDWIDTH).then(|| {
+            let low_pass = LowPass {
+                sample_rate: MPX_RATE,
+                pass: self.bandwidth,
+                stop: self.bandwidth + Self::TRANSITION,
+                attenuation: 90.0,
+            };
+            Fir::new(kernels, &low_pass.design())
+        })
+    }
+}
+
+impl Default for DeviationConfig {
+    fn default() -> Self {
+        Self {
+            response: PeakResponse::default(),
+            bandwidth: Self::MAX_BANDWIDTH,
+        }
+    }
 }
 
 /// Peak detector with a short attack time and a long release time.
@@ -200,19 +230,9 @@ pub struct DeviationMeter {
 
 impl DeviationMeter {
     pub fn new(kernels: Kernels, config: DeviationConfig) -> Self {
-        let filter = config.limit_to_60_khz.then(|| {
-            let taps = LowPass {
-                sample_rate: MPX_RATE,
-                pass: 60e3,
-                stop: 66e3,
-                attenuation: 90.0,
-            }
-            .design();
-            Fir::new(kernels, &taps)
-        });
         Self {
             kernels,
-            filter,
+            filter: config.filter(kernels),
             filtered: Vec::new(),
             interpolator: peak_interpolator(kernels),
             fine: Vec::new(),

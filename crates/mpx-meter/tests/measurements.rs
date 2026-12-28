@@ -275,7 +275,7 @@ fn peak_detector_reads_tones_correctly() {
             let config = AnalyzerConfig {
                 deviation: DeviationConfig {
                     response,
-                    limit_to_60_khz: false,
+                    ..Default::default()
                 },
                 ..Default::default()
             };
@@ -298,22 +298,47 @@ fn peak_detector_reads_tones_correctly() {
 }
 
 #[test]
+fn deviation_includes_only_the_selected_frequencies() {
+    let peak = |bandwidth, frequency| {
+        let config = AnalyzerConfig {
+            deviation: DeviationConfig {
+                bandwidth,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let report = measure_mpx(&config, &mono(frequency, 100.0), 3.0);
+        report.deviation.positive
+    };
+    for bandwidth in [60e3, 75e3, 99e3, DeviationConfig::MAX_BANDWIDTH] {
+        let name = format!("tone at the end of {bandwidth} Hz");
+        let tolerance = 0.002 * FULL_DEVIATION;
+        near(&name, peak(bandwidth, bandwidth), FULL_DEVIATION, tolerance);
+    }
+    for bandwidth in [60e3, 75e3, 90e3] {
+        let name = format!("tone above {bandwidth} Hz");
+        near(&name, peak(bandwidth, bandwidth + 6.5e3), 0.0, 10.0);
+    }
+}
+
+#[test]
 fn slow_detector_decreases_the_effect_of_noise() {
-    let peak = |response, limit_to_60_khz| {
+    let peak = |response, bandwidth| {
         let config = AnalyzerConfig {
             deviation: DeviationConfig {
                 response,
-                limit_to_60_khz,
+                bandwidth,
             },
             ..Default::default()
         };
         let report = measure(&with_noise(20.0), &config, &mono(1e3, 100.0), 3.0);
         report.deviation.peak / PERCENT
     };
-    let instant = peak(PeakResponse::Instant, false);
-    let us125 = peak(PeakResponse::Us125, false);
-    let ms1 = peak(PeakResponse::Ms1, false);
-    let filtered = peak(PeakResponse::Us125, true);
+    let full = DeviationConfig::MAX_BANDWIDTH;
+    let instant = peak(PeakResponse::Instant, full);
+    let us125 = peak(PeakResponse::Us125, full);
+    let ms1 = peak(PeakResponse::Ms1, full);
+    let filtered = peak(PeakResponse::Us125, 60e3);
     println!("C/N 20 dB: {instant:.1}%, {us125:.1}%, {ms1:.1}%, to 60 kHz {filtered:.1}%");
     assert!(instant > us125 && us125 > ms1 && us125 > filtered);
 }

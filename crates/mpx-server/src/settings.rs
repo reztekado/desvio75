@@ -50,7 +50,8 @@ pub struct Settings {
     pub mpx_channel: usize,
     pub deemphasis: Deemphasis,
     pub peak_response: PeakResponse,
-    pub limit_60khz: bool,
+    /// Highest frequency that the deviation measurement includes.
+    pub deviation_bandwidth_khz: f64,
     pub practical_rds: bool,
     pub rds2: bool,
     pub sca_khz: Vec<f64>,
@@ -106,7 +107,7 @@ impl Default for Settings {
             mpx_channel: 0,
             deemphasis: Deemphasis::default(),
             peak_response: PeakResponse::default(),
-            limit_60khz: false,
+            deviation_bandwidth_khz: DeviationConfig::MAX_BANDWIDTH / 1e3,
             practical_rds: false,
             rds2: false,
             sca_khz: Vec::new(),
@@ -130,6 +131,12 @@ impl Settings {
         };
         in_range("the frequency in MHz", self.frequency_mhz, 24.0, 1700.0)?;
         self.front_end().check()?;
+        in_range(
+            "the highest frequency for the deviation in kHz",
+            self.deviation_bandwidth_khz,
+            DeviationConfig::MIN_BANDWIDTH / 1e3,
+            DeviationConfig::MAX_BANDWIDTH / 1e3,
+        )?;
         in_range(
             "the audio low-pass filter in kHz",
             self.monitor().low_pass / 1e3,
@@ -207,7 +214,7 @@ impl Settings {
         AnalyzerConfig {
             deviation: DeviationConfig {
                 response: self.peak_response,
-                limit_to_60_khz: self.limit_60khz,
+                bandwidth: self.deviation_bandwidth_khz * 1e3,
             },
             deemphasis: self.deemphasis,
             rds: RdsConfig {
@@ -231,12 +238,13 @@ mod tests {
     #[test]
     fn wrong_values_are_rejected() {
         assert!(Settings::default().check().is_ok());
-        let wrong: [fn(&mut Settings); 9] = [
+        let wrong: [fn(&mut Settings); 10] = [
             |s| s.frequency_mhz = f64::NAN,
             |s| s.frequency_mhz = 5.0,
             |s| s.bandwidth_khz = 1000.0,
             |s| s.offset_khz = 900.0,
             |s| s.audio.low_pass_khz = Some(30.0),
+            |s| s.deviation_bandwidth_khz = 50.0,
             |s| s.power_limit_db = 20.0,
             |s| s.audio.full_scale_khz = 0.0,
             |s| s.sca_khz = vec![20.0],

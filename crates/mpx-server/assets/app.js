@@ -1116,8 +1116,9 @@ function receiver() {
 }
 
 /** Field of a form with an optional explanation. */
+/** `name` is a text or a list of texts and nodes. */
 const field = (name, input, help) => element("div", { className: "field" },
-  element("label", { textContent: name, htmlFor: input.id }), input, ...(help ? [element("small", { textContent: help })] : []));
+  element("label", { htmlFor: input.id }, ...[name].flat()), input, ...(help ? [element("small", { textContent: help })] : []));
 
 const numberInput = (id, value, onchange) => element("input", { id, type: "number", step: "any", value: value ?? "", onchange });
 
@@ -1248,6 +1249,14 @@ function settings() {
   const numeric = (key, value, step = "any") => add(key,
     element("input", { type: "number", step, value: value ?? "" }), (input) => (input.value === "" ? null : Number(input.value)));
   const check = (key, value) => add(key, element("input", { type: "checkbox", checked: value }), (input) => input.checked);
+  /** Slider. The label shows its value as the text `describe(value)`. */
+  const slider = (key, name, { min, max, step }, value, describe, help) => {
+    const input = add(key, element("input", { type: "range", min, max, step, value }), ({ value: text }) => Number(text));
+    const shown = element("output", { htmlFor: input.id });
+    input.oninput = () => { shown.textContent = describe(Number(input.value)); };
+    input.oninput();
+    return field([name, shown], input, help);
+  };
   const string = (key, value) => add(key, element("input", { value: value ?? "" }), (input) => input.value.trim() || null);
   /** The active device is in the list, also if it is not connected. */
   const deviceOptions = (list, current, first) => {
@@ -1275,7 +1284,9 @@ function settings() {
       card("Measurement",
         field("De-emphasis", choice("deemphasis", [["Us50", "50 µs"], ["Us75", "75 µs"]], s.deemphasis), "50 µs: Europe and most countries. 75 µs: America."),
         field("Peak detector", choice("peak_response", [["Instant", "Instant (true peak)"], ["Us125", "125 µs"], ["Us250", "250 µs"], ["Us500", "500 µs"], ["Ms1", "1 ms"]], s.peak_response)),
-        field("Measure deviation only to 60 kHz", check("limit_60khz", s.limit_60khz), "Decreases the effect of noise"),
+        slider("deviation_bandwidth_khz", "Measure deviation up to ", { min: 60, max: 100, step: 1 }, s.deviation_bandwidth_khz,
+          (khz) => (khz < 100 ? `${khz} kHz` : "100 kHz (no filter)"),
+          "A lower value decreases the effect of noise, but removes the subcarriers above it. 60 kHz includes RDS. For a test of the limit, use 100 kHz."),
         field("MPX power limit (dBr)", numeric("power_limit_db", s.power_limit_db),
           "ITU-R BS.412: 0 dBr. This changes only the limit in the display, not the measured value."),
         field("RDS crest factor", choice("practical_rds", [[false, "1.444 (standard)"], [true, "1.51 (real encoders)"]], s.practical_rds)),

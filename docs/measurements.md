@@ -17,6 +17,10 @@ The mean frequency of the demodulated signal. The accuracy is that of the receiv
 - **Detector:** the default is `instant`, which shows the true peaks. The slower detectors
   (125 µs to 1 ms) decrease the effect of noise. They read a single tone correctly, but they read
   the short peaks of a stereo signal too low.
+- **Highest frequency:** the slider *Measure deviation up to* sets it from 60 to 100 kHz. The default
+  is 100 kHz, the full MPX signal without a filter. A lower value decreases the effect of noise, but
+  it also removes the subcarriers above it. 60 kHz includes RDS. The slider changes the readings, the
+  true peaks and the statistics.
 - **Statistics:** ITU-R SM.1268-5 permits that 0.0001% of the samples are above 77 kHz (75 kHz and
   2 kHz of uncertainty). The measurement must have a duration of 15 minutes or more.
 
