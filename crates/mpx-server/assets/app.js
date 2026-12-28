@@ -5,6 +5,8 @@ import { Afterglow, Plot, VectorScope, Waterfall, element } from "/charts.js";
 const FULL_DEVIATION = 75e3;
 /** Full deviation and the measurement uncertainty of 2 kHz in ITU-R SM.1268. */
 const SURE_EXCESS = 77e3;
+/** Highest frequency in kHz that the deviation can include. At this value, there is no filter. */
+const FULL_BANDWIDTH_KHZ = 100;
 const STREAMS = { rf: 1, spectrum: 2, scope: 3, vector: 4, mask: 5 };
 const PROGRAM_TYPES = [
   "", "News", "Current affairs", "Information", "Sport", "Education", "Drama", "Culture",
@@ -622,9 +624,10 @@ function monitor() {
 
   const tile = (name, unit, className, title) => {
     const value = element("div", { className: "cell value", textContent: "–" });
+    const note = element("small", { className: "note" });
     const node = element("div", { className: `reading ${className}`, title },
-      element("div", { className: "cell name" }, name, element("small", { textContent: unit })), value);
-    return { show(text, state = "") { value.textContent = text; node.dataset.state = state; } , node };
+      element("div", { className: "cell name" }, name, element("small", { textContent: unit })), value, note);
+    return { note, show(text, state = "") { value.textContent = text; node.dataset.state = state; } , node };
   };
   const tiles = {
     power: tile("Power", "dBr", "", "MPX power in 60 s"),
@@ -679,6 +682,8 @@ function monitor() {
     node,
     state({ settings, view }, changed) {
       if (changed) Object.values(traces).forEach((trace) => trace.reset());
+      const khz = settings.deviation_bandwidth_khz;
+      tiles.modulation.note.textContent = khz < FULL_BANDWIDTH_KHZ ? `up to ${khz} kHz` : "";
       station.frequency.textContent = number(settings.frequency_mhz, 2).replace(/0$/, "");
       const isMpx = { spectrum: view.spectrum_signal === "mpx", scope: view.scope_signal === "mpx" };
       names.spectrum.replaceChildren(select("Spectrum", SIGNALS, view.spectrum_signal, (spectrum_signal) => { traces.multiplex.reset(); changeView({ spectrum_signal }); }));
@@ -1302,8 +1307,8 @@ function settings() {
       card("Measurement",
         field("De-emphasis", choice("deemphasis", [["Us50", "50 µs"], ["Us75", "75 µs"]], s.deemphasis), "50 µs: Europe and most countries. 75 µs: America."),
         field("Peak detector", choice("peak_response", [["Instant", "Instant (true peak)"], ["Us125", "125 µs"], ["Us250", "250 µs"], ["Us500", "500 µs"], ["Ms1", "1 ms"]], s.peak_response)),
-        slider("deviation_bandwidth_khz", "Measure deviation up to ", { min: 60, max: 100, step: 1 }, s.deviation_bandwidth_khz,
-          (khz) => (khz < 100 ? `${khz} kHz` : "100 kHz (no filter)"),
+        slider("deviation_bandwidth_khz", "Measure deviation up to ", { min: 60, max: FULL_BANDWIDTH_KHZ, step: 1 }, s.deviation_bandwidth_khz,
+          (khz) => `${khz} kHz${khz < FULL_BANDWIDTH_KHZ ? "" : " (no filter)"}`,
           "A lower value decreases the effect of noise, but removes the subcarriers above it. 60 kHz includes RDS. For a test of the limit, use 100 kHz."),
         field("MPX power limit (dBr)", numeric("power_limit_db", s.power_limit_db),
           "ITU-R BS.412: 0 dBr. This changes only the limit in the display, not the measured value."),

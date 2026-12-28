@@ -62,7 +62,7 @@ the SCA subcarriers stay in kHz.
 - **Numbers:** green is in the limits, and yellow is outside the limits.
 - **Deviation:** the measurement uncertainty in ITU-R SM.1268 is 2 kHz. Thus the deviation and the lamp
   *> 75 kHz* are yellow from 75 to 77 kHz: it is not sure that the station has too much deviation. They
-  are red only above 77 kHz.
+  are red only above 77 kHz. If *Measure deviation up to* is below 100 kHz, its value is below the numbers.
 - **Level bars:** RMS of L and R after the de-emphasis. The line is the peak without de-emphasis. 0 dB is
   75 kHz deviation.
 - **RF spectrum:** the full range of the receiver. Click on a station to tune to it. The bright part is the

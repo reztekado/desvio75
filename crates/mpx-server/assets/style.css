@@ -280,11 +280,13 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 
 .panel.numbers { gap: 6px; }
 .readings { flex: 1.5; display: flex; gap: 6px; min-height: 0; }
-.reading { flex: 1; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.reading { position: relative; flex: 1; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .reading.wide { flex: 1.45; }
 .reading .name { font-size: clamp(11px, 2.3cqw, 16px); gap: 5px; padding: 2px 4px; white-space: pre; }
 .reading .name small { color: var(--muted); font-size: .85em; }
 .reading .value { flex: 1; padding: 0 2px; font-size: clamp(16px, min(21cqh, 5.8cqw), 60px); font-variant-numeric: tabular-nums; }
+/* The note is above the empty part of the value, thus it does not move the numbers. */
+.reading .note { position: absolute; inset: auto 0 4px; text-align: center; font-size: clamp(10px, min(5cqh, 1.9cqw), 14px); color: var(--muted); }
 .reading[data-state="good"] .value { color: var(--lit); }
 .reading[data-state="warning"] .value { color: var(--warning-text); }
 .reading[data-state="critical"] .value { color: var(--critical-text); }
