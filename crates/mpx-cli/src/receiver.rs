@@ -51,6 +51,11 @@ impl DeviceOptions {
         Ok(found.swap_remove(position))
     }
 
+    /// True for the simulated dongle.
+    pub fn is_simulator(&self) -> bool {
+        self.device.as_deref() == Some(SIMULATOR)
+    }
+
     /// Name of the calibration profile for the selected dongle.
     pub fn profile_name(&self) -> Result<String, Error> {
         match (&self.profile, self.device.as_deref()) {
@@ -64,7 +69,7 @@ impl DeviceOptions {
     /// replaces the value of the profile.
     pub fn open(&self, ppm: Option<f64>) -> Result<(Box<dyn Tuner>, Profile, String), Error> {
         let name = self.profile_name()?;
-        if self.device.as_deref() == Some(SIMULATOR) {
+        if self.is_simulator() {
             let mpx = Preset::find("station")
                 .map(Preset::config)
                 .unwrap_or_default();
@@ -159,10 +164,15 @@ pub fn measure(arguments: &MeasureArguments, kernels: Kernels) -> Result<(), Err
     // The signal processing corrects the difference to the real frequency of the tuner.
     let center = tuner.set_center(frequency - front_end.carrier_offset)?;
     front_end.carrier_offset = frequency - center;
+    front_end.correct_rtl_filter = !arguments.device.is_simulator();
     let mut session = Session::new(kernels, &arguments.options, front_end, ppm)?;
     let index = set_gain(tuner.as_mut(), &arguments.gain)?;
     let gain = tuner.gains()[index];
-    eprintln!("{} MHz, gain {gain:.1} dB", arguments.frequency);
+    eprintln!(
+        "{} MHz, dongle tuned to {:.3} MHz, gain {gain:.1} dB",
+        arguments.frequency,
+        center / 1e6
+    );
 
     let lost_before = tuner.lost_seconds();
     loop {

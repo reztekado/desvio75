@@ -46,7 +46,7 @@ enum Command {
         #[arg(long)]
         cnr: Option<f64>,
     },
-    /// Open the graphical display in a window
+    /// Start the graphical display and show its address for the browser
     Display(display::Arguments),
     /// Show all connected RTL-SDR dongles
     Devices,
@@ -147,7 +147,8 @@ fn run(cli: Cli) -> Result<bool, Error> {
             } else {
                 Receiver::rtl_sdr()
             };
-            receiver.front_end.bandwidth = valid_bandwidth(bandwidth * 1e3)?;
+            receiver.front_end.bandwidth = bandwidth * 1e3;
+            receiver.front_end.check()?;
             receiver.noise = cnr.map(|cnr| Noise {
                 cnr,
                 bandwidth: 250e3,
@@ -190,19 +191,6 @@ fn select_kernels(level: Option<SimdLevel>) -> Result<Kernels, String> {
         Some(level) => Kernels::for_level(level)
             .ok_or_else(|| format!("this CPU cannot run the instruction set {level}")),
         None => Ok(Kernels::tuned().0),
-    }
-}
-
-fn valid_bandwidth(bandwidth: f64) -> Result<f64, String> {
-    let (min, max) = (FrontEndConfig::MIN_BANDWIDTH, FrontEndConfig::MAX_BANDWIDTH);
-    if (min..=max).contains(&bandwidth) {
-        Ok(bandwidth)
-    } else {
-        Err(format!(
-            "the bandwidth must be from {} to {} kHz",
-            min / 1e3,
-            max / 1e3
-        ))
     }
 }
 

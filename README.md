@@ -13,7 +13,7 @@ dongle.
 | 1 | Signal processing library, simulator, calibrator, CI | Done |
 | 2 | Deviation statistics, pilot, MPX power, stereo, RDS, RDS2, SCA, reflections | Done |
 | 3 | RTL-SDR driver, file and sound card input, dBµV calibration | Done |
-| 4 | Display in a Chrome app window | Done |
+| 4 | Display in Google Chrome | Done |
 | 5 | Band scan, logger, alarms, reports, recording, server mode | - |
 | 6 | Fedora and Windows packages, user guide | - |
 
@@ -39,7 +39,7 @@ With a downloaded file, use the program in its directory.
 You need Rust 1.94 or newer and a C compiler. On Fedora, install these packages:
 
 ```bash
-sudo dnf install cargo gcc alsa-lib-devel
+sudo dnf install cargo gcc alsa-lib-devel pipewire-devel clang-devel
 ```
 
 On Windows, install the Visual Studio Build Tools. Then build the program:
@@ -77,8 +77,8 @@ Start the display and tune to 100.0 MHz:
 ./target/release/mpx display 100.0
 ```
 
-The program opens a window of Google Chrome, Chromium or Microsoft Edge without the browser controls.
-It stops when you close the window. The option `--simulator` shows a simulated station.
+The program shows an address, usually `http://127.0.0.1:8073/`. Open it in Google Chrome. Press Ctrl+C
+in the terminal to stop the program. The option `--simulator` shows a simulated station.
 [docs/display.md](docs/display.md) describes the screens.
 
 ## Commands

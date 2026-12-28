@@ -14,10 +14,40 @@ use std::time::Duration;
 
 const QUEUE_BLOCKS: usize = 256;
 
+/// The inputs that do not change the samples. A sound system such as PipeWire converts its inputs to
+/// its own sample rate, usually 48 kHz, and gives no message. This removes the stereo and RDS parts
+/// of an MPX signal. Thus, on Linux, only the direct inputs of the hardware are suitable.
+#[cfg(target_os = "linux")]
+fn devices() -> Result<Vec<Device>, Error> {
+    let devices = cpal::host_from_id(cpal::HostId::Alsa)?.input_devices()?;
+    let is_direct = |device: &Device| device.id().is_ok_and(|id| is_hardware(&id.to_string()));
+    Ok(devices.filter(is_direct).collect())
+}
+
+/// On Windows, the standard input is the first one.
+#[cfg(not(target_os = "linux"))]
+fn devices() -> Result<Vec<Device>, Error> {
+    let host = cpal::default_host();
+    let standard = host.default_input_device();
+    let others = host.input_devices()?;
+    let others = others.filter(|device| Some(device) != standard.as_ref());
+    let others: Vec<_> = others.collect();
+    Ok(standard.into_iter().chain(others).collect())
+}
+
+/// Each hardware input also has an identifier with the number of the card, which can change at each
+/// start of the computer. Only the identifier with the name is used.
+#[cfg(any(target_os = "linux", test))]
+fn is_hardware(id: &str) -> bool {
+    let card = id.strip_prefix("alsa:hw:CARD=");
+    let name = card.and_then(|card| card.split(',').next());
+    name.is_some_and(|name| name.parse::<u32>().is_err())
+}
+
 /// Names of the inputs, with their identifiers.
 pub fn inputs() -> Result<Vec<(String, String)>, Error> {
-    let devices = cpal::default_host().input_devices()?;
-    Ok(devices
+    Ok(devices()?
+        .into_iter()
         .filter_map(|device| {
             let id = device.id().ok()?.to_string();
             let name = device.description().ok()?.name().to_owned();
@@ -39,7 +69,7 @@ pub struct SoundCard {
 }
 
 impl SoundCard {
-    /// Opens an input by its identifier, or the default input. `full_scale` is the deviation in
+    /// Opens an input by its identifier, or the first input. `full_scale` is the deviation in
     /// Hz for the full range of the input. `channel` starts with 0.
     pub fn open(
         id: Option<&str>,
@@ -47,15 +77,12 @@ impl SoundCard {
         full_scale: f64,
         channel: usize,
     ) -> Result<Self, Error> {
-        let host = cpal::default_host();
+        let mut devices = devices()?.into_iter();
         let device = match id {
-            Some(id) => host
-                .input_devices()?
+            Some(id) => devices
                 .find(|device| device.id().is_ok_and(|found| found.to_string() == id))
                 .ok_or_else(|| format!("there is no sound card input '{id}'"))?,
-            None => host
-                .default_input_device()
-                .ok_or("there is no sound card input")?,
+            None => devices.next().ok_or("there is no sound card input")?,
         };
         let (resampler, bandwidth) = mpx_resampler(sample_rate)?;
         // The format with the highest resolution is the best one.
@@ -156,5 +183,23 @@ impl Queue {
             },
             None,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_hardware;
+
+    #[test]
+    fn only_direct_inputs_are_used() {
+        assert!(is_hardware("alsa:hw:CARD=Generic,DEV=0"));
+        for id in [
+            "alsa:hw:CARD=0,DEV=0",
+            "alsa:plughw:CARD=Generic,DEV=0",
+            "alsa:default",
+            "alsa:pipewire",
+        ] {
+            assert!(!is_hardware(id), "{id}");
+        }
     }
 }

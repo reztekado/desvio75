@@ -255,7 +255,7 @@ export class Plot extends Surface {
     const text = (x) => {
       const value = (series) => {
         const y = this.read(series, x);
-        const shown = y === undefined || y === null ? "–" : this.formatValue(y);
+        const shown = !Number.isFinite(y) ? "–" : this.formatValue(y);
         return `${series.name}: ${shown} ${this.unit}`;
       };
       return [`${this.formatX(x)} ${this.xUnit}`, ...readings.map(value)];
@@ -350,7 +350,8 @@ export class Waterfall extends Surface {
       const start = Math.floor((x / width) * values.length);
       const end = Math.max(start + 1, Math.floor(((x + 1) / width) * values.length));
       let value = -Infinity;
-      for (let n = start; n < end; n++) value = Math.max(value, values[n]);
+      // Outside the range of the receiver, there is no value.
+      for (let n = start; n < end; n++) if (values[n] > value) value = values[n];
       const level = Math.max(0, Math.min(255, Math.round(((value - min) / (max - min)) * 255)));
       this.image.data.set([...this.colors[level], 255], 4 * x);
     }

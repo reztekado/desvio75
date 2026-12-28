@@ -1,5 +1,6 @@
 //! Settings of the display program.
 
+use mpx_dsp::FrontEndConfig;
 use mpx_input::Error;
 use mpx_input::profile::config_directory;
 use mpx_meter::{
@@ -32,9 +33,13 @@ pub struct Settings {
     /// Gain in dB. `None` for the automatic selection.
     pub gain: Option<f64>,
     pub bandwidth_khz: f64,
+    /// The dongle is tuned below the station by this value.
+    pub offset_khz: f64,
     /// Loss before the receiver in dB.
     pub loss_db: f64,
     pub bias_tee: bool,
+    /// Identifier of the audio output. `None` for the standard output.
+    pub audio_output: Option<String>,
     pub sound_card: Option<String>,
     pub sound_card_rate: u32,
     /// Deviation in kHz for the full range of the sound card.
@@ -59,8 +64,10 @@ impl Default for Settings {
             frequency_mhz: 100.0,
             gain: None,
             bandwidth_khz: 300.0,
+            offset_khz: 300.0,
             loss_db: 0.0,
             bias_tee: false,
+            audio_output: None,
             sound_card: None,
             sound_card_rate: 192_000,
             sound_card_full_scale_khz: 75.0,
@@ -89,7 +96,7 @@ impl Settings {
             }
         };
         in_range("the frequency in MHz", self.frequency_mhz, 24.0, 1700.0)?;
-        in_range("the bandwidth in kHz", self.bandwidth_khz, 50.0, 400.0)?;
+        self.front_end().check()?;
         in_range("the loss in dB", self.loss_db, -60.0, 120.0)?;
         in_range("the gain in dB", self.gain.unwrap_or(0.0), -20.0, 100.0)?;
         in_range(
@@ -113,6 +120,15 @@ impl Settings {
             ..Default::default()
         };
         self.sca_khz.iter().map(config).collect()
+    }
+
+    /// Settings of the receiver path. The offset is the nominal one.
+    pub fn front_end(&self) -> FrontEndConfig {
+        FrontEndConfig {
+            carrier_offset: self.offset_khz * 1e3,
+            bandwidth: self.bandwidth_khz * 1e3,
+            correct_rtl_filter: self.source == SourceKind::RtlSdr,
+        }
     }
 
     /// Settings of the measurements, without those of the receiver.
@@ -165,10 +181,11 @@ mod tests {
     #[test]
     fn wrong_values_are_rejected() {
         assert!(Settings::default().check().is_ok());
-        let wrong: [fn(&mut Settings); 5] = [
+        let wrong: [fn(&mut Settings); 6] = [
             |s| s.frequency_mhz = f64::NAN,
             |s| s.frequency_mhz = 5.0,
             |s| s.bandwidth_khz = 1000.0,
+            |s| s.offset_khz = 900.0,
             |s| s.sca_khz = vec![20.0],
             |s| s.sca_khz = vec![67.0; 3],
         ];

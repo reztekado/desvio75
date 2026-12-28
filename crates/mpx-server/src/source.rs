@@ -10,8 +10,6 @@ use mpx_sim::Preset;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-/// Distance between the center of the receiver signal and the station.
-const CARRIER_OFFSET: f64 = 300e3;
 const SIMULATED_LEVEL: f64 = 65.0;
 
 pub enum Samples {
@@ -123,7 +121,7 @@ impl TunerSource {
             tuner,
             profile,
             gain: 0.0,
-            carrier_offset: CARRIER_OFFSET,
+            carrier_offset: 0.0,
             lost_before: 0.0,
             pace: None,
         };
@@ -134,7 +132,8 @@ impl TunerSource {
     /// Sets the frequency and the gain.
     pub fn tune(&mut self, settings: &Settings) -> Result<(), Error> {
         let frequency = settings.frequency_mhz * 1e6;
-        self.carrier_offset = frequency - self.tuner.set_center(frequency - CARRIER_OFFSET)?;
+        let center = frequency - settings.front_end().carrier_offset;
+        self.carrier_offset = frequency - self.tuner.set_center(center)?;
         let index = match settings.gain {
             None => select_gain(self.tuner.as_mut())?,
             Some(wanted) => {
@@ -168,7 +167,7 @@ impl TunerSource {
     pub fn front_end(&self, settings: &Settings) -> FrontEndConfig {
         FrontEndConfig {
             carrier_offset: self.carrier_offset,
-            bandwidth: settings.bandwidth_khz * 1e3,
+            ..settings.front_end()
         }
     }
 }

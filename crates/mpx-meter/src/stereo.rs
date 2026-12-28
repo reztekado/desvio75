@@ -17,9 +17,9 @@ const SUBCARRIER: f64 = 38e3;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Deemphasis {
     /// Europe and most other countries.
-    #[default]
     Us50,
     /// America and South Korea.
+    #[default]
     Us75,
 }
 

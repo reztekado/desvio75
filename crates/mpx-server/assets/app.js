@@ -3,7 +3,7 @@
 import { Plot, VectorScope, Waterfall, element } from "/charts.js";
 
 const FULL_DEVIATION = 75e3;
-const STREAMS = { rf: 1, spectrum: 2, scope: 3, vector: 4, audio: 5, mask: 6 };
+const STREAMS = { rf: 1, spectrum: 2, scope: 3, vector: 4, mask: 5 };
 const PROGRAM_TYPES = [
   "", "News", "Current affairs", "Information", "Sport", "Education", "Drama", "Culture",
   "Science", "Varied", "Pop music", "Rock music", "Easy listening", "Light classical",
@@ -23,10 +23,9 @@ const app = {
   state: null, // Condition of the program.
   report: null, // Last results.
   history: [],
-  devices: { dongles: [], sound_cards: [] },
+  devices: { dongles: [], sound_cards: [], audio_outputs: [] },
   screen: null, // Active screen.
   socket: null,
-  audio: null,
 };
 
 // ---------- Text ----------
@@ -52,9 +51,7 @@ function send(request) {
 }
 
 function subscribe() {
-  const streams = [...(app.screen?.streams ?? [])];
-  if (app.audio) streams.push("audio");
-  send({ subscribe: streams });
+  send({ subscribe: app.screen?.streams ?? [] });
 }
 
 function connect() {
@@ -63,6 +60,7 @@ function connect() {
   socket.onopen = () => {
     showMessage(null);
     subscribe();
+    sendVolume();
     send({ command: "find_devices" });
   };
   socket.onmessage = ({ data }) => (typeof data === "string" ? receive(JSON.parse(data)) : receiveFrame(data));
@@ -107,8 +105,7 @@ function receive(message) {
 
 function receiveFrame(data) {
   const values = new Float32Array(data);
-  if (values[0] === STREAMS.audio) app.audio?.node.port.postMessage(values.slice(1));
-  else app.screen?.frame?.(values[0], values.subarray(1));
+  app.screen?.frame?.(values[0], values.subarray(1));
 }
 
 /** Start, step and curves of a frame. */
@@ -161,14 +158,19 @@ function showHeader() {
   byId("lamps").replaceChildren(...lamps.map(([name, on, alarm]) =>
     element("li", { className: `lamp ${on ? (alarm ? "alarm" : "on") : ""}`, textContent: name })));
   byId("run").textContent = state?.running ? "■ Stop" : "▶ Start";
+  byId("play").textContent = state?.listening ? "■ Mute" : "▶ Listen";
+  byId("play").setAttribute("aria-pressed", String(Boolean(state?.listening)));
   byId("footer").textContent = !state ? "" : [
     { rtl_sdr: "RTL-SDR", simulator: "Simulator", sound_card: "Sound card" }[state.settings.source],
+    state.settings.source === "rtl_sdr" && `Dongle tuned to ${number(state.settings.frequency_mhz - state.settings.offset_khz / 1e3, 3)} MHz`,
     report && `Time ${duration(report.time)}`,
     report?.input.gain != null && `Gain ${number(report.input.gain)} dB (${state.settings.gain === null ? "automatic" : "manual"})`,
     report?.reflection && `Converter peak ${number(report.input.converter_peak_dbfs)} dBFS`,
     report?.reflection && (report.input.level ? "Level calibrated" : "Level not calibrated"),
   ].filter(Boolean).join("  ·  ");
 }
+
+const sendVolume = () => send({ command: "volume", volume: Number(byId("volume").value) });
 
 function tune(mhz) {
   changeSettings({ frequency_mhz: Number(mhz.toFixed(3)) });
@@ -220,11 +222,11 @@ function startHeader() {
     showFavorites();
   };
   byId("run").onclick = () => send({ command: app.state?.running ? "stop" : "start" });
-  byId("play").onclick = toggleAudio;
+  byId("play").onclick = () => send({ command: "listen", on: !app.state?.listening });
   byId("volume").value = store.get("volume", 0.5);
   byId("volume").oninput = ({ target }) => {
     store.set("volume", Number(target.value));
-    if (app.audio) app.audio.gain.gain.value = Number(target.value) ** 2;
+    sendVolume();
   };
   document.documentElement.dataset.theme = store.get("theme", "dark");
   byId("theme").onclick = () => {
@@ -233,30 +235,6 @@ function startHeader() {
     store.set("theme", theme);
     openScreen(app.screenName);
   };
-}
-
-async function toggleAudio() {
-  const button = byId("play");
-  if (app.audio) {
-    app.audio.context.close();
-    app.audio = null;
-  } else {
-    button.disabled = true;
-    try {
-      const context = new AudioContext({ sampleRate: 48000 });
-      await context.audioWorklet.addModule("/audio.js");
-      const node = new AudioWorkletNode(context, "player", { outputChannelCount: [2] });
-      const gain = new GainNode(context, { gain: Number(byId("volume").value) ** 2 });
-      node.connect(gain).connect(context.destination);
-      app.audio = { context, node, gain };
-    } catch (error) {
-      showMessage(`The audio output does not operate: ${error.message}`);
-    }
-    button.disabled = false;
-  }
-  button.textContent = app.audio ? "■ Mute" : "▶ Listen";
-  button.setAttribute("aria-pressed", String(Boolean(app.audio)));
-  subscribe();
 }
 
 // ---------- Parts of the screens ----------
@@ -885,6 +863,8 @@ function settings() {
         field("Dongle", choice("device", deviceOptions(app.devices.dongles, s.device, "First dongle"), s.device)),
         field("Calibration profile", string("profile", s.profile), "Empty: the serial number of the dongle"),
         field("Gain", choice("gain", [[null, "Automatic"], ...gains], s.gain)),
+        field("Frequency offset (kHz)", numeric("offset_khz", s.offset_khz),
+          "The dongle is tuned below the station by this value. With +600 kHz and 104.5 MHz, it is tuned to 103.9 MHz. Values from −200 to +200 kHz put the center of the receiver into the channel."),
         field("Channel filter (kHz)", numeric("bandwidth_khz", s.bandwidth_khz), "300 kHz is best. Use a lower value only with a strong adjacent station."),
         field("Loss before the dongle (dB)", numeric("loss_db", s.loss_db)),
         field("Supply an antenna amplifier (4.5 V)", check("bias_tee", s.bias_tee))),
@@ -897,8 +877,10 @@ function settings() {
         field("Measure RDS2", check("rds2", s.rds2)),
         field("SCA 1 (kHz)", numeric("sca_1", s.sca_khz[0])),
         field("SCA 2 (kHz)", numeric("sca_2", s.sca_khz[1]))),
-      card("Sound card",
-        field("Input", choice("sound_card", deviceOptions(app.devices.sound_cards, s.sound_card, "Standard input"), s.sound_card)),
+      card("Audio output",
+        field("Output", choice("audio_output", deviceOptions(app.devices.audio_outputs, s.audio_output, "Standard output"), s.audio_output))),
+      card("Sound card as MPX source",
+        field("Input", choice("sound_card", deviceOptions(app.devices.sound_cards, s.sound_card, "First input"), s.sound_card)),
         field("Sample rate (Hz)", numeric("sound_card_rate", s.sound_card_rate, 1)),
         field("Deviation for full range (kHz)", numeric("sound_card_full_scale_khz", s.sound_card_full_scale_khz)),
         field("Channel", choice("sound_card_channel", [[0, "Left"], [1, "Right"]], s.sound_card_channel))),
@@ -934,6 +916,7 @@ function openScreen(name) {
     return tab;
   }));
   byId("screen").replaceChildren(app.screen.node);
+  byId("screen").scrollTop = 0;
   if (app.state) app.screen.state?.(app.state, true);
   if (app.report) app.screen.report?.(app.report);
   app.screen.history?.(app.history);

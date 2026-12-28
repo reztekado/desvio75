@@ -1,7 +1,6 @@
 //! Settings of the measurements, and the main loop.
 
 use crate::report::write_text;
-use crate::valid_bandwidth;
 use clap::{Args, ValueEnum};
 use mpx_dsp::frontend::{INPUT_RATE, MPX_RATE};
 use mpx_dsp::{FrontEndConfig, Kernels};
@@ -17,7 +16,7 @@ use std::io::Write;
 #[derive(Args)]
 pub struct Options {
     /// Time constant of the de-emphasis in microseconds
-    #[arg(long, value_enum, default_value = "50")]
+    #[arg(long, value_enum, default_value = "75")]
     deemphasis: DeemphasisArgument,
     /// Attack time of the peak detector. Only `instant` shows the true peak, but the other
     /// values are less sensitive to noise
@@ -49,7 +48,8 @@ pub struct Options {
 /// Settings of sources that supply receiver samples.
 #[derive(Args)]
 pub struct ReceiverOptions {
-    /// Carrier frequency relative to the center of the receiver signal, in kHz
+    /// Frequency offset in kHz. The center of the receiver signal is below the station by this
+    /// value. For example, with 600 and a station at 104.5 MHz, the dongle is tuned to 103.9 MHz
     #[arg(long, default_value_t = 300.0, allow_negative_numbers = true)]
     offset: f64,
     /// Width of the channel filter in kHz
@@ -59,14 +59,12 @@ pub struct ReceiverOptions {
 
 impl ReceiverOptions {
     pub fn front_end(&self) -> Result<FrontEndConfig, String> {
-        // The carrier must be in the range of the receiver.
-        if self.offset.abs() > 1000.0 {
-            return Err("the offset must be from -1000 to 1000 kHz".to_owned());
-        }
-        Ok(FrontEndConfig {
+        let config = FrontEndConfig {
             carrier_offset: self.offset * 1e3,
-            bandwidth: valid_bandwidth(self.bandwidth * 1e3)?,
-        })
+            bandwidth: self.bandwidth * 1e3,
+            ..Default::default()
+        };
+        config.check().map(|()| config)
     }
 }
 

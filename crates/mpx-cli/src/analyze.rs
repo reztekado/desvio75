@@ -32,7 +32,7 @@ pub struct SoundCardArguments {
     /// Show all inputs and stop
     #[arg(long)]
     list: bool,
-    /// Identifier of the input [default: the default input of the system]
+    /// Identifier of the input [default: the first one of the list]
     #[arg(long)]
     device: Option<String>,
     /// Sample rate in Hz

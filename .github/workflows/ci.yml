@@ -22,7 +22,7 @@ jobs:
     env:
       NAME: mpx-fedora-${{ matrix.release }}
     steps:
-      - run: dnf -y install git-core gcc alsa-lib-devel cargo rust rustfmt clippy tar gzip
+      - run: dnf -y install git-core gcc alsa-lib-devel pipewire-devel clang-devel cargo rust rustfmt clippy tar gzip
       - uses: actions/checkout@v7
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings

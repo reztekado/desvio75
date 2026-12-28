@@ -4,7 +4,6 @@
 
 use mpx_dsp::Kernels;
 use mpx_dsp::frontend::{INPUT_RATE, MPX_RATE};
-use mpx_dsp::resample::Resampler;
 use mpx_dsp::spectrum::PowerSpectrum;
 use mpx_meter::{BlockSignals, FULL_DEVIATION, MaskDetector, MaskMeter, MaskReport};
 use serde::{Deserialize, Serialize};
@@ -21,9 +20,7 @@ pub enum Stream {
     Scope = 3,
     /// Pairs of L and R.
     Vector = 4,
-    /// Audio with 48 kHz.
-    Audio = 5,
-    Mask = 6,
+    Mask = 5,
 }
 
 /// Signal for the spectrum and the scope.
@@ -117,8 +114,6 @@ pub struct Display {
     scope: Vec<f32>,
     scope_rate: f64,
     vector: Vec<f32>,
-    audio_filters: Option<[Resampler; 2]>,
-    audio: [Vec<f32>; 2],
     mask: MaskMeter,
 }
 
@@ -128,7 +123,6 @@ const RF_RANGE: f64 = 600e3;
 const SPECTRUM_LEN: usize = 8192;
 const SCOPE_COLUMNS: usize = 1000;
 const VECTOR_POINTS: usize = 1500;
-const AUDIO_RATE: u32 = 48_000;
 
 fn db(power: f64) -> f32 {
     (10.0 * power.max(1e-16).log10()) as f32
@@ -145,8 +139,6 @@ impl Display {
             scope: Vec::new(),
             scope_rate: MPX_RATE,
             vector: Vec::new(),
-            audio_filters: None,
-            audio: Default::default(),
             mask: MaskMeter::new(detector),
         }
     }
@@ -206,25 +198,6 @@ impl Display {
             let pairs = left.iter().zip(right).step_by(5);
             self.vector.extend(pairs.flat_map(|(&l, &r)| [l, r]));
         }
-        if streams.contains(&Stream::Audio) {
-            self.add_audio(&signals);
-        }
-    }
-
-    fn add_audio(&mut self, signals: &BlockSignals) {
-        const BANDWIDTH: f64 = 15e3;
-        let rate = signals.audio_rate as u32;
-        if self.audio_filters.is_none() {
-            let filter = || Resampler::new(rate, AUDIO_RATE, BANDWIDTH);
-            self.audio_filters = filter().zip(filter()).map(|(a, b)| [a, b]);
-        }
-        let Some(filters) = &mut self.audio_filters else {
-            return;
-        };
-        for ((filter, input), output) in filters.iter_mut().zip(signals.audio).zip(&mut self.audio)
-        {
-            filter.process(input, output);
-        }
     }
 
     /// Curves since the last call.
@@ -243,13 +216,6 @@ impl Display {
             let points = points.map(|x| x / FULL_DEVIATION as f32);
             frames.push(Frame::new(Stream::Vector, points));
         }
-        if !self.audio[0].is_empty() {
-            let pairs = self.audio[0].iter().zip(&self.audio[1]);
-            let samples = pairs.flat_map(|(&l, &r)| [l, r]);
-            let samples = samples.map(|x| (x / FULL_DEVIATION as f32).clamp(-1.0, 1.0));
-            frames.push(Frame::new(Stream::Audio, samples));
-            self.audio.iter_mut().for_each(Vec::clear);
-        }
         if streams.contains(&Stream::Mask) {
             let report = self.mask.report();
             if !report.hold.is_empty() {
@@ -262,7 +228,7 @@ impl Display {
         frames
     }
 
-    /// Mean and highest level in dBFS.
+    /// Mean and highest level in dBFS. Outside the range of the receiver, there is no value.
     fn rf_frame(&mut self, carrier_offset: f64) -> Option<Frame> {
         let (mean, highest) = self.rf.take_tone_power()?;
         let step = INPUT_RATE / RF_LEN as f64;
@@ -270,8 +236,16 @@ impl Display {
         let count = (2.0 * RF_RANGE / step) as i64;
         let start = first as f64 * step - carrier_offset;
         let axis = [start as f32, step as f32, count as f32];
-        let index = |n: i64| (first + n).rem_euclid(RF_LEN as i64) as usize;
-        let curve = |values: Vec<f64>| (0..count).map(move |n| db(values[index(n)]));
+        let half = RF_LEN as i64 / 2;
+        let curve = |values: Vec<f64>| {
+            (first..first + count).map(move |bin| {
+                if (-half..half).contains(&bin) {
+                    db(values[bin.rem_euclid(RF_LEN as i64) as usize])
+                } else {
+                    f32::NAN
+                }
+            })
+        };
         Some(Frame::new(
             Stream::Rf,
             axis.into_iter().chain(curve(mean)).chain(curve(highest)),

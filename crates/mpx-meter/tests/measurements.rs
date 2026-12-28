@@ -110,6 +110,21 @@ fn station_with_8_bit_receiver() {
     assert!(stereo.subcarrier_db < -70.0);
 }
 
+/// The position of the station in the receiver signal must not change the results.
+#[test]
+fn frequency_offset_has_no_effect() {
+    for offset in [600e3, -600e3, 850e3] {
+        let mut receiver = with_noise(45.0);
+        receiver.front_end.carrier_offset = offset;
+        let report = measure(&receiver, &AnalyzerConfig::default(), &station(), 3.0);
+        near("carrier offset", report.carrier_offset.unwrap(), 0.0, 5.0);
+        near("pilot level", report.pilot.deviation, 6750.0, 10.0);
+        near("left RMS", report.stereo.left.rms_db, -7.96, 0.01);
+        assert_eq!(report.rds.data.ps.as_deref(), Some("MPX SIM"));
+        assert!(report.reflection.unwrap().channel_response.unwrap() < 0.2);
+    }
+}
+
 #[test]
 fn deemphasis_agrees_with_the_analog_filter() {
     for (deemphasis, time) in [(Deemphasis::Us50, 50e-6), (Deemphasis::Us75, 75e-6)] {

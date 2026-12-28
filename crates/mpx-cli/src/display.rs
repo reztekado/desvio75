@@ -1,10 +1,9 @@
-//! The command that opens the graphical display.
+//! The command that starts the graphical display.
 
 use clap::Args;
 use mpx_dsp::Kernels;
 use mpx_input::Error;
-use mpx_server::{Server, ServerOptions, Settings, SourceKind, open_window};
-use std::time::Duration;
+use mpx_server::{DEFAULT_PORT, Server, Settings, SourceKind};
 
 #[derive(Args)]
 pub struct Arguments {
@@ -13,17 +12,12 @@ pub struct Arguments {
     /// Use the simulated station
     #[arg(long)]
     simulator: bool,
-    /// Do not open a window, and operate until Ctrl+C
-    #[arg(long)]
-    no_window: bool,
-    /// Port on this computer [default: a free port]
-    #[arg(long, default_value_t = 0)]
+    /// Port on this computer
+    #[arg(long, default_value_t = DEFAULT_PORT)]
     port: u16,
 }
 
 pub fn run(arguments: &Arguments, kernels: Kernels) -> Result<(), Error> {
-    /// Time to load the page again before the program stops.
-    const CLOSE_DELAY: Duration = Duration::from_secs(5);
     let mut settings = Settings::load();
     if let Some(frequency) = arguments.frequency {
         settings.frequency_mhz = frequency;
@@ -33,14 +27,8 @@ pub fn run(arguments: &Arguments, kernels: Kernels) -> Result<(), Error> {
     }
     settings.check()?;
 
-    let server = Server::bind(ServerOptions {
-        port: arguments.port,
-        stop_without_display: (!arguments.no_window).then_some(CLOSE_DELAY),
-    })?;
-    let url = server.url();
-    println!("Display: {url}");
-    if !arguments.no_window && open_window(&url).is_err() {
-        println!("No browser was found. Open this address in Google Chrome.");
-    }
-    server.run(kernels, settings)
+    let server = Server::bind(arguments.port)?;
+    println!("Open this address in Google Chrome: {}", server.url());
+    println!("Press Ctrl+C to stop the program.");
+    server.run(kernels, settings, mpx_server::stop_signal())
 }

@@ -19,16 +19,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread;
-use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast::{self, error::RecvError};
-use tokio::sync::watch;
+
+pub const DEFAULT_PORT: u16 = 8073;
 
 /// Messages that can wait for a slow display. After that, it loses the oldest ones.
 const MESSAGE_QUEUE: usize = 256;
 
 /// Files of the display. They are a part of the program.
-const FILES: [(&str, &str, &str); 6] = [
+const FILES: [(&str, &str, &str); 5] = [
     ("/", "text/html", include_str!("../assets/index.html")),
     (
         "/style.css",
@@ -46,30 +46,16 @@ const FILES: [(&str, &str, &str); 6] = [
         include_str!("../assets/charts.js"),
     ),
     (
-        "/audio.js",
-        "text/javascript",
-        include_str!("../assets/audio.js"),
-    ),
-    (
         "/icon.svg",
         "image/svg+xml",
         include_str!("../assets/icon.svg"),
     ),
 ];
 
-#[derive(Clone, Copy, Debug)]
-pub struct ServerOptions {
-    /// Port on this computer. 0 selects a free port.
-    pub port: u16,
-    /// Stops the program this time after the last display was closed.
-    pub stop_without_display: Option<Duration>,
-}
-
 /// A server that is ready to operate.
 pub struct Server {
     listener: std::net::TcpListener,
     address: SocketAddr,
-    options: ServerOptions,
 }
 
 #[derive(Clone)]
@@ -78,8 +64,6 @@ struct Shared {
     messages: broadcast::Sender<Message>,
     subscriptions: Subscriptions,
     next_client: Arc<AtomicU64>,
-    /// Number of open displays, and the number of all displays since the start.
-    clients: Arc<watch::Sender<(usize, u64)>>,
     /// Permitted values of the header `Host`.
     hosts: Arc<[String; 2]>,
 }
@@ -91,14 +75,14 @@ struct Subscribe {
 }
 
 impl Server {
-    pub fn bind(options: ServerOptions) -> Result<Self, Error> {
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, options.port))
-            .map_err(|error| format!("port {}: {error}", options.port))?;
+    /// Port 0 selects a free port.
+    pub fn bind(port: u16) -> Result<Self, Error> {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+            .map_err(|error| format!("port {port}: {error}. Select a different one with --port"))?;
         listener.set_nonblocking(true)?;
         Ok(Self {
             address: listener.local_addr()?,
             listener,
-            options,
         })
     }
 
@@ -107,8 +91,13 @@ impl Server {
         format!("http://{}/", self.address)
     }
 
-    /// Operates until the last display is closed, or without an end.
-    pub fn run(self, kernels: Kernels, settings: Settings) -> Result<(), Error> {
+    /// Operates until `stop` ends.
+    pub fn run(
+        self,
+        kernels: Kernels,
+        settings: Settings,
+        stop: impl Future<Output = ()>,
+    ) -> Result<(), Error> {
         let (commands, command_receiver) = std::sync::mpsc::channel();
         let (messages, _) = broadcast::channel(MESSAGE_QUEUE);
         let subscriptions = Subscriptions::default();
@@ -118,7 +107,6 @@ impl Server {
             messages: messages.clone(),
             subscriptions: Arc::clone(&subscriptions),
             next_client: Arc::default(),
-            clients: Arc::new(watch::channel((0, 0)).0),
             hosts: Arc::new([format!("127.0.0.1:{port}"), format!("localhost:{port}")]),
         };
         let engine = thread::Builder::new()
@@ -130,7 +118,7 @@ impl Server {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        runtime.block_on(self.serve(shared))?;
+        runtime.block_on(self.serve(shared, stop))?;
         // All connections and with them all command senders end here, thus the engine stops and
         // closes the dongle.
         drop(runtime);
@@ -140,8 +128,7 @@ impl Server {
         Ok(())
     }
 
-    async fn serve(self, shared: Shared) -> Result<(), Error> {
-        let clients = shared.clients.subscribe();
+    async fn serve(self, shared: Shared, stop: impl Future<Output = ()>) -> Result<(), Error> {
         let mut router = Router::new().route("/ws", get(connect));
         for (path, content_type, content) in FILES {
             let headers = [
@@ -160,30 +147,18 @@ impl Server {
         let listener = TcpListener::from_std(self.listener)?;
         tokio::select! {
             result = axum::serve(listener, router) => result?,
-            () = wait_for_end(clients, self.options.stop_without_display) => {}
+            () = stop => {}
         }
         Ok(())
     }
 }
 
-/// Ends when the last display is closed for the specified time.
-async fn wait_for_end(mut clients: watch::Receiver<(usize, u64)>, limit: Option<Duration>) {
-    let Some(limit) = limit else {
-        return std::future::pending().await;
-    };
-    loop {
-        // There was a display, and now there is none.
-        if clients
-            .wait_for(|&(open, all)| open == 0 && all > 0)
-            .await
-            .is_err()
-        {
-            return;
-        }
-        let new_display = clients.wait_for(|&(open, _)| open > 0);
-        if tokio::time::timeout(limit, new_display).await.is_err() {
-            return;
-        }
+/// Ends when the user presses Ctrl+C.
+pub async fn stop_signal() {
+    // If the system cannot report the signal, the program continues. The signal then stops it
+    // without this function.
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
     }
 }
 
@@ -231,10 +206,6 @@ struct Client {
 
 impl Client {
     fn new(shared: Shared) -> Self {
-        shared.clients.send_modify(|(open, all)| {
-            *open += 1;
-            *all += 1;
-        });
         Self {
             id: shared.next_client.fetch_add(1, Ordering::Relaxed),
             shared,
@@ -257,7 +228,6 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         self.subscribe(HashSet::new());
-        self.shared.clients.send_modify(|(open, _)| *open -= 1);
     }
 }
 

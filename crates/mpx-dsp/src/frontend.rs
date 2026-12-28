@@ -6,7 +6,7 @@
 //! ```
 
 use crate::filter::LowPass;
-use crate::fir::{Decimator, Interpolator};
+use crate::fir::{Decimator, Fir, Interpolator};
 use crate::kernels::Kernels;
 use crate::nco::Mixer;
 use std::f64::consts::{PI, TAU};
@@ -37,6 +37,9 @@ pub struct FrontEndConfig {
     /// 250 kHz, a fully modulated stereo signal reads up to 0.7% of 75 kHz too low. At 300 kHz,
     /// the error is 0.1% or less. Use a lower value only if there is a strong adjacent station.
     pub bandwidth: f64,
+    /// Corrects the frequency response of the filter in the RTL2832U chip. This is necessary for a
+    /// large distance between the carrier and the center.
+    pub correct_rtl_filter: bool,
 }
 
 impl Default for FrontEndConfig {
@@ -44,6 +47,7 @@ impl Default for FrontEndConfig {
         Self {
             carrier_offset: 300e3,
             bandwidth: 300e3,
+            correct_rtl_filter: false,
         }
     }
 }
@@ -51,6 +55,24 @@ impl Default for FrontEndConfig {
 impl FrontEndConfig {
     pub const MIN_BANDWIDTH: f64 = 50e3;
     pub const MAX_BANDWIDTH: f64 = 400e3;
+
+    /// The channel must be in this distance from the center of the receiver signal.
+    pub const RECEIVER_RANGE: f64 = 1000e3;
+
+    /// Tells why the values cannot be used.
+    pub fn check(&self) -> Result<(), String> {
+        let (min, max) = (Self::MIN_BANDWIDTH / 1e3, Self::MAX_BANDWIDTH / 1e3);
+        if !(min..=max).contains(&(self.bandwidth / 1e3)) {
+            return Err(format!("the bandwidth must be from {min} to {max} kHz"));
+        }
+        let limit = (Self::RECEIVER_RANGE - self.bandwidth / 2.0) / 1e3;
+        if !(-limit..=limit).contains(&(self.carrier_offset / 1e3)) {
+            return Err(format!(
+                "with this bandwidth, the frequency offset must be from -{limit} to {limit} kHz"
+            ));
+        }
+        Ok(())
+    }
 
     /// Taps of the channel filter at [`WIDE_RATE`].
     pub fn channel_taps(&self) -> Vec<f64> {
@@ -64,10 +86,41 @@ impl FrontEndConfig {
     }
 }
 
+/// Gain of the filter in the RTL2832U chip. It operates at the clock frequency of 28.8 MHz, and the
+/// driver sets these symmetrical coefficients (`fir_default` in `librtlsdr.c`).
+fn rtl_filter_gain(frequency: f64) -> f64 {
+    const HALF: [f64; 16] = [
+        -54.0, -36.0, -41.0, -40.0, -32.0, -14.0, 14.0, 53.0, 101.0, 156.0, 215.0, 273.0, 327.0,
+        372.0, 404.0, 421.0,
+    ];
+    const CLOCK: f64 = 28.8e6;
+    let sum: f64 = HALF
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(n, tap)| tap * (TAU * frequency / CLOCK * (n as f64 + 0.5)).cos())
+        .sum();
+    sum / HALF.iter().sum::<f64>()
+}
+
+/// Taps that correct [`rtl_filter_gain`] at [`INPUT_RATE`].
+fn rtl_correction_taps() -> Vec<f64> {
+    LowPass {
+        sample_rate: INPUT_RATE,
+        pass: FrontEndConfig::RECEIVER_RANGE,
+        stop: INPUT_RATE / 2.0,
+        // This filter only corrects the response. Other filters give the attenuation.
+        attenuation: 66.0,
+    }
+    .design_shaped(|f| 1.0 / rtl_filter_gain(f))
+}
+
 /// Changes receiver samples into the MPX signal.
 #[derive(Clone, Debug)]
 pub struct FrontEnd {
     kernels: Kernels,
+    correction: Option<[Fir; 2]>,
+    corrected: Vec<f32>,
     mixer: Mixer,
     wide_filter: [Decimator; 2],
     channel_filter: [Decimator; 2],
@@ -81,11 +134,9 @@ pub struct FrontEnd {
 
 impl FrontEnd {
     pub fn new(kernels: Kernels, config: FrontEndConfig) -> Self {
-        assert!(
-            (FrontEndConfig::MIN_BANDWIDTH..=FrontEndConfig::MAX_BANDWIDTH)
-                .contains(&config.bandwidth),
-            "channel bandwidth is out of range"
-        );
+        if let Err(error) = config.check() {
+            panic!("{error}");
+        }
         let wide = LowPass {
             sample_rate: INPUT_RATE,
             pass: WIDE_PASS,
@@ -107,6 +158,11 @@ impl FrontEnd {
         let pair = |taps: Vec<f64>| [0, 1].map(|_| Decimator::new(kernels, &taps));
         Self {
             kernels,
+            correction: config.correct_rtl_filter.then(|| {
+                let taps = rtl_correction_taps();
+                [0, 1].map(|_| Fir::new(kernels, &taps))
+            }),
+            corrected: Vec::new(),
             mixer: Mixer::new(kernels, -config.carrier_offset, INPUT_RATE),
             wide_filter: pair(wide.design()),
             channel_filter: pair(config.channel_taps()),
@@ -143,6 +199,12 @@ impl FrontEnd {
     }
 
     fn run(&mut self, mpx: &mut Vec<f32>) {
+        if let Some(filters) = &mut self.correction {
+            for (filter, signal) in filters.iter_mut().zip(&mut self.input) {
+                filter.process(signal, &mut self.corrected);
+                std::mem::swap(signal, &mut self.corrected);
+            }
+        }
         let [i, q] = &mut self.input;
         self.mixer.process(i, q);
         for n in 0..2 {
@@ -165,4 +227,38 @@ impl FrontEnd {
 /// Interpolator for the detection of the true peaks of the MPX signal.
 pub fn peak_interpolator(kernels: Kernels) -> Interpolator {
     Interpolator::for_band(kernels, MPX_RATE, MPX_BANDWIDTH + MPX_TRANSITION)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::filter::gain_at;
+
+    #[test]
+    fn correction_makes_the_receiver_flat() {
+        let taps = rtl_correction_taps();
+        let db = |gain: f64| 20.0 * gain.log10();
+        // The error without the correction is important at a large offset.
+        assert!(db(rtl_filter_gain(450e3) / rtl_filter_gain(750e3)) > 0.35);
+        assert!((db(rtl_filter_gain(1.2e6)) + 3.0).abs() < 0.1);
+        for khz in 0..=1000 {
+            let f = f64::from(khz) * 1e3;
+            let total = db(gain_at(&taps, f, INPUT_RATE) * rtl_filter_gain(f));
+            assert!(total.abs() < 0.02, "{khz} kHz: {total} dB");
+        }
+    }
+
+    #[test]
+    fn wrong_values_are_rejected() {
+        let check = |carrier_offset, bandwidth| {
+            let config = FrontEndConfig {
+                carrier_offset,
+                bandwidth,
+                ..Default::default()
+            };
+            config.check().is_ok()
+        };
+        assert!(check(600e3, 300e3) && check(-850e3, 300e3) && check(0.0, 50e3));
+        assert!(!check(860e3, 300e3) && !check(0.0, 500e3) && !check(f64::NAN, 300e3));
+    }
 }

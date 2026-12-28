@@ -3,9 +3,10 @@
 use crate::display::{Display, Frame, Stream, View};
 use crate::settings::Settings;
 use crate::source::{Samples, Source, duration};
+use crate::speaker::{self, Speaker};
 use mpx_dsp::Kernels;
 use mpx_input::{AdcMeter, Error, InputStatus, sound_card};
-use mpx_meter::{Analyzer, AnalyzerConfig, MASK_SECONDS, MaskReport, Report};
+use mpx_meter::{Analyzer, AnalyzerConfig, BlockSignals, MASK_SECONDS, MaskReport, Report};
 use mpx_rtlsdr::devices;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
@@ -37,6 +38,14 @@ pub enum Command {
     ResetMask,
     /// Sends the full state again, for a new display.
     Refresh,
+    /// Starts or stops the audio output.
+    Listen {
+        on: bool,
+    },
+    /// From 0 to 1.
+    Volume {
+        volume: f64,
+    },
     /// Looks for dongles and sound cards.
     FindDevices,
 }
@@ -52,6 +61,8 @@ pub enum Message {
 #[derive(Clone, Debug, Serialize)]
 struct State {
     running: bool,
+    listening: bool,
+    volume: f64,
     error: Option<String>,
     settings: Settings,
     view: View,
@@ -105,6 +116,7 @@ enum Text<'a> {
     Devices {
         dongles: Vec<DeviceEntry>,
         sound_cards: Vec<DeviceEntry>,
+        audio_outputs: Vec<DeviceEntry>,
     },
     Error {
         message: String,
@@ -121,6 +133,7 @@ pub struct Engine {
     subscriptions: Subscriptions,
     state: State,
     active: Option<Active>,
+    speaker: Option<Speaker>,
     history: VecDeque<HistoryPoint>,
 }
 
@@ -156,22 +169,30 @@ impl Active {
         }
     }
 
-    fn step(&mut self, streams: &HashSet<Stream>) -> Result<(), Error> {
+    fn step(
+        &mut self,
+        streams: &HashSet<Stream>,
+        mut speaker: Option<&mut Speaker>,
+    ) -> Result<(), Error> {
         let samples = self.source.read()?;
         self.time += duration(&samples);
         let display = &mut self.display;
+        if let Samples::Receiver(bytes) = &samples {
+            self.adc.add(bytes);
+            display.add_receiver(bytes, streams);
+        }
+        let observe = |signals: BlockSignals| {
+            display.add_block(signals, streams);
+            if let Some(speaker) = &mut speaker {
+                speaker.play(signals.audio, signals.audio_rate);
+            }
+        };
         match &samples {
             Samples::Receiver(bytes) => {
-                self.adc.add(bytes);
-                display.add_receiver(bytes, streams);
-                self.analyzer
-                    .process_u8_with(bytes, |signals| display.add_block(signals, streams));
-                display.add_mask(self.analyzer.wide());
+                self.analyzer.process_u8_with(bytes, observe);
+                self.display.add_mask(self.analyzer.wide());
             }
-            Samples::Mpx(mpx) => {
-                self.analyzer
-                    .process_mpx_with(mpx, |signals| display.add_block(signals, streams));
-            }
+            Samples::Mpx(mpx) => self.analyzer.process_mpx_with(mpx, observe),
         }
         Ok(())
     }
@@ -222,6 +243,8 @@ impl Engine {
             subscriptions,
             state: State {
                 running: false,
+                listening: false,
+                volume: 0.5,
                 error: None,
                 settings,
                 view: View::default(),
@@ -233,6 +256,7 @@ impl Engine {
                     .collect(),
             },
             active: None,
+            speaker: None,
             history: VecDeque::with_capacity(HISTORY_LEN),
         }
     }
@@ -260,7 +284,7 @@ impl Engine {
             }
             let streams = self.streams();
             if let Some(active) = &mut self.active {
-                match active.step(&streams) {
+                match active.step(&streams, self.speaker.as_mut()) {
                     Ok(()) => self.update(&streams),
                     Err(error) => self.stop(Some(error.to_string())),
                 }
@@ -356,7 +380,31 @@ impl Engine {
                 self.send_state();
                 self.send_history();
             }
+            Command::Listen { on } => self.listen(on),
+            Command::Volume { volume } => {
+                self.state.volume = volume.clamp(0.0, 1.0);
+                if let Some(speaker) = &self.speaker {
+                    speaker.set_volume(self.state.volume);
+                }
+            }
             Command::FindDevices => self.send_devices(),
+        }
+    }
+
+    fn listen(&mut self, on: bool) {
+        self.speaker = None;
+        let mut error = None;
+        if on {
+            let output = self.state.settings.audio_output.as_deref();
+            match Speaker::open(output, self.state.volume) {
+                Ok(speaker) => self.speaker = Some(speaker),
+                Err(reason) => error = Some(format!("Audio output: {reason}")),
+            }
+        }
+        self.state.listening = self.speaker.is_some();
+        self.send_state();
+        if let Some(message) = error {
+            self.send(&Text::Error { message });
         }
     }
 
@@ -371,7 +419,21 @@ impl Engine {
         }
         let saved = settings.save();
         let old = std::mem::replace(&mut self.state.settings, settings);
+        let changes_output = old.audio_output != self.state.settings.audio_output;
+        if changes_output && self.state.listening {
+            self.listen(true);
+        }
         let new = &self.state.settings;
+        // A different audio output has no effect on the measurements, thus they continue.
+        let measures_the_same = *new
+            == Settings {
+                audio_output: new.audio_output.clone(),
+                ..old.clone()
+            };
+        if changes_output && measures_the_same && self.active.is_some() {
+            self.send_state();
+            return;
+        }
         // It is not necessary to open the dongle again if only its settings are different.
         let same_source = old.source == new.source
             && old.device == new.device
@@ -379,7 +441,9 @@ impl Engine {
             && old.bias_tee == new.bias_tee;
         match self.active.take().map(|active| active.source) {
             Some(Source::Tuner(mut tuner)) if same_source => {
-                let changes_tuner = old.frequency_mhz != new.frequency_mhz || old.gain != new.gain;
+                let changes_tuner = old.frequency_mhz != new.frequency_mhz
+                    || old.offset_khz != new.offset_khz
+                    || old.gain != new.gain;
                 let result = if changes_tuner {
                     tuner.tune(new)
                 } else {
@@ -410,14 +474,14 @@ impl Engine {
             })
             .collect();
         // A computer without a sound card is not an error.
-        let sound_cards = sound_card::inputs()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(id, name)| DeviceEntry { id, name })
-            .collect();
+        let entries = |list: Result<Vec<(String, String)>, Error>| {
+            let list = list.unwrap_or_default().into_iter();
+            list.map(|(id, name)| DeviceEntry { id, name }).collect()
+        };
         self.send(&Text::Devices {
             dongles,
-            sound_cards,
+            sound_cards: entries(sound_card::inputs()),
+            audio_outputs: entries(speaker::outputs()),
         });
     }
 
@@ -430,6 +494,7 @@ impl Engine {
             return;
         }
         active.next_update = active.time + UPDATE_TIME;
+        let audio_failed = self.speaker.as_ref().is_some_and(Speaker::has_failed);
         let report = active.analyzer.report();
         let input = active.input_status(&report, &self.state.settings);
         let mask = active.display.mask_report();
@@ -459,6 +524,11 @@ impl Engine {
             mask: &mask,
             report: &report,
         });
+        if audio_failed {
+            self.listen(false);
+            let message = "The audio output does not operate any more.".to_owned();
+            self.send(&Text::Error { message });
+        }
         if let Some(point) = point {
             if self.history.len() == HISTORY_LEN {
                 self.history.pop_front();

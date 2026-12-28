@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+cpal.workspace = true
 mpx-dsp.workspace = true
 mpx-input.workspace = true
 mpx-meter.workspace = true
@@ -16,7 +17,10 @@ mpx-rtlsdr.workspace = true
 mpx-sim.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "signal", "sync"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { workspace = true, features = ["pipewire"] }
 
 [dev-dependencies]
 serde_json.workspace = true

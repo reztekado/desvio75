@@ -4,9 +4,9 @@
 mpx display 100.0
 ```
 
-The program opens a window of Google Chrome. If Chrome is not installed, it uses Chromium, Microsoft
-Edge or the standard browser. The measurements operate in the program, and the window only shows the
-results.
+The program shows an address, usually `http://127.0.0.1:8073/`. Open it in Google Chrome. The
+measurements operate in the program, and the web page only shows the results. You can close and open
+the page at any time. Press Ctrl+C in the terminal to stop the program.
 
 Only this computer has access to the display. The web server uses the address 127.0.0.1 and rejects
 requests from web pages of the internet.
@@ -14,8 +14,7 @@ requests from web pages of the internet.
 | Option | Function |
 |---|---|
 | `--simulator` | Shows a simulated station. A dongle is not necessary |
-| `--no-window` | Does not open a window. The program shows the address and operates until Ctrl+C |
-| `--port 8073` | Uses a fixed port |
+| `--port 8080` | Uses a different port |
 
 ## Tuning
 
@@ -40,6 +39,29 @@ frequency.
 In the spectrum, scope and mask diagrams, a click sets a marker. Two markers show the difference. A
 double click removes them.
 
+## Frequency offset
+
+The dongle is tuned below the station by the frequency offset, and the program moves the station to the
+center digitally. With an offset of +600 kHz and a station at 104.5 MHz, the dongle is tuned to
+103.9 MHz. The default is +300 kHz.
+
+- The offset can be from -850 to +850 kHz with the standard channel filter of 300 kHz.
+- With values from -200 to +200 kHz, the center of the receiver is in the channel. Its DC error can
+  then disturb the measurement.
+- The filter in the receiver chip is not flat at a large offset (0.4 dB between 450 and 750 kHz). The
+  program corrects this.
+
+In the command line, use `mpx measure 104.5 --offset 600`.
+
+## Audio output
+
+The program plays the audio itself, through PipeWire on Linux and WASAPI on Windows. The sound does
+not go through the browser. Select the output in *Settings*.
+
+The input for an MPX signal is different: on Linux, the program reads the sound card hardware directly.
+PipeWire usually converts its inputs to 48 kHz, which removes the stereo and RDS parts of the signal.
+No other program can use this input during the measurement.
+
 ## Notes
 
 - **Mask:** the standard needs three measurements of 5 minutes and a signal that is 50 dB above the
@@ -49,6 +71,6 @@ double click removes them.
   starts at 74 kHz.
 - **C/N:** this is an estimate from the noise in the RDS band. In the simulation, its error is less
   than 1.5 dB.
-- **Loudness:** 0 LUFS refers to a 1 kHz sine wave with 75 kHz deviation in both channels after the de-emphasis.
-  This is not the loudness in the studio.
+- **Loudness:** 0 LUFS refers to a 1 kHz sine wave with 75 kHz deviation in both channels after the
+  de-emphasis. This is not the loudness in the studio.
 - **MPX power:** the limit of 0 dBr is a part of ITU-R BS.412. Not all countries use it.
