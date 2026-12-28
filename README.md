@@ -3,8 +3,8 @@
 Software for measurements on FM broadcast signals with an RTL-SDR Blog V3 receiver.
 The main goals are accuracy first, then speed. The targets are Fedora 44/45 and Windows 10/11.
 
-**Status: phase 3 of 6.** All measurements operate from the command line, with an RTL-SDR dongle, a
-file or a sound card. The program has no graphical display yet. The `measure`
+**Status: phase 4 of 6.** The graphical display and all measurements operate with an RTL-SDR dongle, a
+sound card or a simulated station. The `measure`
 command was tested with an RTL-SDR Blog V3. The level calibration was tested only with a simulated
 dongle.
 
@@ -13,7 +13,7 @@ dongle.
 | 1 | Signal processing library, simulator, calibrator, CI | Done |
 | 2 | Deviation statistics, pilot, MPX power, stereo, RDS, RDS2, SCA, reflections | Done |
 | 3 | RTL-SDR driver, file and sound card input, dBµV calibration | Done |
-| 4 | Display in a Chrome app window | - |
+| 4 | Display in a Chrome app window | Done |
 | 5 | Band scan, logger, alarms, reports, recording, server mode | - |
 | 6 | Fedora and Windows packages, user guide | - |
 
@@ -68,6 +68,18 @@ The program stops the television driver of Linux automatically.
 
 **Windows:** install the WinUSB driver with [Zadig](https://zadig.akeo.ie). Select
 *Options > List All Devices*, then *Bulk-In, Interface (Interface 0)* and *WinUSB*.
+
+## Graphical display
+
+Start the display and tune to 100.0 MHz:
+
+```bash
+./target/release/mpx display 100.0
+```
+
+The program opens a window of Google Chrome, Chromium or Microsoft Edge without the browser controls.
+It stops when you close the window. The option `--simulator` shows a simulated station.
+[docs/display.md](docs/display.md) describes the screens.
 
 ## Commands
 
@@ -152,6 +164,7 @@ Results are indicative. They do not replace a measurement with a calibrated inst
 | `crates/mpx-dsp` | Filters, FM demodulator and other signal processing |
 | `crates/mpx-meter` | All measurements, and the RDS decoder |
 | `crates/mpx-input` | Receiver control, level calibration, sound card and WAV files |
+| `crates/mpx-server` | Graphical display and its web server |
 | `crates/mpx-rtlsdr` | RTL-SDR Blog driver (C) with a safe interface |
 | `crates/mpx-sim` | Simulator and calibrator with exactly known signals |
 | `crates/mpx-cli` | Command line tool `mpx` |

@@ -3,6 +3,7 @@
 use crate::BLOCK_TIME;
 use crate::carrier::CarrierMeter;
 use crate::deviation::{DeviationConfig, DeviationMeter, DeviationReport, DeviationStatistics};
+use crate::loudness::{LoudnessMeter, LoudnessReport};
 use crate::pilot::{PilotMeter, PilotReport};
 use crate::power::{PowerMeter, PowerReport};
 use crate::rds::{RdsConfig, RdsReceiver, RdsReport};
@@ -16,6 +17,8 @@ use serde::Serialize;
 const BLOCK_LEN: usize = (MPX_RATE * BLOCK_TIME) as usize;
 /// Blocks at the start that are not used, because the filters start.
 const SETTLING_BLOCKS: usize = 2;
+/// Bandwidth for the ratio of the carrier to the noise.
+const NOISE_BANDWIDTH: f64 = 200e3;
 const RDS_FREQUENCY: f64 = 57e3;
 const RDS2_FREQUENCIES: [f64; 3] = [66.5e3, 71.25e3, 76e3];
 
@@ -33,17 +36,36 @@ pub struct AnalyzerConfig {
     pub clock_ppm: f64,
 }
 
+/// Signals of one block of 50 ms, for displays.
+#[derive(Clone, Copy, Debug)]
+pub struct BlockSignals<'a> {
+    /// MPX signal in Hz, without the carrier offset, at [`MPX_RATE`].
+    pub mpx: &'a [f32],
+    /// L, R, (L+R)/2 and (L-R)/2 in Hz without de-emphasis.
+    pub channels: [&'a [f32]; 4],
+    /// L and R in Hz with de-emphasis.
+    pub audio: [&'a [f32]; 2],
+    pub audio_rate: f64,
+    /// Demodulated RDS signal in Hz.
+    pub rds: &'a [f32],
+    pub rds_rate: f64,
+}
+
 /// Results of all measurements. Deviations and frequencies are in Hz.
 #[derive(Clone, Debug, Serialize)]
 pub struct Report {
     /// Frequency of the carrier relative to the tuned frequency. The peaks and the power are
     /// also available only after this value.
     pub carrier_offset: Option<f64>,
+    /// Estimated ratio of the carrier to the noise in 200 kHz, in dB. `None` if the source is an
+    /// MPX signal.
+    pub carrier_to_noise: Option<f64>,
     pub deviation: DeviationReport,
     pub statistics: DeviationStatistics,
     pub power: PowerReport,
     pub pilot: PilotReport,
     pub stereo: StereoReport,
+    pub loudness: LoudnessReport,
     pub rds: RdsReport,
     pub rds2: Vec<RdsReport>,
     pub sca: Vec<ScaReport>,
@@ -68,6 +90,7 @@ pub struct Analyzer {
     power: PowerMeter,
     pilot: PilotMeter,
     stereo: StereoMeter,
+    loudness: LoudnessMeter,
     rds: RdsReceiver,
     rds2: Vec<RdsReceiver>,
     sca: Vec<ScaMeter>,
@@ -76,6 +99,7 @@ pub struct Analyzer {
 
 impl Analyzer {
     pub fn new(kernels: Kernels, config: &AnalyzerConfig) -> Self {
+        let stereo = StereoMeter::new(kernels, config.deemphasis);
         let rds = |frequency| RdsReceiver::new(kernels, frequency, config.rds);
         Self {
             kernels,
@@ -89,7 +113,8 @@ impl Analyzer {
             deviation: DeviationMeter::new(kernels, config.deviation),
             power: PowerMeter::new(),
             pilot: PilotMeter::new(kernels),
-            stereo: StereoMeter::new(kernels, config.deemphasis),
+            loudness: LoudnessMeter::new(stereo.audio_rate()),
+            stereo,
             rds: rds(RDS_FREQUENCY),
             rds2: if config.rds2 {
                 RDS2_FREQUENCIES.into_iter().map(rds).collect()
@@ -107,40 +132,65 @@ impl Analyzer {
 
     /// Processes interleaved 8-bit receiver samples at 2.4 MS/s.
     pub fn process_u8(&mut self, input: &[u8]) {
+        self.process_u8_with(input, |_| {});
+    }
+
+    /// The same as [`Self::process_u8`]. Gives the signals of each block to `observe`.
+    pub fn process_u8_with(&mut self, input: &[u8], observe: impl FnMut(BlockSignals)) {
         self.front_end.process_u8(input, &mut self.mpx);
-        self.process_receiver();
+        self.process_receiver(observe);
     }
 
     /// Processes receiver samples from -1 to +1 at 2.4 MS/s.
     pub fn process_iq(&mut self, input: [&[f32]; 2]) {
         self.front_end.process_iq(input, &mut self.mpx);
-        self.process_receiver();
+        self.process_receiver(|_| {});
     }
 
     /// Processes an MPX signal in Hz of deviation at [`MPX_RATE`].
     pub fn process_mpx(&mut self, input: &[f32]) {
+        self.process_mpx_with(input, |_| {});
+    }
+
+    /// The same as [`Self::process_mpx`]. Gives the signals of each block to `observe`.
+    pub fn process_mpx_with(&mut self, input: &[f32], observe: impl FnMut(BlockSignals)) {
         self.mpx.extend_from_slice(input);
-        self.process_blocks();
+        self.process_blocks(observe);
+    }
+
+    /// I and Q of the last receiver samples at 1.2 MS/s, with the carrier at 0 Hz.
+    pub fn wide(&self) -> [&[f32]; 2] {
+        self.front_end.wide()
     }
 
     /// Starts the maximum values, the statistics and the 60 s MPX power again.
     pub fn reset_statistics(&mut self) {
         self.deviation.reset();
         self.power.reset();
+        self.loudness.reset();
     }
 
-    fn process_receiver(&mut self) {
+    fn process_receiver(&mut self, observe: impl FnMut(BlockSignals)) {
         self.has_receiver = true;
         self.reflection
             .process(self.front_end.wide(), self.carrier.offset().unwrap_or(0.0));
-        self.process_blocks();
+        self.process_blocks(observe);
     }
 
-    fn process_blocks(&mut self) {
+    fn process_blocks(&mut self, mut observe: impl FnMut(BlockSignals)) {
         let mpx = std::mem::take(&mut self.mpx);
         let (blocks, rest) = mpx.as_chunks::<BLOCK_LEN>();
         for block in blocks {
             self.process_block(block);
+            let (rds, rds_rate) = self.rds.data_signal();
+            observe(BlockSignals {
+                mpx: &self.centered,
+                channels: self.stereo.channels(),
+                audio: self.stereo.audio(),
+                audio_rate: self.stereo.audio_rate(),
+                rds,
+                rds_rate,
+            });
         }
         self.mpx = rest.to_vec();
     }
@@ -161,6 +211,7 @@ impl Analyzer {
         self.pilot.process(&self.centered);
         let pilot = self.pilot.model();
         self.stereo.process(&self.centered, pilot);
+        self.loudness.process(self.stereo.audio());
         for rds in std::iter::once(&mut self.rds).chain(&mut self.rds2) {
             rds.process(&self.centered, pilot);
         }
@@ -179,20 +230,21 @@ impl Analyzer {
         pilot.frequency *= 1.0 + self.clock_ppm * 1e-6;
         Report {
             carrier_offset: self.carrier.offset(),
+            carrier_to_noise: self
+                .rds
+                .carrier_to_noise_density()
+                .filter(|_| self.has_receiver)
+                .map(|density| density - 10.0 * NOISE_BANDWIDTH.log10()),
             deviation: self.deviation.report(),
             statistics: self.deviation.statistics().clone(),
             power: self.power.report(),
             pilot,
             stereo: self.stereo.report(),
+            loudness: self.loudness.report(),
             rds: self.rds.report(),
             rds2: self.rds2.iter().map(RdsReceiver::report).collect(),
             sca: self.sca.iter().map(ScaMeter::report).collect(),
             reflection: self.has_receiver.then(|| self.reflection.report()),
         }
-    }
-
-    /// L and R of the last block with de-emphasis, and their sample rate.
-    pub fn audio(&self) -> ([&[f32]; 2], f64) {
-        self.stereo.audio()
     }
 }

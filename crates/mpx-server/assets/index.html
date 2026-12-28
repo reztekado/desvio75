@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MPX analyzer</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <form id="tune" title="Type a frequency and press Enter. The arrow keys change it by 0.1 MHz.">
+      <input id="frequency" inputmode="decimal" autocomplete="off" aria-label="Frequency in MHz">
+      <span>MHz</span>
+      <button type="button" id="favorite" aria-label="Store this frequency" title="Store this frequency">☆</button>
+    </form>
+    <div id="station">
+      <strong id="ps">–</strong>
+      <span id="program"></span>
+    </div>
+    <ul id="lamps" aria-label="Status"></ul>
+    <div id="controls">
+      <button type="button" id="run">Start</button>
+      <button type="button" id="play" aria-pressed="false">▶ Listen</button>
+      <input type="range" id="volume" min="0" max="1" step="0.01" value="0.5" aria-label="Volume">
+      <button type="button" id="theme" title="Change between dark and light">Theme</button>
+    </div>
+  </header>
+  <nav>
+    <div id="tabs" role="tablist"></div>
+    <div id="favorites" aria-label="Stored frequencies"></div>
+  </nav>
+  <p id="message" role="alert" hidden></p>
+  <main id="screen"></main>
+  <footer id="footer"></footer>
+</body>
+</html>

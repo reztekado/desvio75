@@ -2,6 +2,7 @@
 
 mod analyze;
 mod calibrate;
+mod display;
 mod receiver;
 mod report;
 mod session;
@@ -45,6 +46,8 @@ enum Command {
         #[arg(long)]
         cnr: Option<f64>,
     },
+    /// Open the graphical display in a window
+    Display(display::Arguments),
     /// Show all connected RTL-SDR dongles
     Devices,
     /// Measure a station with an RTL-SDR dongle
@@ -108,6 +111,10 @@ fn run(cli: Cli) -> Result<bool, Error> {
     match cli.command {
         Command::Cpu => {
             show_cpu();
+            Ok(true)
+        }
+        Command::Display(arguments) => {
+            display::run(&arguments, select_kernels(cli.simd)?)?;
             Ok(true)
         }
         Command::Devices => {

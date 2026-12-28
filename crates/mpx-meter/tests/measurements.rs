@@ -540,3 +540,61 @@ fn silence_gives_no_false_results() {
     );
     assert!(weak.reflection.unwrap().carrier_present);
 }
+
+#[test]
+fn carrier_to_noise_is_estimated() {
+    for cnr in [25.0, 35.0, 45.0] {
+        for mpx in [station(), mono(1e3, 50.0)] {
+            let report = measure(&with_noise(cnr), &AnalyzerConfig::default(), &mpx, 2.0);
+            // The simulation uses 250 kHz and the report 200 kHz. The converter also adds noise.
+            let expected = cnr + 10.0 * (250f64 / 200.0).log10();
+            near("C/N", report.carrier_to_noise.unwrap(), expected, 1.5);
+        }
+    }
+}
+
+fn mask(detector: MaskDetector, mpx: &MpxConfig) -> MaskReport {
+    let mut analyzer = Analyzer::new(kernels(), &AnalyzerConfig::default());
+    let mut meter = MaskMeter::new(detector);
+    with_noise(55.0).play(mpx, 3.0, |samples| {
+        if let Samples::Bytes(bytes) = samples {
+            analyzer.process_u8(bytes);
+            meter.process(analyzer.wide());
+        }
+    });
+    meter.report()
+}
+
+#[test]
+fn spectrum_mask_finds_too_much_deviation() {
+    for detector in [MaskDetector::Swept, MaskDetector::Realtime] {
+        // The spectrum of a slow tone ends near its deviation. A tone with exactly 75 kHz would
+        // be 0.5 dB above the mask, which starts at 74 kHz.
+        let legal = mask(detector, &mono(1e3, 90.0));
+        println!(
+            "{detector:?}: {:?} dB at {} Hz",
+            legal.margin, legal.margin_offset
+        );
+        assert!(legal.margin.unwrap() > 3.0);
+        assert_eq!(legal.hold.len(), 341);
+        assert!((legal.hold.iter().copied().fold(-99.0, f32::max)).abs() < 1e-3);
+        // Far from the carrier there is only noise.
+        assert!(legal.hold[0] < -50.0, "{}", legal.hold[0]);
+
+        let illegal = mask(detector, &mono(1e3, 140.0));
+        println!(
+            "{detector:?}: {:?} dB at {} Hz",
+            illegal.margin, illegal.margin_offset
+        );
+        assert!(illegal.margin.unwrap() < -5.0);
+        assert!((95e3..115e3).contains(&illegal.margin_offset.abs()));
+    }
+}
+
+#[test]
+fn loudness_of_a_station() {
+    // L and R have tones of 40% at 400 Hz and 1500 Hz.
+    let loudness = measure_mpx(&AnalyzerConfig::default(), &station(), 5.0).loudness;
+    near("momentary", loudness.momentary.unwrap(), -8.5, 0.5);
+    near("integrated", loudness.integrated.unwrap(), -8.5, 0.5);
+}

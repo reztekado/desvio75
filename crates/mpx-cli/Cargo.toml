@@ -17,6 +17,7 @@ mpx-dsp.workspace = true
 mpx-input.workspace = true
 mpx-meter.workspace = true
 mpx-rtlsdr.workspace = true
+mpx-server.workspace = true
 mpx-sim.workspace = true
 serde.workspace = true
 serde_json.workspace = true

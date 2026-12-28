@@ -1,21 +1,8 @@
 //! Results as text.
 
-use mpx_input::{InputLevel, LevelStatus};
+use mpx_input::{InputStatus, LevelStatus};
 use mpx_meter::{FULL_DEVIATION, LevelReport, RdsReport, RdsStatus, Report};
-use serde::Serialize;
 use std::io::Write;
-
-/// Condition of the signal source.
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct InputStatus {
-    /// `None` if the receiver is not calibrated.
-    pub level: Option<InputLevel>,
-    /// Gain of the receiver in dB.
-    pub gain: Option<f64>,
-    pub converter_peak_dbfs: f64,
-    pub clipped_percent: f64,
-    pub lost_seconds: f64,
-}
 
 /// Deviation in kHz and in percent of 75 kHz.
 fn deviation(value: f64) -> String {

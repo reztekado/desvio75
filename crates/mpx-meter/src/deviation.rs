@@ -6,7 +6,7 @@ use mpx_dsp::Kernels;
 use mpx_dsp::filter::LowPass;
 use mpx_dsp::fir::{Fir, Interpolator};
 use mpx_dsp::frontend::{MPX_RATE, peak_interpolator};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// 75 kHz and the measurement uncertainty of 2 kHz.
 pub const SM1268_LIMIT: f64 = 77e3;
@@ -25,7 +25,7 @@ const HISTOGRAM_END: f64 = 150e3;
 /// Only `Instant` shows the true peak of all signals. The other values decrease the effect of
 /// noise. They read a single tone correctly, but the short peaks of a stereo signal too low
 /// (6% for the test signal `station` with 125 µs).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PeakResponse {
     #[default]
     Instant,

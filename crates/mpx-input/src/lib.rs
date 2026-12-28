@@ -10,7 +10,7 @@ pub mod tuner;
 
 pub use calibration::{CalibrationError, GainTableBuilder};
 pub use level::{AdcMeter, ToneReading, measure_tone};
-pub use profile::{InputLevel, LevelStatus, Profile};
+pub use profile::{InputLevel, InputStatus, LevelStatus, Profile};
 pub use simulator::SimulatedTuner;
 pub use tuner::{RtlSdr, Tuner, select_gain};
 

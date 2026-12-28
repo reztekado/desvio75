@@ -7,14 +7,14 @@ use mpx_dsp::filter::{LowPass, gain_at};
 use mpx_dsp::fir::{Fir, Interpolator};
 use mpx_dsp::frontend::MPX_RATE;
 use mpx_dsp::{Kernels, Subband, SubbandConfig};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 const AUDIO_BANDWIDTH: f64 = 15e3;
 const SUBCARRIER: f64 = 38e3;
 
 /// Time constant of the de-emphasis.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Deemphasis {
     /// Europe and most other countries.
     #[default]
@@ -211,10 +211,20 @@ impl StereoMeter {
         });
     }
 
-    /// L and R of the last block with de-emphasis, and their sample rate.
-    pub fn audio(&self) -> ([&[f32]; 2], f64) {
+    /// L and R of the last block with de-emphasis.
+    pub fn audio(&self) -> [&[f32]; 2] {
         let [left, right, ..] = &self.channels;
-        ([&left.deemphasized, &right.deemphasized], self.main.rate())
+        [&left.deemphasized, &right.deemphasized]
+    }
+
+    /// L, R, (L+R)/2 and (L-R)/2 of the last block without de-emphasis.
+    pub fn channels(&self) -> [&[f32]; 4] {
+        self.channels.each_ref().map(|channel| &channel.samples[..])
+    }
+
+    /// Sample rate of the audio signals.
+    pub fn audio_rate(&self) -> f64 {
+        self.main.rate()
     }
 
     pub fn report(&self) -> StereoReport {

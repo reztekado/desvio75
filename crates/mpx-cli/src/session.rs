@@ -1,11 +1,11 @@
 //! Settings of the measurements, and the main loop.
 
-use crate::report::{InputStatus, write_text};
+use crate::report::write_text;
 use crate::valid_bandwidth;
 use clap::{Args, ValueEnum};
 use mpx_dsp::frontend::{INPUT_RATE, MPX_RATE};
 use mpx_dsp::{FrontEndConfig, Kernels};
-use mpx_input::{AdcMeter, Error};
+use mpx_input::{AdcMeter, Error, InputStatus};
 use mpx_meter::{
     Analyzer, AnalyzerConfig, Deemphasis, DeviationConfig, PeakResponse, RdsConfig, Report,
     ScaConfig,

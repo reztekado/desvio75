@@ -300,6 +300,23 @@ impl RdsReceiver {
         });
     }
 
+    /// Data signal of the last block, and its sample rate.
+    pub fn data_signal(&self) -> (&[f32], f64) {
+        (&self.data_signal, self.band.rate())
+    }
+
+    /// Ratio of the carrier power to the noise density in dBHz, from the noise in the RDS band.
+    /// The noise after an FM demodulator has the density f^2 / (C/N0).
+    pub fn carrier_to_noise_density(&self) -> Option<f64> {
+        /// Width of the band in Hz.
+        const NOISE_BANDWIDTH: f64 = 2.0 * 2375.0;
+        let recent = self.blocks.iter().rev().take(BLOCKS_PER_SECOND);
+        let (count, sum) = recent.fold((0.0, 0.0), |(n, sum), b| (n + 1.0, sum + b.quadrature));
+        // The mixer divides the power by two, and one half of it is in the other direction.
+        let density = 4.0 * sum / count / NOISE_BANDWIDTH;
+        (density > 0.0).then(|| 10.0 * (self.frequency.powi(2) / density).log10())
+    }
+
     pub fn report(&self) -> RdsReport {
         let last_second = || self.blocks.iter().rev().take(BLOCKS_PER_SECOND);
         let count = last_second().count().max(1) as f64;

@@ -6,6 +6,8 @@
 mod analyzer;
 mod carrier;
 mod deviation;
+mod loudness;
+mod mask;
 mod pilot;
 mod power;
 pub mod rds;
@@ -14,11 +16,13 @@ mod sca;
 mod stereo;
 mod window;
 
-pub use analyzer::{Analyzer, AnalyzerConfig, Report};
+pub use analyzer::{Analyzer, AnalyzerConfig, BlockSignals, Report};
 pub use deviation::{
     DeviationConfig, DeviationReport, DeviationStatistics, PeakResponse, SM1268_LIMIT,
     SM1268_MAX_FRACTION,
 };
+pub use loudness::LoudnessReport;
+pub use mask::{MASK, MASK_SECONDS, MaskDetector, MaskMeter, MaskReport, mask_level};
 pub use pilot::PilotReport;
 pub use power::PowerReport;
 pub use rds::{RdsConfig, RdsReport, RdsStatus};
