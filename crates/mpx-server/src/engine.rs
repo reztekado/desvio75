@@ -3,10 +3,12 @@
 use crate::display::{Display, Frame, Stream, View};
 use crate::settings::Settings;
 use crate::source::{Samples, Source, duration};
-use crate::speaker::{self, Speaker};
+use crate::speaker::{self, AudioStatus, Speaker};
 use mpx_dsp::Kernels;
 use mpx_input::{AdcMeter, Error, InputStatus, sound_card};
-use mpx_meter::{Analyzer, AnalyzerConfig, BlockSignals, MASK_SECONDS, MaskReport, Report};
+use mpx_meter::{
+    Analyzer, AnalyzerConfig, BlockSignals, MASK_SECONDS, MaskReport, Monitor, Report,
+};
 use mpx_rtlsdr::devices;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
@@ -105,6 +107,8 @@ enum Text<'a> {
         time: f64,
         input: &'a InputStatus,
         mask: &'a MaskReport,
+        /// `None` without an audio output.
+        audio: Option<AudioStatus>,
         #[serde(flatten)]
         report: &'a Report,
     },
@@ -142,6 +146,7 @@ struct Active {
     source: Source,
     analyzer: Analyzer,
     display: Display,
+    monitor: Monitor,
     adc: AdcMeter,
     time: f64,
     next_update: f64,
@@ -162,6 +167,7 @@ impl Active {
             source,
             analyzer: Analyzer::new(kernels, &config),
             display: Display::new(kernels, view, settings.mask_detector),
+            monitor: Monitor::new(kernels, settings.monitor()),
             adc: AdcMeter::default(),
             time: 0.0,
             next_update: 0.0,
@@ -176,7 +182,7 @@ impl Active {
     ) -> Result<(), Error> {
         let samples = self.source.read()?;
         self.time += duration(&samples);
-        let display = &mut self.display;
+        let (display, monitor) = (&mut self.display, &mut self.monitor);
         if let Samples::Receiver(bytes) = &samples {
             self.adc.add(bytes);
             display.add_receiver(bytes, streams);
@@ -184,7 +190,8 @@ impl Active {
         let observe = |signals: BlockSignals| {
             display.add_block(signals, streams);
             if let Some(speaker) = &mut speaker {
-                speaker.play(signals.audio, signals.audio_rate);
+                let rate = monitor.rate();
+                speaker.play(monitor.process(&signals), rate);
             }
         };
         match &samples {
@@ -395,8 +402,13 @@ impl Engine {
         self.speaker = None;
         let mut error = None;
         if on {
-            let output = self.state.settings.audio_output.as_deref();
-            match Speaker::open(output, self.state.volume) {
+            // The monitor did not operate, thus it must start again.
+            if let Some(active) = &mut self.active {
+                active.monitor = Monitor::new(self.kernels, self.state.settings.monitor());
+            }
+            let audio = &self.state.settings.audio;
+            let full_scale = audio.full_scale_khz * 1e3;
+            match Speaker::open(audio.output.as_deref(), self.state.volume, full_scale) {
                 Ok(speaker) => self.speaker = Some(speaker),
                 Err(reason) => error = Some(format!("Audio output: {reason}")),
             }
@@ -419,18 +431,28 @@ impl Engine {
         }
         let saved = settings.save();
         let old = std::mem::replace(&mut self.state.settings, settings);
-        let changes_output = old.audio_output != self.state.settings.audio_output;
-        if changes_output && self.state.listening {
+        self.apply_settings(&old);
+        // The messages of errors come last.
+        if self.state.listening && old.audio.output != self.state.settings.audio.output {
             self.listen(true);
         }
+        if let Err(error) = saved {
+            let message = format!("The settings were not saved: {error}");
+            self.send(&Text::Error { message });
+        }
+    }
+
+    fn apply_settings(&mut self, old: &Settings) {
         let new = &self.state.settings;
-        // A different audio output has no effect on the measurements, thus they continue.
-        let measures_the_same = *new
-            == Settings {
-                audio_output: new.audio_output.clone(),
-                ..old.clone()
-            };
-        if changes_output && measures_the_same && self.active.is_some() {
+        if let Some(speaker) = &mut self.speaker {
+            speaker.set_full_scale(new.audio.full_scale_khz * 1e3);
+        }
+        // "Apply" without a change starts the measurements again.
+        let can_continue = old != new && old.measures_the_same_as(new);
+        if let Some(active) = self.active.as_mut().filter(|_| can_continue) {
+            if old.monitor() != new.monitor() {
+                active.monitor = Monitor::new(self.kernels, new.monitor());
+            }
             self.send_state();
             return;
         }
@@ -458,10 +480,6 @@ impl Engine {
                 drop(source);
                 self.start();
             }
-        }
-        if let Err(error) = saved {
-            let message = format!("The settings were not saved: {error}");
-            self.send(&Text::Error { message });
         }
     }
 
@@ -495,6 +513,7 @@ impl Engine {
         }
         active.next_update = active.time + UPDATE_TIME;
         let audio_failed = self.speaker.as_ref().is_some_and(Speaker::has_failed);
+        let audio = self.speaker.as_mut().map(Speaker::take_status);
         let report = active.analyzer.report();
         let input = active.input_status(&report, &self.state.settings);
         let mask = active.display.mask_report();
@@ -522,6 +541,7 @@ impl Engine {
             time,
             input: &input,
             mask: &mask,
+            audio,
             report: &report,
         });
         if audio_failed {

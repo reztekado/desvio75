@@ -80,7 +80,7 @@ header {
 #station { min-width: 150px; }
 #ps { display: block; font-size: 20px; line-height: 1.2; white-space: pre; }
 #program { color: var(--muted); }
-#lamps { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; flex: 1; }
+#lamps { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; order: 1; width: 100%; }
 .lamp {
   padding: 2px 8px;
   border: 1px solid var(--border);
@@ -93,7 +93,10 @@ header {
 .lamp.on::before { content: "● "; color: var(--good); }
 .lamp.alarm::before { content: "▲ "; color: var(--critical); }
 .lamp.alarm { border-color: var(--critical); color: var(--text); }
-#controls { display: flex; align-items: center; gap: 8px; }
+#controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+#controls select { padding: 5px 4px; }
+#controls label { white-space: nowrap; color: var(--muted); }
+#audio-full-scale { width: 58px; padding: 5px 4px; }
 
 nav {
   display: flex;

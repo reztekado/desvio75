@@ -4,7 +4,8 @@ use mpx_dsp::FrontEndConfig;
 use mpx_input::Error;
 use mpx_input::profile::config_directory;
 use mpx_meter::{
-    AnalyzerConfig, Deemphasis, DeviationConfig, MaskDetector, PeakResponse, RdsConfig, ScaConfig,
+    AnalyzerConfig, Deemphasis, DeviationConfig, MaskDetector, MonitorChannels, MonitorConfig,
+    PeakResponse, RdsConfig, ScaConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -38,8 +39,7 @@ pub struct Settings {
     /// Loss before the receiver in dB.
     pub loss_db: f64,
     pub bias_tee: bool,
-    /// Identifier of the audio output. `None` for the standard output.
-    pub audio_output: Option<String>,
+    pub audio: AudioSettings,
     pub sound_card: Option<String>,
     pub sound_card_rate: u32,
     /// Deviation in kHz for the full range of the sound card.
@@ -53,6 +53,32 @@ pub struct Settings {
     pub rds2: bool,
     pub sca_khz: Vec<f64>,
     pub mask_detector: MaskDetector,
+    /// The display compares the MPX power with this value in dBr. ITU-R BS.412 specifies 0 dBr.
+    pub power_limit_db: f64,
+}
+
+/// Settings for listening. They have no effect on the measurements.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioSettings {
+    /// Identifier of the audio output. `None` for the standard output.
+    pub output: Option<String>,
+    pub channels: MonitorChannels,
+    /// `None` for no low-pass filter.
+    pub low_pass_khz: Option<f64>,
+    /// Deviation in kHz for a peak of 0 dBFS at the highest volume.
+    pub full_scale_khz: f64,
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self {
+            output: None,
+            channels: MonitorChannels::default(),
+            low_pass_khz: Some(15.0),
+            full_scale_khz: 75.0,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -67,7 +93,7 @@ impl Default for Settings {
             offset_khz: 300.0,
             loss_db: 0.0,
             bias_tee: false,
-            audio_output: None,
+            audio: AudioSettings::default(),
             sound_card: None,
             sound_card_rate: 192_000,
             sound_card_full_scale_khz: 75.0,
@@ -79,6 +105,7 @@ impl Default for Settings {
             rds2: false,
             sca_khz: Vec::new(),
             mask_detector: MaskDetector::default(),
+            power_limit_db: 0.0,
         }
     }
 }
@@ -97,6 +124,24 @@ impl Settings {
         };
         in_range("the frequency in MHz", self.frequency_mhz, 24.0, 1700.0)?;
         self.front_end().check()?;
+        in_range(
+            "the audio low-pass filter in kHz",
+            self.monitor().low_pass / 1e3,
+            15.0,
+            MonitorConfig::FULL_BANDWIDTH / 1e3,
+        )?;
+        in_range(
+            "the audio deviation for 0 dB in kHz",
+            self.audio.full_scale_khz,
+            10.0,
+            300.0,
+        )?;
+        in_range(
+            "the MPX power limit in dBr",
+            self.power_limit_db,
+            -12.0,
+            12.0,
+        )?;
         in_range("the loss in dB", self.loss_db, -60.0, 120.0)?;
         in_range("the gain in dB", self.gain.unwrap_or(0.0), -20.0, 100.0)?;
         in_range(
@@ -128,6 +173,25 @@ impl Settings {
             carrier_offset: self.offset_khz * 1e3,
             bandwidth: self.bandwidth_khz * 1e3,
             correct_rtl_filter: self.source == SourceKind::RtlSdr,
+        }
+    }
+
+    /// True if the measurements can continue with the new settings.
+    pub fn measures_the_same_as(&self, new: &Self) -> bool {
+        let unchanged = Self {
+            audio: new.audio.clone(),
+            power_limit_db: new.power_limit_db,
+            ..self.clone()
+        };
+        unchanged == *new
+    }
+
+    pub fn monitor(&self) -> MonitorConfig {
+        let low_pass = self.audio.low_pass_khz.map(|khz| khz * 1e3);
+        MonitorConfig {
+            channels: self.audio.channels,
+            low_pass: low_pass.unwrap_or(MonitorConfig::FULL_BANDWIDTH),
+            deemphasis: self.deemphasis,
         }
     }
 
@@ -181,11 +245,14 @@ mod tests {
     #[test]
     fn wrong_values_are_rejected() {
         assert!(Settings::default().check().is_ok());
-        let wrong: [fn(&mut Settings); 6] = [
+        let wrong: [fn(&mut Settings); 9] = [
             |s| s.frequency_mhz = f64::NAN,
             |s| s.frequency_mhz = 5.0,
             |s| s.bandwidth_khz = 1000.0,
             |s| s.offset_khz = 900.0,
+            |s| s.audio.low_pass_khz = Some(30.0),
+            |s| s.power_limit_db = 20.0,
+            |s| s.audio.full_scale_khz = 0.0,
             |s| s.sca_khz = vec![20.0],
             |s| s.sca_khz = vec![67.0; 3],
         ];

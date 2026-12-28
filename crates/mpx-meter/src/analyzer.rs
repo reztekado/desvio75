@@ -4,7 +4,7 @@ use crate::BLOCK_TIME;
 use crate::carrier::CarrierMeter;
 use crate::deviation::{DeviationConfig, DeviationMeter, DeviationReport, DeviationStatistics};
 use crate::loudness::{LoudnessMeter, LoudnessReport};
-use crate::pilot::{PilotMeter, PilotReport};
+use crate::pilot::{PhaseModel, PilotMeter, PilotReport};
 use crate::power::{PowerMeter, PowerReport};
 use crate::rds::{RdsConfig, RdsReceiver, RdsReport};
 use crate::reflection::{ReflectionMeter, ReflectionReport};
@@ -39,6 +39,9 @@ pub struct AnalyzerConfig {
 /// Signals of one block of 50 ms, for displays.
 #[derive(Clone, Copy, Debug)]
 pub struct BlockSignals<'a> {
+    /// Time of the first MPX sample since the start of the analyzer, in seconds.
+    pub time: f64,
+    pub(crate) pilot: Option<PhaseModel>,
     /// MPX signal in Hz, without the carrier offset, at [`MPX_RATE`].
     pub mpx: &'a [f32],
     /// L, R, (L+R)/2 and (L-R)/2 in Hz without de-emphasis.
@@ -82,6 +85,8 @@ pub struct Analyzer {
     mpx: Vec<f32>,
     /// MPX block without the carrier offset.
     centered: Vec<f32>,
+    /// Number of processed blocks.
+    blocks: u64,
     settling: usize,
     carrier: CarrierMeter,
     has_receiver: bool,
@@ -106,6 +111,7 @@ impl Analyzer {
             front_end: FrontEnd::new(kernels, config.front_end),
             mpx: Vec::new(),
             centered: Vec::new(),
+            blocks: 0,
             settling: SETTLING_BLOCKS,
             carrier: CarrierMeter::new(BLOCK_LEN),
             has_receiver: false,
@@ -184,6 +190,8 @@ impl Analyzer {
             self.process_block(block);
             let (rds, rds_rate) = self.rds.data_signal();
             observe(BlockSignals {
+                time: self.blocks as f64 * BLOCK_TIME,
+                pilot: self.pilot.model(),
                 mpx: &self.centered,
                 channels: self.stereo.channels(),
                 audio: self.stereo.audio(),
@@ -191,6 +199,7 @@ impl Analyzer {
                 rds,
                 rds_rate,
             });
+            self.blocks += 1;
         }
         self.mpx = rest.to_vec();
     }

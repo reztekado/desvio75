@@ -58,6 +58,32 @@ In the command line, use `mpx measure 104.5 --offset 600`.
 The program plays the audio itself, through PipeWire on Linux and WASAPI on Windows. The sound does
 not go through the browser. Select the output in *Settings*.
 
+The controls beside *Listen* change only the sound. They have no effect on the measurements.
+
+| Channels | Left and right loudspeaker |
+|---|---|
+| L \| R | Stereo |
+| R \| L | Stereo with exchanged sides |
+| M \| M | Sum signal, (L+R)/2 |
+| S \| S | Difference signal, (L−R)/2 |
+| T \| T | Test of the 38 kHz phase: the S signal with a phase error of 90° |
+| L \| L, R \| R | One channel on the two sides |
+
+With T, there is almost no sound if the station has the correct phase between the pilot and the 38 kHz
+signal. You hear the S signal if the phase is wrong. The idea comes from the program
+[sdr-j-fm](https://github.com/JvanKatwijk/sdr-j-fm). *Overview* shows the same error in degrees.
+
+The **low-pass filter** can be 15, 16, 17, 17.5, 18 or 20 kHz, or off. *Off* gives all signals up to
+22 kHz, the limit of an output with 48 kHz. Up to 17.5 kHz, the pilot is fully removed. At 18 kHz it is
+weaker, and with 20 kHz or *Off*, the pilot stays in the audio. Above 16 kHz, the S signal also contains
+a part of the RDS signal.
+
+**0 dB =** sets the deviation for an audio peak of 0 dBFS at the highest volume. The default is 75 kHz. If a
+station has too much deviation, use a higher value, for example 100 kHz. The lamp *Audio clipping* shows
+that the peaks are too high for the output. In the screen *Audio*, one button sets the value to the
+highest deviation of the station. Only the audio output has this limit: the FM decoder and the
+measurements have no limit at 75 kHz.
+
 The input for an MPX signal is different: on Linux, the program reads the sound card hardware directly.
 PipeWire usually converts its inputs to 48 kHz, which removes the stereo and RDS parts of the signal.
 No other program can use this input during the measurement.
@@ -73,4 +99,5 @@ No other program can use this input during the measurement.
   than 1.5 dB.
 - **Loudness:** 0 LUFS refers to a 1 kHz sine wave with 75 kHz deviation in both channels after the
   de-emphasis. This is not the loudness in the studio.
-- **MPX power:** the limit of 0 dBr is a part of ITU-R BS.412. Not all countries use it.
+- **MPX power:** the limit of 0 dBr is a part of ITU-R BS.412. Not all countries use it. You can change
+  the limit in *Settings*. This has no effect on the measured value.

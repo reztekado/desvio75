@@ -26,13 +26,17 @@ const app = {
   devices: { dongles: [], sound_cards: [], audio_outputs: [] },
   screen: null, // Active screen.
   socket: null,
+  /** Levels of the audio output in the last second. */
+  audio: [],
+  /** Settings that were sent, until the answer comes. */
+  requested: null,
 };
 
 // ---------- Text ----------
 
 const number = (value, decimals = 1) =>
   value === null || value === undefined || !Number.isFinite(value)
-    ? "–" : value.toFixed(decimals).replace("-", "−");
+    ? "–" : value.toFixed(decimals).replace(/^-(?=[0.]*$)/, "").replace("-", "−");
 const signed = (value, decimals) => (value > 0 ? "+" : "") + number(value, decimals);
 const kilohertz = (value) => number(value / 1e3, 2);
 const percentOf = (value) => number((value / FULL_DEVIATION) * 100, 1);
@@ -72,10 +76,13 @@ function connect() {
 }
 
 function receive(message) {
+  // The state has the settings that all other messages need.
+  if (!app.state && message.type !== "state") return;
   switch (message.type) {
     case "state": {
       const old = app.state?.settings;
       app.state = message;
+      app.requested = null;
       if (!message.running) app.report = null;
       if (old?.frequency_mhz !== message.settings.frequency_mhz) showFrequency();
       showMessage(message.error);
@@ -85,6 +92,7 @@ function receive(message) {
     }
     case "report":
       app.report = message;
+      app.audio = [...app.audio, message.audio].slice(-10);
       showHeader();
       app.screen?.report?.(message);
       break;
@@ -115,7 +123,10 @@ function curves(values) {
 }
 
 function changeSettings(changes) {
-  if (app.state) send({ command: "settings", settings: { ...app.state.settings, ...changes } });
+  if (!app.state) return;
+  // A second change can come before the answer to the first one. It must include the first one.
+  app.requested = { ...(app.requested ?? app.state.settings), ...changes };
+  send({ command: "settings", settings: app.requested });
 }
 
 function changeView(changes) {
@@ -153,6 +164,7 @@ function showHeader() {
     [data?.music === false ? "Speech" : "Music", data?.music != null],
     ["> 75 kHz", report && Math.max(report.deviation.positive, report.deviation.negative) > FULL_DEVIATION, true],
     ["Converter limit", report?.input.clipped_percent > 0, true],
+    ["Audio clipping", app.audio.some((audio) => audio?.is_clipped), true],
     ["Lost samples", report?.input.lost_seconds > 0, true],
   ];
   byId("lamps").replaceChildren(...lamps.map(([name, on, alarm]) =>
@@ -160,6 +172,12 @@ function showHeader() {
   byId("run").textContent = state?.running ? "■ Stop" : "▶ Start";
   byId("play").textContent = state?.listening ? "■ Mute" : "▶ Listen";
   byId("play").setAttribute("aria-pressed", String(Boolean(state?.listening)));
+  if (state) {
+    byId("audio-channels").value = state.settings.audio.channels;
+    byId("audio-low-pass").value = String(state.settings.audio.low_pass_khz);
+    const scale = byId("audio-full-scale");
+    if (document.activeElement !== scale || scale.value === "") scale.value = state.settings.audio.full_scale_khz;
+  }
   byId("footer").textContent = !state ? "" : [
     { rtl_sdr: "RTL-SDR", simulator: "Simulator", sound_card: "Sound card" }[state.settings.source],
     state.settings.source === "rtl_sdr" && `Dongle tuned to ${number(state.settings.frequency_mhz - state.settings.offset_khz / 1e3, 3)} MHz`,
@@ -168,6 +186,21 @@ function showHeader() {
     report?.reflection && `Converter peak ${number(report.input.converter_peak_dbfs)} dBFS`,
     report?.reflection && (report.input.level ? "Level calibrated" : "Level not calibrated"),
   ].filter(Boolean).join("  ·  ");
+}
+
+const AUDIO_CHANNELS = [["stereo", "L | R"], ["swapped", "R | L"], ["sum", "M | M"], ["difference", "S | S"], ["phase_test", "T | T"], ["left", "L | L"], ["right", "R | R"]];
+const AUDIO_LOW_PASS = [...[15, 16, 17, 17.5, 18, 20].map((khz) => [khz, `${khz} kHz`]), [null, "Off"]];
+
+function changeAudio(changes) {
+  if (app.state) changeSettings({ audio: { ...(app.requested ?? app.state.settings).audio, ...changes } });
+}
+
+/** Connects a selection of the page header with one of the audio settings. */
+function audioChoice(id, key, options) {
+  byId(id).replaceChildren(...options.map(([value, textContent]) => element("option", { value: String(value), textContent })));
+  byId(id).onchange = ({ target }) => {
+    changeAudio({ [key]: options[target.selectedIndex][0] });
+  };
 }
 
 const sendVolume = () => send({ command: "volume", volume: Number(byId("volume").value) });
@@ -223,6 +256,12 @@ function startHeader() {
   };
   byId("run").onclick = () => send({ command: app.state?.running ? "stop" : "start" });
   byId("play").onclick = () => send({ command: "listen", on: !app.state?.listening });
+  audioChoice("audio-channels", "channels", AUDIO_CHANNELS);
+  audioChoice("audio-low-pass", "low_pass_khz", AUDIO_LOW_PASS);
+  byId("audio-full-scale").onchange = ({ target }) => {
+    if (target.value) changeAudio({ full_scale_khz: Number(target.value) });
+    else showHeader();
+  };
   byId("volume").value = store.get("volume", 0.5);
   byId("volume").oninput = ({ target }) => {
     store.set("volume", Number(target.value));
@@ -274,7 +313,7 @@ class Values {
 
 /** Meter with a bar, or with a needle if the range has positive and negative values. */
 class Meter {
-  constructor({ name, unit, min, max, zone, limit, needle, decimals = 1, scale }) {
+  constructor({ name, unit, min, max, zone, limit, needle, decimals = 1, scale = "" }) {
     Object.assign(this, { min, max, limit, needle, decimals });
     this.text = element("span");
     this.amount = element("div", { className: needle ? "needle" : "amount" });
@@ -289,10 +328,11 @@ class Meter {
       bar.append(area);
     }
     bar.append(this.amount, this.over, this.hold);
+    this.scale = element("div", { className: "scale", textContent: scale });
     this.node = element("div", { className: "meter" },
       element("div", { className: "name", textContent: name }),
       element("div", { className: "value" }, this.text, element("small", { textContent: ` ${unit}` })),
-      bar, element("div", { className: "scale", textContent: scale ?? "" }), this.status);
+      bar, this.scale, this.status);
   }
 
   part(value) {
@@ -347,11 +387,13 @@ const historyTimes = [[120, "2 minutes"], [300, "5 minutes"], [900, "15 minutes"
 
 // ---------- Screens ----------
 
+const powerLimitText = ({ power_limit_db: limit }) => `Limit ${number(limit, 1)} dBr${limit === 0 ? " (BS.412)" : ""}`;
+
 function overview() {
   const expert = store.get("expert", false);
   const meters = {
     deviation: new Meter({ name: "Deviation (peak, 1 s)", unit: "kHz", min: 0, max: 100, limit: 75, decimals: 1, scale: "Limit 75 kHz" }),
-    power: new Meter({ name: "MPX power (60 s)", unit: "dBr", min: -12, max: 12, limit: 0, decimals: 2, scale: "BS.412 limit 0 dBr" }),
+    power: new Meter({ name: "MPX power (60 s)", unit: "dBr", min: -12, max: 12, limit: 0, decimals: 2 }),
     pilot: new Meter({ name: "Pilot level", unit: "kHz", min: 0, max: 10, zone: [6, 7.5], decimals: 2, scale: "Correct: 6.0 to 7.5 kHz" }),
     rds: new Meter({ name: "RDS level", unit: "kHz", min: 0, max: 10, zone: [1, 7.5], decimals: 2, scale: "Correct: 1.0 to 7.5 kHz" }),
     subcarrier: new Meter({ name: "38 kHz phase", unit: "°", min: -15, max: 15, zone: [-3, 3], needle: true, decimals: 1, scale: "Correct: 0° ± 3°" }),
@@ -362,7 +404,6 @@ function overview() {
   const plot = new Plot({ x: minutesAxis(), y: { min: 0, max: 100, label: "Deviation (kHz)" }, unit: "kHz", xUnit: "min" });
   plot.lines = [{ y: 75, name: "Limit 75 kHz" }];
   const power = new Plot({ x: minutesAxis(), y: { min: -12, max: 12, label: "MPX power (dBr)" }, unit: "dBr", xUnit: "min" });
-  power.lines = [{ y: 0, name: "Limit 0 dBr" }];
   const d = (key) => (r) => deviationText(r.deviation[key]);
   const level = (key) => (r) => {
     const { peak, rms_db: rms, rms_deemphasized_db: soft } = r.stereo[key];
@@ -420,13 +461,19 @@ function overview() {
       element("div", { className: "columns" },
         card("Peak deviation", legend(["Positive", "series-1"], ["Negative", "series-2"]), plot.node),
         card("MPX power", legend(["60 s", "series-1"], ["1 s", "series-2"]), power.node))),
+    state({ settings }) {
+      const text = powerLimitText(settings);
+      meters.power.limit = settings.power_limit_db;
+      meters.power.scale.textContent = text;
+      power.lines = [{ y: settings.power_limit_db, name: text }];
+    },
     report(r) {
       const { deviation: dev, statistics, power: p, pilot, rds, stereo, reflection } = r;
       const known = r.carrier_offset !== null;
       meters.deviation.show(known ? dev.peak / 1e3 : null,
         within(dev.peak <= FULL_DEVIATION, "Below the limit", "Above the limit", "critical"), dev.hold / 1e3);
       const window = p.window_seconds < 60 ? `Only ${p.window_seconds} s available` : "Below the limit";
-      meters.power.show(p.sixty_seconds, within(p.sixty_seconds <= 0.2, window, "Above the limit"));
+      meters.power.show(p.sixty_seconds, within(p.sixty_seconds <= app.state.settings.power_limit_db + 0.2, window, "Above the limit"));
       const pilotOk = pilot.deviation >= 6e3 && pilot.deviation <= 7.5e3;
       meters.pilot.show(pilot.present ? pilot.deviation / 1e3 : null, within(pilotOk, "Correct", "Out of range"));
       const rdsOk = rds.deviation >= 1e3 && rds.deviation <= 7.5e3;
@@ -626,7 +673,6 @@ function statistics() {
   const deviation = new Plot({ x: minutesAxis(), y: { min: 0, max: 100, label: "Deviation (kHz)" }, unit: "kHz", xUnit: "min" });
   deviation.lines = [{ y: 75, name: "75 kHz" }];
   const power = new Plot({ x: minutesAxis(), y: { min: -12, max: 12, label: "MPX power (dBr)" }, unit: "dBr", xUnit: "min" });
-  power.lines = [{ y: 0, name: "0 dBr" }];
   const carriers = new Plot({ x: minutesAxis(), y: { min: 0, max: 10, label: "Deviation (kHz)" }, unit: "kHz", xUnit: "min" });
   const percent = (value) => (value >= 0.01 ? String(value) : value.toExponential(0));
   const exceedance = new Plot({ x: { min: 0, max: 100, label: "Deviation (kHz)" }, y: { min: 1e-5, max: 100, log: true, label: "Samples above (%)", format: percent }, unit: "%", xUnit: "kHz" });
@@ -652,6 +698,9 @@ function statistics() {
       element("div", { className: "columns" },
         card("MPX power", legend(["60 s", "series-1"], ["1 s", "series-2"]), power.node),
         card("Pilot and RDS", legend(["Pilot", "series-1"], ["RDS", "series-2"]), carriers.node))),
+    state({ settings }) {
+      power.lines = [{ y: settings.power_limit_db, name: powerLimitText(settings) }];
+    },
     report({ statistics: s }) {
       const fraction = s.samples_above_limit / Math.max(1, s.samples);
       const complete = s.seconds >= 900;
@@ -750,6 +799,11 @@ function audio() {
     key,
     meter: new Meter({ name: key === "left" ? "Left, peak" : "Right, peak", unit: "kHz", min: 0, max: 100, limit: 75 }),
   }));
+  const output = new Meter({ name: "Audio output, peak at the highest volume", unit: "dBFS", min: -40, max: 10, limit: 0 });
+  const fit = () => {
+    const { positive, negative } = app.report.deviation;
+    changeAudio({ full_scale_khz: Math.min(300, Math.ceil(Math.max(positive, negative, app.report.deviation.hold) / 5e3) * 5) });
+  };
   const correlation = new Meter({ name: "Correlation of L and R", unit: "", min: -1, max: 1, zone: [0, 1], needle: true, decimals: 2, scale: "+1 is mono, below 0 is a phase error" });
   const plot = new Plot({ x: minutesAxis(), y: { min: -50, max: 0, label: "Loudness (LUFS)" }, unit: "LUFS", xUnit: "min" });
   return {
@@ -763,13 +817,19 @@ function audio() {
         element("div", { className: "screen" },
           card(["Loudness in LUFS ", element("small", { textContent: "BS.1770-4, EBU R 128" })],
             element("div", { className: "tiles" }, ...Object.values(tiles).map((t) => t.node))),
-          card("Levels", ...meters.map(({ meter }) => meter.node), correlation.node)),
+          card("Levels", ...meters.map(({ meter }) => meter.node), correlation.node),
+          card("Audio output", output.node, element("div", { className: "actions" },
+            button("Set 0 dB to the highest deviation", () => app.report && fit(), "Uses the highest deviation since the last reset")))),
         card("Stereo image", vector.node)),
       card("Short-term loudness", plot.node)),
     report({ loudness, stereo }) {
       for (const [key, { value }] of Object.entries(tiles)) value.textContent = number(loudness[key]);
       for (const { key, meter } of meters) meter.show(stereo[key].peak / 1e3, ["", `RMS ${number(stereo[key].rms_db)} dB`]);
-      correlation.show(stereo.correlation, within(stereo.correlation >= 0, "Correct", "Phase error"));
+      const levels = app.audio.filter(Boolean).map((audio) => audio.peak_db);
+      const peak = levels.length ? Math.max(...levels) : null;
+      output.scale.textContent = `0 dBFS = ${app.state.settings.audio.full_scale_khz} kHz`;
+      output.show(peak, within(peak <= 0, "Correct", "Too high for the output"));
+      correlation.show(stereo.correlation, within(stereo.correlation > -0.1, "Correct", "Phase error"));
     },
     history(points) {
       showHistory(plot, points, 300, [["Short-term", "series-1", "loudness"]]);
@@ -872,13 +932,15 @@ function settings() {
         field("De-emphasis", choice("deemphasis", [["Us50", "50 µs"], ["Us75", "75 µs"]], s.deemphasis), "50 µs: Europe and most countries. 75 µs: America."),
         field("Peak detector", choice("peak_response", [["Instant", "Instant (true peak)"], ["Us125", "125 µs"], ["Us250", "250 µs"], ["Us500", "500 µs"], ["Ms1", "1 ms"]], s.peak_response)),
         field("Measure deviation only to 60 kHz", check("limit_60khz", s.limit_60khz), "Decreases the effect of noise"),
+        field("MPX power limit (dBr)", numeric("power_limit_db", s.power_limit_db),
+          "ITU-R BS.412: 0 dBr. This changes only the limit in the display, not the measured value."),
         field("RDS crest factor", choice("practical_rds", [[false, "1.444 (standard)"], [true, "1.51 (real encoders)"]], s.practical_rds)),
         field("Mask detector", choice("mask_detector", [["swept", "Swept (standard)"], ["realtime", "Real-time"]], s.mask_detector)),
         field("Measure RDS2", check("rds2", s.rds2)),
         field("SCA 1 (kHz)", numeric("sca_1", s.sca_khz[0])),
         field("SCA 2 (kHz)", numeric("sca_2", s.sca_khz[1]))),
       card("Audio output",
-        field("Output", choice("audio_output", deviceOptions(app.devices.audio_outputs, s.audio_output, "Standard output"), s.audio_output))),
+        field("Output", choice("audio_output", deviceOptions(app.devices.audio_outputs, s.audio.output, "Standard output"), s.audio.output))),
       card("Sound card as MPX source",
         field("Input", choice("sound_card", deviceOptions(app.devices.sound_cards, s.sound_card, "First input"), s.sound_card)),
         field("Sample rate (Hz)", numeric("sound_card_rate", s.sound_card_rate, 1)),
@@ -893,8 +955,8 @@ function settings() {
   form.onsubmit = (event) => {
     event.preventDefault();
     showMessage(null);
-    const { sca_1: first, sca_2: second, ...values } = Object.fromEntries(Object.entries(inputs).map(([key, read]) => [key, read()]));
-    changeSettings({ ...values, sca_khz: [first, second].filter((khz) => khz !== null) });
+    const { sca_1: first, sca_2: second, audio_output: output, ...values } = Object.fromEntries(Object.entries(inputs).map(([key, read]) => [key, read()]));
+    changeSettings({ ...values, audio: { ...app.state.settings.audio, output }, sca_khz: [first, second].filter((khz) => khz !== null) });
   };
   return {
     node: element("div", { className: "screen" }, form),

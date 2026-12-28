@@ -7,13 +7,13 @@ use cpal::{
 };
 use mpx_dsp::resample::Resampler;
 use mpx_input::Error;
-use mpx_meter::FULL_DEVIATION;
+use mpx_meter::MonitorConfig;
+use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 const RATE: u32 = 48_000;
-const BANDWIDTH: f64 = 15e3;
 /// Frames that wait in the queue: 200 ms.
 const TARGET: usize = RATE as usize / 5;
 const LIMIT: usize = 4 * TARGET;
@@ -86,17 +86,31 @@ struct Shared {
     has_failed: AtomicBool,
 }
 
+/// Level of the audio since the last report.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct AudioStatus {
+    /// Peak in dBFS at the highest volume.
+    pub peak_db: f64,
+    /// True if the peaks are too high for the output at the current volume.
+    pub is_clipped: bool,
+}
+
 /// An open audio output.
 pub struct Speaker {
     /// The output stops when this value is dropped.
     _stream: Stream,
     shared: Arc<Shared>,
     filters: Option<[Resampler; 2]>,
+    /// Changes a deviation in Hz to the range from -1 to +1.
+    scale: f32,
+    /// Highest value since the last report.
+    peak: f32,
 }
 
 impl Speaker {
-    /// Opens an output by its identifier, or the standard output. `volume` is from 0 to 1.
-    pub fn open(id: Option<&str>, volume: f64) -> Result<Self, Error> {
+    /// Opens an output by its identifier, or the standard output. `volume` is from 0 to 1, and
+    /// `full_scale` is the deviation in Hz for 0 dBFS.
+    pub fn open(id: Option<&str>, volume: f64, full_scale: f64) -> Result<Self, Error> {
         let host = cpal::default_host();
         let device = match id {
             Some(id) => host
@@ -135,6 +149,8 @@ impl Speaker {
             _stream: stream,
             shared,
             filters: None,
+            scale: (1.0 / full_scale) as f32,
+            peak: 0.0,
         };
         speaker.set_volume(volume);
         Ok(speaker)
@@ -146,10 +162,24 @@ impl Speaker {
         self.shared.volume.store(gain.to_bits(), Ordering::Relaxed);
     }
 
+    pub fn set_full_scale(&mut self, full_scale: f64) {
+        self.scale = (1.0 / full_scale) as f32;
+    }
+
+    /// Level since the last call.
+    pub fn take_status(&mut self) -> AudioStatus {
+        let peak = std::mem::take(&mut self.peak);
+        let volume = f32::from_bits(self.shared.volume.load(Ordering::Relaxed));
+        AudioStatus {
+            peak_db: 20.0 * f64::from(peak.max(1e-6)).log10(),
+            is_clipped: peak * volume > 1.0,
+        }
+    }
+
     /// Plays L and R, which are deviations in Hz.
     pub fn play(&mut self, audio: [&[f32]; 2], sample_rate: f64) {
         if self.filters.is_none() {
-            let filter = || Resampler::new(sample_rate as u32, RATE, BANDWIDTH);
+            let filter = || Resampler::new(sample_rate as u32, RATE, MonitorConfig::FULL_BANDWIDTH);
             self.filters = filter().zip(filter()).map(|(left, right)| [left, right]);
         }
         let Some([left, right]) = &mut self.filters else {
@@ -158,7 +188,10 @@ impl Speaker {
         let mut output = [Vec::new(), Vec::new()];
         left.process(audio[0], &mut output[0]);
         right.process(audio[1], &mut output[1]);
-        let scale = 1.0 / FULL_DEVIATION as f32;
+        let highest = |peak: f32, x: &f32| peak.max(x.abs());
+        let peak = output.iter().flatten().fold(0.0, highest) * self.scale;
+        self.peak = self.peak.max(peak);
+        let scale = self.scale;
         let frames = output[0].iter().zip(&output[1]);
         let frames = frames.map(|(&l, &r)| [l * scale, r * scale]);
         let mut queue = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());

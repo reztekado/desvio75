@@ -613,3 +613,98 @@ fn loudness_of_a_station() {
     near("momentary", loudness.momentary.unwrap(), -8.5, 0.5);
     near("integrated", loudness.integrated.unwrap(), -8.5, 0.5);
 }
+
+/// Amplitude of a tone in the left and the right loudspeaker. The monitor starts 0.35 s later than
+/// the analyzer.
+fn listen(channels: MonitorChannels, low_pass: f64, mpx: &MpxConfig, frequency: f64) -> [f64; 2] {
+    let config = MonitorConfig {
+        channels,
+        low_pass,
+        deemphasis: Deemphasis::Us75,
+    };
+    let mut monitor = Monitor::new(kernels(), config);
+    let mut generator = MpxGenerator::new(mpx, MPX_RATE);
+    let mut analyzer = Analyzer::new(kernels(), &AnalyzerConfig::default());
+    let mut audio = [Vec::new(), Vec::new()];
+    let samples: Vec<f32> = (0..450_000)
+        .map(|_| generator.next_value() as f32)
+        .collect();
+    analyzer.process_mpx_with(&samples, |block| {
+        if block.time > 0.34 {
+            for (all, new) in audio.iter_mut().zip(monitor.process(&block)) {
+                all.extend_from_slice(new);
+            }
+        }
+    });
+    // Without the start of the filters.
+    let rate = monitor.rate();
+    let start = (rate * 0.2) as usize;
+    audio.map(|x| mpx_dsp::tone::measure_tone(&x[start..], frequency, rate).0)
+}
+
+fn deemphasized(frequency: f64) -> f64 {
+    1.0 / (1.0 + (TAU * frequency * 75e-6).powi(2)).sqrt()
+}
+
+#[test]
+fn monitor_selects_the_channels() {
+    use MonitorChannels::*;
+    let left_only = MpxConfig {
+        left: vec![tone(1e3, 90.0)],
+        ..Preset::find("left-1k").unwrap().config()
+    };
+    let full = 90.0 * PERCENT * deemphasized(1e3);
+    for (channels, left, right) in [
+        (Stereo, 1.0, 0.0),
+        (Swapped, 0.0, 1.0),
+        (Sum, 0.5, 0.5),
+        (Difference, 0.5, 0.5),
+        (PhaseTest, 0.0, 0.0),
+        (Left, 1.0, 1.0),
+        (Right, 0.0, 0.0),
+    ] {
+        let levels = listen(channels, 15e3, &left_only, 1e3);
+        near(&format!("{channels:?} left"), levels[0] / full, left, 0.002);
+        near(
+            &format!("{channels:?} right"),
+            levels[1] / full,
+            right,
+            0.002,
+        );
+    }
+    // A phase error of the station gives a part of the S signal with a phase of 90 degrees. These
+    // two tones are 10% of 1 kHz with this phase. Only the test mode makes them audible.
+    let phase_error = MpxConfig {
+        tones: vec![tone(39e3, 5.0), tone(37e3, -5.0)],
+        ..left_only
+    };
+    let [test, _] = listen(PhaseTest, 15e3, &phase_error, 1e3);
+    near("test with an error", test / full, 10.0 / 90.0, 0.002);
+    let [_, right] = listen(Stereo, 15e3, &phase_error, 1e3);
+    near("stereo with an error", right / full, 0.0, 0.002);
+}
+
+#[test]
+fn monitor_has_a_selectable_bandwidth() {
+    let mpx = MpxConfig {
+        tones: vec![tone(17e3, 20.0), tone(19e3, 9.0)],
+        ..Default::default()
+    };
+    // Levels of 17 and 19 kHz without the effect of the de-emphasis.
+    let levels = |low_pass| {
+        [(17e3, 20.0), (19e3, 9.0)].map(|(frequency, percent)| {
+            let [left, _] = listen(MonitorChannels::Sum, low_pass, &mpx, frequency);
+            left / (percent * PERCENT * deemphasized(frequency))
+        })
+    };
+    for (low_pass, tone, pilot) in [
+        (15e3, 0.0, 0.0),
+        (17.5e3, 1.0, 0.0),
+        (20e3, 1.0, 1.0),
+        (MonitorConfig::FULL_BANDWIDTH, 1.0, 1.0),
+    ] {
+        let [at_17, at_19] = levels(low_pass);
+        near(&format!("17 kHz with {low_pass} Hz"), at_17, tone, 0.002);
+        near(&format!("19 kHz with {low_pass} Hz"), at_19, pilot, 0.002);
+    }
+}

@@ -8,6 +8,7 @@ mod carrier;
 mod deviation;
 mod loudness;
 mod mask;
+mod monitor;
 mod pilot;
 mod power;
 pub mod rds;
@@ -23,6 +24,7 @@ pub use deviation::{
 };
 pub use loudness::LoudnessReport;
 pub use mask::{MASK, MASK_SECONDS, MaskDetector, MaskMeter, MaskReport, mask_level};
+pub use monitor::{Monitor, MonitorChannels, MonitorConfig};
 pub use pilot::PilotReport;
 pub use power::PowerReport;
 pub use rds::{RdsConfig, RdsReport, RdsStatus};
