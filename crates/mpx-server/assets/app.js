@@ -406,6 +406,9 @@ const rdsPhaseError = (phase) => {
 /** Between the limit and the limit with the uncertainty, it is not sure that the station has too much deviation. */
 const deviationState = (peak) => (peak <= FULL_DEVIATION ? "good" : peak <= SURE_EXCESS ? "warning" : "critical");
 const DEVIATION_RESULTS = { good: "Below the limit", warning: "Not sure (± 2 kHz)", critical: "Above the limit" };
+/** A lower PSR in dB shows strong compression. */
+const GOOD_PSR = 8;
+const psrState = (psr) => (psr === null ? "" : psr >= GOOD_PSR ? "good" : "warning");
 const within = (ok, good, bad) => (ok ? ["good", good] : ["warning", bad]);
 const historyColumns = (points, key, scale = 1) =>
   points.map((point) => (point[key] === null ? NaN : point[key] * scale));
@@ -723,7 +726,7 @@ function monitor() {
       tiles.rds.show(rds.status === "none" ? "–" : number(inUnit(rds.deviation)), rds.status === "none" ? "" : range(rds.deviation, 1e3, 7.5e3));
       tiles.channels.show(["left", "right"].map((key) => number(inUnit(stereo[key].peak), 0)).join(" "));
       loudness.show(number(r.loudness.short_term));
-      psr.show(number(r.loudness.psr));
+      psr.show(number(r.loudness.psr), psrState(r.loudness.psr));
       for (const { key, rms, bar } of levels) bar.show(rms, 20 * Math.log10(stereo[key].peak / FULL_DEVIATION));
     },
     frame(stream, values) {
@@ -1067,6 +1070,7 @@ function audio() {
       card("Short-term loudness", plot.node)),
     report({ loudness, stereo }) {
       for (const [key, { value }] of Object.entries(tiles)) value.textContent = number(loudness[key]);
+      tiles.psr.node.dataset.state = psrState(loudness.psr);
       for (const { key, meter } of meters) meter.show(inUnit(stereo[key].peak), ["", `RMS ${number(stereo[key].rms_db)} dB`]);
       const levels = app.audio.filter(Boolean).map((audio) => audio.peak_db);
       const peak = levels.length ? Math.max(...levels) : null;

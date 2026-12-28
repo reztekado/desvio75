@@ -144,5 +144,6 @@ No other program can use this input during the measurement.
 - **PSR:** the peak to short-term loudness ratio of AES Convention e-Brief 373. This is the sample peak of
   the two channels, with an instant rise and a decay of 0.5 dB/s, minus the short-term loudness (3 s).
   Negative values are 0. The program measures it after the de-emphasis.
+  The number is green from 8.0 dB and yellow below it.
 - **MPX power:** the limit of 0 dBr is a part of ITU-R BS.412. Not all countries use it. You can change
   the limit in *Settings*. This has no effect on the measured value.
