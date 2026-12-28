@@ -12,7 +12,7 @@ name = "mpx"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "string"] }
 mpx-dsp.workspace = true
 mpx-input.workspace = true
 mpx-meter.workspace = true

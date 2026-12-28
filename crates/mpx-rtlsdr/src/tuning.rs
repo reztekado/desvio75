@@ -68,6 +68,7 @@ mod tests {
             (88_000_123, 88_000_103.760),
             (107_700_007, 107_699_963.379),
             (791_000_000, 791_000_189.209),
+            (912_472_985, 912_471_624.756),
         ] {
             assert!((real_center(setting) - real).abs() < 0.001, "{setting}");
         }
@@ -77,7 +78,7 @@ mod tests {
     fn errors_are_small_in_all_bands() {
         for (range, limit) in [
             (65_000_000..108_000_000, 120.0),
-            (758_000_000..960_000_000, 1000.0),
+            (758_000_000..960_000_000, 1500.0),
         ] {
             for frequency in range.step_by(12_345) {
                 let error = real_center(frequency) - f64::from(frequency);

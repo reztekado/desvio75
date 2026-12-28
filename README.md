@@ -17,6 +17,23 @@ dongle.
 | 5 | Band scan, logger, alarms, reports, recording, server mode | - |
 | 6 | Fedora and Windows packages, user guide | - |
 
+## Download
+
+These files always contain the newest version that passed all tests:
+
+- [Fedora 45](https://github.com/reztekado/mpx/releases/download/latest-build/mpx-fedora-45.tar.gz)
+- [Fedora 44](https://github.com/reztekado/mpx/releases/download/latest-build/mpx-fedora-44.tar.gz)
+- [Windows 10/11](https://github.com/reztekado/mpx/releases/download/latest-build/mpx-windows.zip)
+
+On Fedora, unpack the file and start the program:
+
+```bash
+tar -xzf mpx-fedora-45.tar.gz && ./mpx-fedora-45/mpx --version
+```
+
+The examples below use `./target/release/mpx`, which is the program after a build on your computer.
+With a downloaded file, use the program in its directory.
+
 ## Build
 
 You need Rust 1.94 or newer and a C compiler. On Fedora, install these packages:
@@ -40,6 +57,8 @@ The build includes the RTL-SDR Blog driver and libusb. Other RTL-SDR packages ar
 ```bash
 sudo cp packaging/linux/60-mpx-rtlsdr.rules /etc/udev/rules.d/
 ```
+
+In the downloaded file, `60-mpx-rtlsdr.rules` is next to the program.
 
 ```bash
 sudo udevadm control --reload-rules

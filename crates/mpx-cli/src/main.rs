@@ -20,7 +20,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 #[derive(Parser)]
-#[command(name = "mpx", version, about = "FM broadcast MPX analyzer")]
+#[command(name = "mpx", version = version(), about = "FM broadcast MPX analyzer")]
 struct Cli {
     /// Instruction set: portable, sse4.2, avx, avx2 or avx512 [default: the fastest]
     #[arg(long, global = true)]
@@ -80,6 +80,15 @@ enum Format {
     Cu8,
     /// Signed 8-bit samples (HackRF)
     Cs8,
+}
+
+/// Version number, and the commit if the program was made by GitHub Actions.
+fn version() -> String {
+    let number = env!("CARGO_PKG_VERSION");
+    match option_env!("MPX_COMMIT") {
+        Some(commit) => format!("{number} ({commit})"),
+        None => number.to_owned(),
+    }
 }
 
 fn main() -> ExitCode {
