@@ -1,0 +1,11 @@
+[package]
+name = "mpx-sim"
+description = "FM broadcast signal simulator and calibrator with exactly known values"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mpx-dsp.workspace = true

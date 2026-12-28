@@ -1,0 +1,17 @@
+[package]
+name = "mpx-cli"
+description = "Command line tool of the MPX analyzer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "mpx"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+mpx-dsp.workspace = true
+mpx-sim.workspace = true

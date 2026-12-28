@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fedora:
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [44, 45]
+    runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:${{ matrix.release }}
+    steps:
+      - run: dnf -y install git-core gcc cargo rust rustfmt clippy
+      - uses: actions/checkout@v4
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked
+      - run: ./target/release/mpx cpu
+      - run: ./target/release/mpx selftest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mpx-fedora-${{ matrix.release }}
+          path: target/release/mpx
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    env:
+      # The program must not need the Visual C++ runtime package.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - run: cargo +stable test --workspace --locked
+      - run: cargo +stable build --release --locked
+      - run: ./target/release/mpx.exe cpu
+      - run: ./target/release/mpx.exe selftest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mpx-windows
+          path: target/release/mpx.exe
+          if-no-files-found: error

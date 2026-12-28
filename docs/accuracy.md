@@ -1,0 +1,56 @@
+# Accuracy of the software
+
+These results show only the errors of the software. They use simulated signals with exactly known
+values. The errors of a real receiver, the antenna and the propagation path are not included.
+
+## Signal path
+
+1. Receiver samples at 2.4 MS/s, with the carrier 300 kHz from the center. Thus the DC error of
+   the receiver is not in the channel.
+2. Frequency shift and first filter, to 1.2 MS/s.
+3. Channel filter with linear phase, to 600 kS/s.
+4. FM demodulator: phase difference between adjacent samples. A phase difference is the mean
+   frequency during one sample, which decreases high frequencies. For example, 57 kHz reads 1.5%
+   too low.
+5. MPX filter to 300 kS/s. It also corrects the error of step 4.
+6. Peak detection: interpolation by 4, then a parabola through three samples.
+
+The filters have a design attenuation of 90 dB.
+
+## Test signals
+
+The simulator integrates the MPX signal with Simpson's rule, thus the FM phase is continuous as in
+a real transmitter. The correct peak values come from the signal equation. For 1, 5 and 10 kHz in
+the left channel, they agree with the values in the manual of the Belar FMCS-1 modulation monitor
+(95.7%, 96.4% and 96.5%). For 15 kHz the manual gives 95.9%, and the signal equation gives 96.31%.
+
+## Measured results
+
+| Measurement | Result |
+|---|---|
+| MPX frequency response, 30 Hz to 100 kHz, widest filter | Error less than 0.01% |
+| Total peak of all calibrator signals, widest filter | Error 0.01% of 75 kHz or less |
+| Total peak with a simulated 8-bit converter, default filter | Error 0.2% of 75 kHz or less |
+| Stereo separation of the path, 1 to 15 kHz, default filter | 84 dB or more |
+
+An ideal 8-bit converter is better than a real RTL-SDR, which also has noise, phase noise and
+non-linear errors.
+
+## Effect of the channel filter
+
+A narrow channel filter removes the outer sidebands and decreases the peaks. The table shows the
+total peak in percent of 75 kHz.
+
+| Signal | Correct | 200 kHz | 250 kHz | 300 kHz | 400 kHz |
+|---|---|---|---|---|---|
+| 1 kHz left, 90% | 95.76 | 93.38 | 95.25 | 95.71 | 95.76 |
+| 10 kHz left, 90% | 96.46 | 92.52 | 95.77 | 96.37 | 96.46 |
+| 31.185 kHz mono, 100% | 100.00 | 93.47 | 98.40 | 99.82 | 100.00 |
+
+Thus the default value is 300 kHz. Use a lower value only if there is a strong adjacent station.
+
+## How to repeat the tests
+
+```bash
+cargo test --workspace -- --nocapture
+```

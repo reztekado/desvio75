@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/mpx-dsp", "crates/mpx-sim", "crates/mpx-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/reztekado/mpx"
+
+[workspace.dependencies]
+mpx-dsp = { path = "crates/mpx-dsp" }
+mpx-sim = { path = "crates/mpx-sim" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+
+# The signal tests process millions of samples.
+[profile.test]
+opt-level = 3

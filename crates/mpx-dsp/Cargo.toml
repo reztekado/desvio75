@@ -1,0 +1,8 @@
+[package]
+name = "mpx-dsp"
+description = "Signal processing library for the MPX analyzer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
