@@ -334,6 +334,11 @@ fn clock_time(b: u16, c: u16, d: u16) -> Option<String> {
     ))
 }
 
+/// Year, month and day for a number of days since 1970-01-01.
+pub fn date_of_unix_day(day: i64) -> (i64, i64, i64) {
+    date(day + 40_587)
+}
+
 /// Year, month and day of a modified Julian date. The calculation uses years that start on
 /// 1 March, thus a leap day is the last day of the year.
 fn date(modified_julian_day: i64) -> (i64, i64, i64) {
@@ -462,6 +467,7 @@ mod tests {
         assert_eq!(data.clock_time.as_deref(), Some("2026-12-29T00:45+01:00"));
         assert_eq!(date(51_544), (2000, 1, 1));
         assert_eq!(date(60_369), (2024, 2, 29));
+        assert_eq!(date_of_unix_day(0), (1970, 1, 1));
     }
 
     #[test]

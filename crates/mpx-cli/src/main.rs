@@ -1,14 +1,18 @@
 //! Command line tool of the MPX analyzer.
 
 mod analyze;
+mod calibrate;
+mod receiver;
+mod report;
+mod session;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use mpx_dsp::frontend::{CHANNEL_RATE, INPUT_RATE};
 use mpx_dsp::{FrontEndConfig, Kernels, SimdLevel};
+use mpx_input::Error;
 use mpx_meter::{Analyzer, AnalyzerConfig, ScaConfig};
 use mpx_sim::calibrator::{Reading, Receiver};
 use mpx_sim::{FULL_DEVIATION, FmConfig, FmGenerator, Noise, PRESETS, Preset};
-use std::error::Error;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
@@ -41,8 +45,17 @@ enum Command {
         #[arg(long)]
         cnr: Option<f64>,
     },
-    /// Measure a file of receiver samples (2.4 MS/s), or the standard input
-    Analyze(analyze::Arguments),
+    /// Show all connected RTL-SDR dongles
+    Devices,
+    /// Measure a station with an RTL-SDR dongle
+    Measure(receiver::MeasureArguments),
+    /// Calibrate an RTL-SDR dongle
+    #[command(subcommand)]
+    Calibrate(calibrate::CalibrateCommand),
+    /// Measure a file of receiver samples (2.4 MS/s) or an MPX signal in a WAV file
+    Analyze(analyze::FileArguments),
+    /// Measure an MPX signal at the input of a sound card
+    SoundCard(analyze::SoundCardArguments),
     /// Write a calibrator signal to a file of receiver samples (2.4 MS/s)
     Simulate {
         /// Name of the signal (`mpx selftest` shows all names)
@@ -82,14 +95,30 @@ fn main() -> ExitCode {
 }
 
 /// Returns false if a test found an incorrect result.
-fn run(cli: Cli) -> Result<bool, Box<dyn Error>> {
+fn run(cli: Cli) -> Result<bool, Error> {
     match cli.command {
         Command::Cpu => {
             show_cpu();
             Ok(true)
         }
+        Command::Devices => {
+            receiver::show_devices();
+            Ok(true)
+        }
+        Command::Measure(arguments) => {
+            receiver::measure(&arguments, select_kernels(cli.simd)?)?;
+            Ok(true)
+        }
+        Command::Calibrate(command) => {
+            calibrate::run(&command, select_kernels(cli.simd)?)?;
+            Ok(true)
+        }
         Command::Analyze(arguments) => {
-            analyze::run(&arguments, select_kernels(cli.simd)?)?;
+            analyze::run_file(&arguments, select_kernels(cli.simd)?)?;
+            Ok(true)
+        }
+        Command::SoundCard(arguments) => {
+            analyze::run_sound_card(&arguments, select_kernels(cli.simd)?)?;
             Ok(true)
         }
         Command::Selftest {

@@ -1,0 +1,147 @@
+//! Control of a receiver.
+
+use crate::Error;
+use crate::level::AdcMeter;
+use mpx_dsp::frontend::INPUT_RATE;
+use mpx_rtlsdr::{BLOCK_LEN, Device, DeviceInfo};
+
+/// A receiver with a sample rate of 2.4 MS/s.
+pub trait Tuner {
+    /// Sets the frequency in Hz at the center of the receiver signal.
+    fn set_center(&mut self, frequency: f64) -> Result<(), Error>;
+
+    /// Nominal gains in dB, from the lowest to the highest.
+    fn gains(&self) -> &[f64];
+
+    /// Selects one of the values of [`Self::gains`].
+    fn set_gain(&mut self, index: usize) -> Result<(), Error>;
+
+    /// The next block of interleaved 8-bit I/Q samples.
+    fn read(&mut self) -> Result<Vec<u8>, Error>;
+
+    /// Removes the samples that the receiver made before the last change of its settings.
+    fn settle(&mut self) -> Result<(), Error>;
+
+    /// Duration of the samples that were lost, in seconds.
+    fn lost_seconds(&self) -> f64 {
+        0.0
+    }
+}
+
+/// RTL-SDR dongle.
+#[derive(Debug)]
+pub struct RtlSdr {
+    device: Device,
+    gains: Vec<f64>,
+    /// Error of the clock in parts per million.
+    ppm: f64,
+}
+
+impl RtlSdr {
+    /// Blocks that can contain old samples: the block that the USB driver fills, and the
+    /// samples in the dongle. The others give the tuner time for the change.
+    const SETTLING_BLOCKS: usize = 4;
+
+    pub fn open(info: &DeviceInfo, ppm: f64) -> Result<Self, Error> {
+        const START_FREQUENCY: u32 = 100_000_000;
+        let device = Device::open(info.index, INPUT_RATE as u32, START_FREQUENCY)?;
+        let gains = device
+            .gains()
+            .iter()
+            .map(|&g| f64::from(g) / 10.0)
+            .collect();
+        Ok(Self { device, gains, ppm })
+    }
+
+    /// Supplies 4.5 V to the antenna connector, for an antenna amplifier.
+    pub fn set_bias_tee(&mut self, on: bool) -> Result<(), Error> {
+        Ok(self.device.set_bias_tee(on)?)
+    }
+}
+
+impl Tuner for RtlSdr {
+    fn set_center(&mut self, frequency: f64) -> Result<(), Error> {
+        // With a clock that is too fast, the tuner receives a frequency that is too high.
+        let frequency = frequency / (1.0 + self.ppm * 1e-6);
+        Ok(self.device.set_frequency(frequency.round() as u32)?)
+    }
+
+    fn gains(&self) -> &[f64] {
+        &self.gains
+    }
+
+    fn set_gain(&mut self, index: usize) -> Result<(), Error> {
+        let gain = (self.gains[index] * 10.0).round() as i32;
+        Ok(self.device.set_gain(gain)?)
+    }
+
+    fn read(&mut self) -> Result<Vec<u8>, Error> {
+        Ok(self.device.read()?)
+    }
+
+    fn settle(&mut self) -> Result<(), Error> {
+        self.device.discard_waiting();
+        for _ in 0..Self::SETTLING_BLOCKS {
+            self.device.read()?;
+        }
+        Ok(())
+    }
+
+    fn lost_seconds(&self) -> f64 {
+        (self.device.lost_blocks() * BLOCK_LEN as u64 / 2) as f64 / INPUT_RATE
+    }
+}
+
+/// Finds the best gain: the highest one that keeps a distance to the limit of the converter.
+/// Gives the index of the gain. The tuner uses this gain after the call.
+pub fn select_gain(tuner: &mut dyn Tuner) -> Result<usize, Error> {
+    /// Correct range of the converter peak in dBFS.
+    const HIGHEST_PEAK: f64 = -3.0;
+    const TARGET_PEAK: f64 = -5.0;
+    const MEASURE_BLOCKS: usize = 8;
+    const MAX_STEPS: usize = 12;
+
+    let gains = tuner.gains().to_vec();
+    if gains.is_empty() {
+        return Err("the receiver has no gain settings".into());
+    }
+    let mut index = gains.len() / 2;
+    // The lowest gain that was too high.
+    let mut limit = gains.len();
+    for _ in 0..MAX_STEPS {
+        tuner.set_gain(index)?;
+        tuner.settle()?;
+        let mut adc = AdcMeter::default();
+        for _ in 0..MEASURE_BLOCKS {
+            adc.add(&tuner.read()?);
+        }
+        let peak = adc.peak_dbfs();
+        let is_too_high = peak > HIGHEST_PEAK;
+        if is_too_high {
+            limit = limit.min(index);
+        }
+        // The real level of a signal above the limit is not known, thus the step is larger.
+        let change = if adc.clipped() > 0 {
+            -10.0
+        } else {
+            TARGET_PEAK - peak
+        };
+        let wanted = gains[index] + change;
+        let next = gains[..limit]
+            .iter()
+            .rposition(|&gain| gain <= wanted)
+            .unwrap_or(0);
+        if next == index || (index == 0 && is_too_high) {
+            break;
+        }
+        // The nominal gains are not exact. A change to a lower gain is necessary only if the
+        // level is too high.
+        if next < index && !is_too_high {
+            break;
+        }
+        index = next;
+    }
+    tuner.set_gain(index)?;
+    tuner.settle()?;
+    Ok(index)
+}

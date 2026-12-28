@@ -1,1 +1,2 @@
 * text=auto eol=lf
+crates/mpx-rtlsdr/vendor/** linguist-vendored -text

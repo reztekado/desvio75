@@ -1,0 +1,15 @@
+[package]
+name = "mpx-rtlsdr"
+description = "Safe interface to the RTL-SDR Blog driver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+links = "rtlsdr"
+
+[dependencies]
+libusb1-sys = { version = "0.7", features = ["vendored"] }
+
+[build-dependencies]
+cc = "1"

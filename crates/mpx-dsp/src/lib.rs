@@ -9,6 +9,8 @@ pub mod frontend;
 pub mod kernels;
 pub mod nco;
 pub mod rds;
+pub mod resample;
+pub mod spectrum;
 pub mod subband;
 pub mod tone;
 
