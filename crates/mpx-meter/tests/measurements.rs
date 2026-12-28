@@ -611,7 +611,7 @@ fn loudness_of_a_station() {
     // L and R have tones of 40% at 400 Hz and 1500 Hz.
     let loudness = measure_mpx(&AnalyzerConfig::default(), &station(), 5.0).loudness;
     near("momentary", loudness.momentary.unwrap(), -8.5, 0.5);
-    near("integrated", loudness.integrated.unwrap(), -8.5, 0.5);
+    near("PSR", loudness.psr.unwrap(), 0.5, 0.2);
 }
 
 /// Amplitude of a tone in the left and the right loudspeaker. The monitor starts 0.35 s later than

@@ -1,0 +1,288 @@
+//! The file with all settings. It is in the directory of the program, thus the program and its
+//! settings can be together on a USB flash drive.
+
+use crate::settings::Settings;
+use mpx_input::{Error, Profile};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+const FILE_NAME: &str = "mpx-settings.json";
+
+/// All stored data.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Contents {
+    pub settings: Settings,
+    /// Calibration of each receiver. The name is usually the serial number.
+    pub receivers: BTreeMap<String, Profile>,
+    /// Data of the web page, for example the stored frequencies. Only the web page uses them.
+    pub preferences: Map<String, Value>,
+}
+
+/// Reads the file at the start and writes it after each change.
+///
+/// A thread writes the file, because a slow USB drive must not stop the measurements.
+pub struct Storage {
+    pub contents: Contents,
+    path: PathBuf,
+    writer: Option<Writer>,
+}
+
+struct Writer {
+    texts: Sender<String>,
+    results: Receiver<Result<(), String>>,
+    thread: JoinHandle<()>,
+}
+
+impl Storage {
+    /// The settings file in the directory of the program.
+    pub fn default_path() -> Result<PathBuf, Error> {
+        Ok(std::env::current_exe()?.with_file_name(FILE_NAME))
+    }
+
+    /// Reads the file. If it does not exist, uses the settings of earlier versions of this
+    /// program, which kept them in the directory of the user.
+    pub fn open(path: PathBuf) -> Result<Self, Error> {
+        let contents = match fs::read_to_string(&path) {
+            Ok(text) => parse(&text).map_err(|error| {
+                format!(
+                    "{}: {error}. Correct the file, or give it a different name to start with \
+                     the default settings",
+                    path.display()
+                )
+            })?,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                old_directory().map_or_else(Contents::default, |old| read_old_files(&old))
+            }
+            Err(error) => return Err(format!("{}: {error}", path.display()).into()),
+        };
+        let writer = Writer::start(path.clone())?;
+        let storage = Self {
+            contents,
+            path,
+            writer: Some(writer),
+        };
+        // This shows immediately if the program cannot write into the directory.
+        storage.save()?;
+        Ok(storage)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Writes the file after a short time. [`Self::result`] gives the result.
+    pub fn save(&self) -> Result<(), Error> {
+        let text = serde_json::to_string_pretty(&self.contents)?;
+        if let Some(writer) = &self.writer {
+            // Without the thread, there was an error before.
+            let _ = writer.texts.send(text);
+        }
+        Ok(())
+    }
+
+    /// Result of the last write operation. `None` if there is no new result.
+    pub fn result(&self) -> Option<Result<(), String>> {
+        self.writer.as_ref()?.results.try_iter().last()
+    }
+}
+
+impl Drop for Storage {
+    /// Waits until the last change is in the file.
+    fn drop(&mut self) {
+        if let Some(Writer { texts, thread, .. }) = self.writer.take() {
+            drop(texts);
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Writer {
+    fn start(path: PathBuf) -> Result<Self, Error> {
+        let (texts, new_texts) = channel::<String>();
+        let (result_sender, results) = channel();
+        let thread = thread::Builder::new()
+            .name("settings".to_owned())
+            .spawn(move || {
+                while let Ok(first) = new_texts.recv() {
+                    let text = last_text(first, &new_texts);
+                    let result =
+                        write(&path, &text).map_err(|error| format!("{}: {error}", path.display()));
+                    let _ = result_sender.send(result);
+                }
+            })?;
+        Ok(Self {
+            texts,
+            results,
+            thread,
+        })
+    }
+}
+
+/// Waits until there is no new change for a short time, to write only the last one.
+fn last_text(first: String, new_texts: &Receiver<String>) -> String {
+    const QUIET_TIME: Duration = Duration::from_millis(400);
+    let mut text = first;
+    loop {
+        match new_texts.recv_timeout(QUIET_TIME) {
+            Ok(new) => text = new,
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return text,
+        }
+    }
+}
+
+/// Replaces the file only when the new one is complete.
+fn write(path: &Path, text: &str) -> std::io::Result<()> {
+    let temporary = path.with_extension("new");
+    let mut file = File::create(&temporary)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temporary, path)
+}
+
+fn parse(text: &str) -> Result<Contents, Error> {
+    let contents: Contents = serde_json::from_str(text)?;
+    contents.settings.check()?;
+    for (name, profile) in &contents.receivers {
+        profile
+            .check()
+            .map_err(|error| format!("receiver '{name}': {error}"))?;
+    }
+    Ok(contents)
+}
+
+/// Directory where earlier versions stored the settings.
+fn old_directory() -> Option<PathBuf> {
+    let variable = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    let base = if cfg!(windows) {
+        variable("APPDATA").map(PathBuf::from)
+    } else {
+        variable("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| variable("HOME").map(|home| PathBuf::from(home).join(".config")))
+    };
+    Some(base?.join("mpx"))
+}
+
+/// Copies the settings of earlier versions. Files with errors are ignored.
+fn read_old_files(directory: &Path) -> Contents {
+    fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
+        serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+    }
+    let receivers = fs::read_dir(directory.join("receivers"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|e| e == "json"))
+        .filter_map(|entry| {
+            let name = entry.path().file_stem()?.to_str()?.to_owned();
+            let profile = read(&entry.path()).filter(|p: &Profile| p.check().is_ok())?;
+            Some((name, profile))
+        })
+        .collect();
+    Contents {
+        settings: read(&directory.join("display.json"))
+            .filter(|settings: &Settings| settings.check().is_ok())
+            .unwrap_or_default(),
+        receivers,
+        preferences: Map::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An empty directory that is removed at the end of the test.
+    struct Directory(PathBuf);
+
+    impl Directory {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("mpx-storage-{name}-{}", std::process::id()));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn last_change_is_in_the_file() {
+        let directory = Directory::new("change");
+        let path = directory.0.join(FILE_NAME);
+        let mut storage = Storage::open(path.clone()).unwrap();
+        for ppm in [-1.0, -2.0] {
+            let profile = Profile {
+                ppm: Some(ppm),
+                level: None,
+            };
+            storage
+                .contents
+                .receivers
+                .insert("00000001".to_owned(), profile);
+            storage.save().unwrap();
+        }
+        let expected = storage.contents.clone();
+        drop(storage);
+        let files = fs::read_dir(&directory.0).unwrap().count();
+        assert_eq!(files, 1, "there must be only one file");
+        assert_eq!(Storage::open(path).unwrap().contents, expected);
+        assert_eq!(expected.receivers["00000001"].ppm, Some(-2.0));
+    }
+
+    #[test]
+    fn a_file_with_errors_is_not_replaced() {
+        let directory = Directory::new("error");
+        let path = directory.0.join(FILE_NAME);
+        for text in [
+            "{",
+            r#"{"settings": {"frequency_mhz": 5}}"#,
+            r#"{"receivers": {"a": {"ppm": 900}}}"#,
+        ] {
+            fs::write(&path, text).unwrap();
+            assert!(Storage::open(path.clone()).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn a_missing_directory_gives_an_error() {
+        let directory = Directory::new("missing");
+        let storage = Storage::open(directory.0.join("no").join(FILE_NAME)).unwrap();
+        let results = &storage.writer.as_ref().unwrap().results;
+        let result = results.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(result.unwrap_err().contains(FILE_NAME));
+    }
+
+    #[test]
+    fn settings_of_earlier_versions_are_used() {
+        let directory = Directory::new("old");
+        let receivers = directory.0.join("receivers");
+        fs::create_dir_all(&receivers).unwrap();
+        fs::write(
+            directory.0.join("display.json"),
+            r#"{"frequency_mhz": 104.5}"#,
+        )
+        .unwrap();
+        fs::write(receivers.join("00000001.json"), r#"{"ppm": -2}"#).unwrap();
+        fs::write(receivers.join("wrong.json"), "{").unwrap();
+        let contents = read_old_files(&directory.0);
+        assert_eq!(contents.settings.frequency_mhz, 104.5);
+        assert_eq!(contents.receivers.len(), 1);
+        assert_eq!(contents.receivers["00000001"].ppm, Some(-2.0));
+    }
+}

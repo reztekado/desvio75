@@ -1,20 +1,27 @@
-# Graphical display
+# Web page
 
 ```bash
-mpx display 100.0
+./mpx
 ```
 
-The program shows an address, usually `http://127.0.0.1:8073/`. Open it in Google Chrome. The
-measurements operate in the program, and the web page only shows the results. You can close and open
-the page at any time. Press Ctrl+C in the terminal to stop the program.
+The program shows an address, usually `http://127.0.0.1:8073/`. It does not open a browser. Open the
+address yourself. The measurements operate in the program, and the web page only shows the results. You can
+close and open the page at any time. Press Q in the terminal to stop the program. Ctrl+C also stops it.
 
 Only this computer has access to the display. The web server uses the address 127.0.0.1 and rejects
 requests from web pages of the internet.
 
 | Option | Function |
 |---|---|
-| `--simulator` | Shows a simulated station. A dongle is not necessary |
+| `--settings FILE` | Uses a different settings file |
 | `--port 8080` | Uses a different port |
+
+## Settings file
+
+All settings, calibrations and stored frequencies are in the file `mpx-settings.json` in the directory of the
+program. The screen *Settings* shows its location. If the program cannot write the file, a message appears.
+At the first start, the program copies the settings of earlier versions from the directory of the user
+(`~/.config/mpx` or `%APPDATA%\mpx`). It does not change the old files.
 
 ## Tuning
 
@@ -32,9 +39,10 @@ frequency.
 | Mask | Spectrum mask of ITU-R SM.1268-5, Annex 1 |
 | Statistics | Deviation statistics of ITU-R SM.1268-5, Annex 2, and graphs of up to one hour |
 | RDS | All RDS data, group types and raw groups |
-| Audio | Loudness (BS.1770-4, EBU R 128), levels, correlation and stereo image |
+| Audio | Loudness (BS.1770-4), PSR, levels, correlation and stereo image |
 | Receiver | Load of the converter, quality of the measurement location, and processor |
-| Settings | Source, receiver, measurement and sound card. The program stores them |
+| Calibration | Clock error (ppm) and input level in dBµV. See [calibration.md](calibration.md) |
+| Settings | Source, receiver, measurement, audio output, sound card and file |
 
 In the spectrum, scope and mask diagrams, a click sets a marker. Two markers show the difference. A
 double click removes them.
@@ -51,12 +59,22 @@ center digitally. With an offset of +600 kHz and a station at 104.5 MHz, the don
 - The filter in the receiver chip is not flat at a large offset (0.4 dB between 450 and 750 kHz). The
   program corrects this.
 
-In the command line, use `mpx measure 104.5 --offset 600`.
+## Files as source
+
+Select the source *File* in *Settings*, and type the path of the file:
+
+- `.wav`: MPX signal with a sample rate of 192 kHz or similar
+- `.cu8` or a different name: receiver samples (I/Q) with 2.4 MS/s, unsigned 8-bit
+- `.cs8`: the same, but signed
+
+The program plays the file at normal speed. At the end, the last results stay on the page. *Copy all
+results* in the screen *Receiver* gives all values as JSON text.
 
 ## Audio output
 
 The program plays the audio itself, through PipeWire on Linux and WASAPI on Windows. The sound does
-not go through the browser. Select the output in *Settings*.
+not go through the browser. Select the output in *Settings*. The output uses the current sample rate of the
+system, for example 44.1, 48 or 192 kHz, and the program changes the rate of the audio.
 
 The controls beside *Listen* change only the sound. They have no effect on the measurements.
 
@@ -74,7 +92,7 @@ signal. You hear the S signal if the phase is wrong. The idea comes from the pro
 [sdr-j-fm](https://github.com/JvanKatwijk/sdr-j-fm). *Overview* shows the same error in degrees.
 
 The **low-pass filter** can be 15, 16, 17, 17.5, 18 or 20 kHz, or off. *Off* gives all signals up to
-22 kHz, the limit of an output with 48 kHz. Up to 17.5 kHz, the pilot is fully removed. At 18 kHz it is
+22 kHz (20 kHz with an output of 44.1 kHz). Up to 17.5 kHz, the pilot is fully removed. At 18 kHz it is
 weaker, and with 20 kHz or *Off*, the pilot stays in the audio. Above 16 kHz, the S signal also contains
 a part of the RDS signal.
 
@@ -97,7 +115,10 @@ No other program can use this input during the measurement.
   starts at 74 kHz.
 - **C/N:** this is an estimate from the noise in the RDS band. In the simulation, its error is less
   than 1.5 dB.
-- **Loudness:** 0 LUFS refers to a 1 kHz sine wave with 75 kHz deviation in both channels after the
-  de-emphasis. This is not the loudness in the studio.
+- **Loudness:** the values are the mean of 0.4 s, 3 s and 10 s, without a gate. 0 LUFS refers to a 1 kHz sine
+  wave with 75 kHz deviation in both channels after the de-emphasis. This is not the loudness in the studio.
+- **PSR:** the peak to short-term loudness ratio of AES Convention e-Brief 373. This is the sample peak of
+  the two channels, with an instant rise and a decay of 0.5 dB/s, minus the short-term loudness (3 s).
+  Negative values are 0. The program measures it after the de-emphasis.
 - **MPX power:** the limit of 0 dBr is a part of ITU-R BS.412. Not all countries use it. You can change
   the limit in *Settings*. This has no effect on the measured value.

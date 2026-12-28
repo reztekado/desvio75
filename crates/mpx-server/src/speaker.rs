@@ -13,10 +13,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-const RATE: u32 = 48_000;
-/// Frames that wait in the queue: 200 ms.
-const TARGET: usize = RATE as usize / 5;
-const LIMIT: usize = 4 * TARGET;
+/// Highest number of waiting frames, relative to the target.
+const LIMIT: usize = 4;
 
 /// Identifiers and names of the audio outputs.
 pub fn outputs() -> Result<Vec<(String, String)>, Error> {
@@ -31,8 +29,10 @@ pub fn outputs() -> Result<Vec<(String, String)>, Error> {
 }
 
 /// Audio that waits for the sound system.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Queue {
+    /// Usual number of waiting frames.
+    target: usize,
     frames: VecDeque<[f32; 2]>,
     /// False until sufficient audio waits, at the start and after an interruption.
     is_playing: bool,
@@ -41,11 +41,21 @@ struct Queue {
 }
 
 impl Queue {
+    /// A queue of 200 ms.
+    fn new(rate: u32) -> Self {
+        Self {
+            target: rate as usize / 5,
+            frames: VecDeque::new(),
+            is_playing: false,
+            position: 0.0,
+        }
+    }
+
     fn push(&mut self, frames: impl Iterator<Item = [f32; 2]>) {
         self.frames.extend(frames);
         // After an interruption, continue with the newest audio.
-        if self.frames.len() > LIMIT {
-            self.frames.drain(..self.frames.len() - TARGET);
+        if self.frames.len() > LIMIT * self.target {
+            self.frames.drain(..self.frames.len() - self.target);
         }
     }
 
@@ -54,7 +64,7 @@ impl Queue {
         /// Highest change of the speed. It cannot be heard.
         const MAX_CORRECTION: f64 = 0.002;
         let waiting = self.frames.len();
-        if waiting >= TARGET {
+        if waiting >= self.target {
             self.is_playing = true;
         } else if waiting < 2 {
             self.is_playing = false;
@@ -67,7 +77,7 @@ impl Queue {
         let frame = [0, 1].map(|n| first[n] + part * (second[n] - first[n]));
         // The clocks of the receiver and of the sound card are different. A small change of the
         // speed keeps the queue at its target.
-        let error = (waiting as f64 / TARGET as f64 - 1.0).clamp(-1.0, 1.0);
+        let error = (waiting as f64 / self.target as f64 - 1.0).clamp(-1.0, 1.0);
         self.position += 1.0 + MAX_CORRECTION * error;
         while self.position >= 1.0 {
             self.position -= 1.0;
@@ -78,7 +88,6 @@ impl Queue {
 }
 
 /// Data for the measurement thread and the audio thread.
-#[derive(Default)]
 struct Shared {
     queue: Mutex<Queue>,
     /// Bits of the 32-bit volume.
@@ -100,6 +109,8 @@ pub struct Speaker {
     /// The output stops when this value is dropped.
     _stream: Stream,
     shared: Arc<Shared>,
+    /// Sample rate of the output. The sound system selects it.
+    rate: u32,
     filters: Option<[Resampler; 2]>,
     /// Changes a deviation in Hz to the range from -1 to +1.
     scale: f32,
@@ -127,19 +138,32 @@ impl Speaker {
             SampleFormat::I16 => 1,
             _ => 0,
         };
-        let supported = device
-            .supported_output_configs()?
-            .filter(|c| (c.min_sample_rate()..=c.max_sample_rate()).contains(&RATE))
-            .filter(|c| usable(c.sample_format()) > 0)
-            .max_by_key(|c| (c.channels() == 2, usable(c.sample_format())))
-            .ok_or("The audio output does not support 48 kHz.")?;
+        // The output operates with the current sample rate of the system, and the program changes
+        // the rate of the audio.
+        let current = device.default_output_config()?;
+        let rate = current.sample_rate();
+        let selected = if usable(current.sample_format()) > 0 {
+            current
+        } else {
+            device
+                .supported_output_configs()?
+                .filter(|c| (c.min_sample_rate()..=c.max_sample_rate()).contains(&rate))
+                .filter(|c| usable(c.sample_format()) > 0)
+                .max_by_key(|c| (c.channels() == 2, usable(c.sample_format())))
+                .ok_or_else(|| format!("The output has no usable format with {rate} Hz."))?
+                .with_sample_rate(rate)
+        };
         let config = StreamConfig {
-            channels: supported.channels(),
-            sample_rate: RATE,
+            channels: selected.channels(),
+            sample_rate: rate,
             buffer_size: BufferSize::Default,
         };
-        let shared = Arc::<Shared>::default();
-        let stream = match supported.sample_format() {
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(Queue::new(rate)),
+            volume: AtomicU32::default(),
+            has_failed: AtomicBool::default(),
+        });
+        let stream = match selected.sample_format() {
             SampleFormat::F32 => start::<f32>(&device, config, &shared),
             SampleFormat::I32 => start::<i32>(&device, config, &shared),
             _ => start::<i16>(&device, config, &shared),
@@ -148,6 +172,7 @@ impl Speaker {
         let speaker = Self {
             _stream: stream,
             shared,
+            rate,
             filters: None,
             scale: (1.0 / full_scale) as f32,
             peak: 0.0,
@@ -179,10 +204,10 @@ impl Speaker {
     /// Plays L and R, which are deviations in Hz.
     pub fn play(&mut self, audio: [&[f32]; 2], sample_rate: f64) {
         if self.filters.is_none() {
-            let filter = || Resampler::new(sample_rate as u32, RATE, MonitorConfig::FULL_BANDWIDTH);
-            self.filters = filter().zip(filter()).map(|(left, right)| [left, right]);
+            self.filters = resampler(sample_rate, self.rate).map(|filter| [filter.clone(), filter]);
         }
         let Some([left, right]) = &mut self.filters else {
+            self.shared.has_failed.store(true, Ordering::Relaxed);
             return;
         };
         let mut output = [Vec::new(), Vec::new()];
@@ -204,6 +229,14 @@ impl Speaker {
     }
 }
 
+/// Changes the audio to the sample rate of the output.
+fn resampler(input_rate: f64, output_rate: u32) -> Option<Resampler> {
+    /// End of the flat range, relative to a low output rate.
+    const PASS: f64 = 0.45;
+    let pass = MonitorConfig::FULL_BANDWIDTH.min(PASS * f64::from(output_rate));
+    Resampler::new(input_rate as u32, output_rate, pass)
+}
+
 fn start<T>(
     device: &Device,
     config: StreamConfig,
@@ -220,7 +253,12 @@ where
             let volume = f32::from_bits(audio.volume.load(Ordering::Relaxed));
             let mut queue = audio.queue.lock().unwrap_or_else(|e| e.into_inner());
             for frame in output.chunks_mut(channels) {
-                let samples = queue.next().map(|x| (x * volume).clamp(-1.0, 1.0));
+                let [left, right] = queue.next().map(|x| (x * volume).clamp(-1.0, 1.0));
+                let samples = if channels == 1 {
+                    [(left + right) / 2.0; 2]
+                } else {
+                    [left, right]
+                };
                 // Additional channels, for example of a surround system, are silent.
                 for (n, out) in frame.iter_mut().enumerate() {
                     *out = T::from_sample(samples.get(n).copied().unwrap_or(0.0));
@@ -241,10 +279,15 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mpx_dsp::tone::measure_tone;
+    use std::f64::consts::TAU;
+
+    const RATE: u32 = 48_000;
+    const TARGET: usize = RATE as usize / 5;
 
     /// Plays with different clocks, and gives the lowest and highest number of waiting frames.
     fn play(received: usize, played: usize) -> (usize, usize) {
-        let mut queue = Queue::default();
+        let mut queue = Queue::new(RATE);
         let mut range = (usize::MAX, 0);
         for block in 0..4000 {
             queue.push(std::iter::repeat_n([0.5, -0.5], received));
@@ -276,14 +319,32 @@ mod tests {
 
     #[test]
     fn interruption_gives_silence_and_then_new_audio() {
-        let mut queue = Queue::default();
+        let mut queue = Queue::new(RATE);
         assert_eq!(queue.next(), [0.0; 2]);
         queue.push(std::iter::repeat_n([1.0; 2], TARGET - 1));
         assert_eq!(queue.next(), [0.0; 2]);
         queue.push(std::iter::repeat_n([1.0; 2], 1));
         assert_eq!(queue.next(), [1.0; 2]);
         // Too much audio: the queue keeps only the newest part.
-        queue.push(std::iter::repeat_n([0.25; 2], 2 * LIMIT));
+        queue.push(std::iter::repeat_n([0.25; 2], 2 * LIMIT * TARGET));
         assert_eq!(queue.frames.len(), TARGET);
+    }
+    #[test]
+    fn all_usual_sample_rates_have_the_correct_level() {
+        const INPUT: f64 = 75e3;
+        let tone: Vec<f32> = (0..INPUT as usize / 2)
+            .map(|n| (TAU * 1e3 / INPUT * n as f64).sin() as f32)
+            .collect();
+        for rate in [
+            16_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 384_000,
+        ] {
+            let mut output = Vec::new();
+            let mut filter = resampler(INPUT, rate).unwrap();
+            filter.process(&tone, &mut output);
+            let expected = f64::from(rate) / 2.0;
+            assert!((output.len() as f64 - expected).abs() < 0.01 * expected);
+            let (amplitude, _) = measure_tone(&output[1000..], 1e3, f64::from(rate));
+            assert!((amplitude - 1.0).abs() < 1e-3, "{rate} Hz: {amplitude}");
+        }
     }
 }

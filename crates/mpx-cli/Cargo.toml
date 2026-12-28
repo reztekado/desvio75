@@ -16,8 +16,12 @@ clap = { version = "4", features = ["derive", "string"] }
 mpx-dsp.workspace = true
 mpx-input.workspace = true
 mpx-meter.workspace = true
-mpx-rtlsdr.workspace = true
 mpx-server.workspace = true
 mpx-sim.workspace = true
-serde.workspace = true
-serde_json.workspace = true
+tokio = { version = "1", features = ["macros", "signal", "sync"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process", "termios"] }
+
+[target.'cfg(windows)'.dependencies]
+crossterm = "0.29"

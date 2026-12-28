@@ -88,6 +88,8 @@ pub struct Analyzer {
     /// Number of processed blocks.
     blocks: u64,
     settling: usize,
+    /// True if the carrier offset was known in the last block.
+    was_valid: bool,
     carrier: CarrierMeter,
     has_receiver: bool,
     clock_ppm: f64,
@@ -113,13 +115,14 @@ impl Analyzer {
             centered: Vec::new(),
             blocks: 0,
             settling: SETTLING_BLOCKS,
+            was_valid: false,
             carrier: CarrierMeter::new(BLOCK_LEN),
             has_receiver: false,
             clock_ppm: config.clock_ppm,
             deviation: DeviationMeter::new(kernels, config.deviation),
             power: PowerMeter::new(),
             pilot: PilotMeter::new(kernels),
-            loudness: LoudnessMeter::new(stereo.audio_rate()),
+            loudness: LoudnessMeter::new(kernels, stereo.audio_rate()),
             stereo,
             rds: rds(RDS_FREQUENCY),
             rds2: if config.rds2 {
@@ -220,7 +223,12 @@ impl Analyzer {
         self.pilot.process(&self.centered);
         let pilot = self.pilot.model();
         self.stereo.process(&self.centered, pilot);
-        self.loudness.process(self.stereo.audio());
+        // The meter holds a peak for a long time, thus the step at the first correction of the
+        // carrier offset must not be a part of it.
+        if is_valid && self.was_valid {
+            self.loudness.process(self.stereo.audio());
+        }
+        self.was_valid = is_valid;
         for rds in std::iter::once(&mut self.rds).chain(&mut self.rds2) {
             rds.process(&self.centered, pilot);
         }

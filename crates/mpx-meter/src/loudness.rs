@@ -1,31 +1,34 @@
-//! Loudness of ITU-R BS.1770-4 and EBU R 128.
+//! Loudness of ITU-R BS.1770-4, and the PSR of AES Convention e-Brief 373.
 //!
 //! 0 dBFS is a deviation of 75 kHz, after the de-emphasis.
 
 use crate::window::Window;
 use crate::{BLOCKS_PER_SECOND, FULL_DEVIATION};
+use mpx_dsp::Kernels;
 use serde::Serialize;
 use std::f64::consts::PI;
 
 const MOMENTARY_BLOCKS: usize = BLOCKS_PER_SECOND * 4 / 10;
 const SHORT_TERM_BLOCKS: usize = BLOCKS_PER_SECOND * 3;
-/// The windows for the integrated loudness start each 100 ms.
-const GATE_STEP: u64 = (BLOCKS_PER_SECOND / 10) as u64;
-const ABSOLUTE_GATE: f64 = -70.0;
-const RELATIVE_GATE: f64 = -10.0;
-const BIN: f64 = 0.1;
-/// Bins from the absolute gate to +10 LUFS.
-const BINS: usize = 800;
+const LONG_BLOCKS: usize = BLOCKS_PER_SECOND * 10;
+/// Decrease of the held peak for the PSR in dB per second.
+const PEAK_DECAY: f64 = 0.5;
+/// A lower value has no meaning.
+const SILENCE: f64 = -70.0;
 
-/// Values in LUFS. `None` if there is no sufficient signal.
+/// Loudness in LUFS, and the PSR. `None` if there is no sufficient signal.
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct LoudnessReport {
     /// Mean value of 400 ms.
     pub momentary: Option<f64>,
     /// Mean value of 3 s.
     pub short_term: Option<f64>,
-    /// Mean value since the last reset, without quiet parts.
-    pub integrated: Option<f64>,
+    /// Mean value of 10 s.
+    pub ten_seconds: Option<f64>,
+    /// Peak to short-term loudness ratio in dB. AES Convention e-Brief 373 defines it as the sample
+    /// peak with an instant rise and a decay of 0.5 dB/s, minus the short-term loudness. Negative
+    /// values are 0.
+    pub psr: Option<f64>,
 }
 
 /// Filter of the second order.
@@ -82,9 +85,9 @@ pub struct LoudnessMeter {
     filters: [[Biquad; 2]; 2],
     /// Sum of the mean squares of both channels in each block.
     blocks: Window<f64>,
-    count: u64,
-    /// Number and power sum of the 400 ms windows, by their loudness.
-    histogram: Vec<(u64, f64)>,
+    kernels: Kernels,
+    /// Held sample peak of both channels, relative to 75 kHz.
+    peak: f64,
 }
 
 fn lufs(power: f64) -> f64 {
@@ -92,19 +95,19 @@ fn lufs(power: f64) -> f64 {
 }
 
 impl LoudnessMeter {
-    pub fn new(sample_rate: f64) -> Self {
+    pub fn new(kernels: Kernels, sample_rate: f64) -> Self {
         let filters = [Biquad::shelf(sample_rate), Biquad::high_pass(sample_rate)];
         Self {
             filters: [filters; 2],
-            blocks: Window::new(SHORT_TERM_BLOCKS),
-            count: 0,
-            histogram: vec![(0, 0.0); BINS],
+            blocks: Window::new(LONG_BLOCKS),
+            kernels,
+            peak: 0.0,
         }
     }
 
-    /// Starts the integrated loudness again.
+    /// Forgets the held peak.
     pub fn reset(&mut self) {
-        self.histogram.fill((0, 0.0));
+        self.peak = 0.0;
     }
 
     /// Processes a block of 50 ms. The samples are deviations in Hz.
@@ -120,15 +123,12 @@ impl LoudnessMeter {
             power += sum / samples.len().max(1) as f64;
         }
         self.blocks.push(power);
-        self.count += 1;
-        if self.blocks.len() < MOMENTARY_BLOCKS || !self.count.is_multiple_of(GATE_STEP) {
-            return;
-        }
-        let power = self.mean_power(MOMENTARY_BLOCKS);
-        let position = (lufs(power) - ABSOLUTE_GATE) / BIN;
-        if position >= 0.0 {
-            let bin = &mut self.histogram[(position as usize).min(BINS - 1)];
-            *bin = (bin.0 + 1, bin.1 + power);
+        let decay = 10f64.powf(-PEAK_DECAY / BLOCKS_PER_SECOND as f64 / 20.0);
+        self.peak *= decay;
+        for samples in audio {
+            let stats = self.kernels.stats(samples);
+            let peak = f64::from(stats.max.max(-stats.min)) / FULL_DEVIATION;
+            self.peak = self.peak.max(peak);
         }
     }
 
@@ -141,33 +141,29 @@ impl LoudnessMeter {
             let power = self.mean_power(blocks);
             (self.blocks.len() >= blocks && power > 0.0)
                 .then(|| lufs(power))
-                .filter(|&value| value > ABSOLUTE_GATE)
+                .filter(|&value| value > SILENCE)
         };
+        let short_term = mean(SHORT_TERM_BLOCKS);
         LoudnessReport {
             momentary: mean(MOMENTARY_BLOCKS),
-            short_term: mean(SHORT_TERM_BLOCKS),
-            integrated: self.integrated(),
+            short_term,
+            ten_seconds: mean(LONG_BLOCKS),
+            psr: short_term.map(|loudness| (20.0 * self.peak.log10() - loudness).max(0.0)),
         }
-    }
-
-    fn integrated(&self) -> Option<f64> {
-        let loudness = |bins: &[(u64, f64)]| {
-            let (count, sum) = bins
-                .iter()
-                .fold((0, 0.0), |total, bin| (total.0 + bin.0, total.1 + bin.1));
-            (count > 0).then(|| lufs(sum / count as f64))
-        };
-        let gate = loudness(&self.histogram)? + RELATIVE_GATE;
-        let first = ((gate - ABSOLUTE_GATE) / BIN).max(0.0) as usize;
-        loudness(&self.histogram[first.min(BINS - 1)..])
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mpx_dsp::SimdLevel;
 
     const RATE: f64 = 75e3;
+
+    fn meter() -> LoudnessMeter {
+        let kernels = Kernels::for_level(SimdLevel::highest()).unwrap();
+        LoudnessMeter::new(kernels, RATE)
+    }
 
     /// Sine waves at -23 dBFS in both channels give -23 LUFS (EBU Tech 3341, case 1).
     fn play(meter: &mut LoudnessMeter, seconds: f64, dbfs: f64, frequency: f64) {
@@ -190,33 +186,64 @@ mod tests {
 
     #[test]
     fn reference_tone_is_correct() {
-        let mut meter = LoudnessMeter::new(RATE);
+        let mut meter = meter();
         play(&mut meter, 20.0, -23.0, 1000.0);
         let report = meter.report();
         near(report.momentary, -23.0);
         near(report.short_term, -23.0);
-        near(report.integrated, -23.0);
+        near(report.ten_seconds, -23.0);
+        // The mean square of a sine wave is 3.01 dB below its peak, but two channels add 3.01 dB.
+        near(report.psr, 0.0);
     }
 
-    /// EBU Tech 3341, cases 3 and 4: quiet parts have no effect.
     #[test]
-    fn quiet_parts_are_ignored() {
-        let mut meter = LoudnessMeter::new(RATE);
-        for (seconds, dbfs) in [(10.0, -72.0), (10.0, -36.0), (60.0, -23.0), (10.0, -36.0)] {
-            play(&mut meter, seconds, dbfs, 1000.0);
-        }
-        near(meter.report().integrated, -23.0);
+    fn windows_forget_old_values() {
+        let mut meter = meter();
+        play(&mut meter, 10.0, -10.0, 1000.0);
+        play(&mut meter, 3.0, -30.0, 1000.0);
+        let report = meter.report();
+        near(report.short_term, -30.0);
+        // 7 s with -10 LUFS and 3 s with -30 LUFS.
+        near(
+            report.ten_seconds,
+            10.0 * (0.7 * 0.1 + 0.3 * 0.001f64).log10(),
+        );
+        play(&mut meter, 7.0, -30.0, 1000.0);
+        let report = meter.report();
+        near(report.ten_seconds, -30.0);
+    }
+
+    /// A short burst increases the peak, but has almost no effect on the loudness.
+    #[test]
+    fn psr_has_an_instant_rise_and_a_slow_decay() {
+        let mut meter = meter();
+        play(&mut meter, 4.0, -23.0, 1000.0);
+        near(meter.report().psr, 0.0);
+        play(&mut meter, 0.05, -9.0, 1000.0);
+        let report = meter.report();
+        near(report.psr, -9.0 - report.short_term.unwrap());
+        // The burst is not in the short-term loudness any more, and the peak is 2 dB lower.
+        play(&mut meter, 4.0, -23.0, 1000.0);
+        near(meter.report().psr, 14.0 - 2.0);
+        // The peak falls more slowly than the loudness.
+        play(&mut meter, 4.0, -40.0, 1000.0);
+        near(meter.report().psr, 40.0 - 9.0 - 4.0);
         meter.reset();
-        assert!(meter.report().integrated.is_none());
+        play(&mut meter, 0.1, -40.0, 1000.0);
+        near(meter.report().psr, 0.0);
+        // The loudness is higher than the peak. The PSR has no negative values.
+        meter.reset();
+        play(&mut meter, 0.1, -60.0, 1000.0);
+        assert_eq!(meter.report().psr, Some(0.0));
     }
 
     #[test]
     fn silence_has_no_loudness() {
-        let mut meter = LoudnessMeter::new(RATE);
+        let mut meter = meter();
         for _ in 0..100 {
             meter.process([&[0.0; 3750]; 2]);
         }
         let report = meter.report();
-        assert!(report.momentary.is_none() && report.integrated.is_none());
+        assert!(report.momentary.is_none() && report.psr.is_none());
     }
 }

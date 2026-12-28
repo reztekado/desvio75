@@ -184,6 +184,8 @@ table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nu
 th, td { padding: 3px 8px 3px 0; text-align: left; border-bottom: 1px solid var(--grid); vertical-align: top; }
 th { font-weight: 400; color: var(--muted); }
 td:not(.text) { text-align: right; }
+table.numbers th { text-align: right; }
+.path { overflow-wrap: anywhere; }
 td.text { text-align: left; overflow-wrap: anywhere; }
 .mono { font-family: ui-monospace, "Cascadia Mono", monospace; font-size: 12px; white-space: pre; overflow: auto; max-height: 340px; }
 .big { font-size: 26px; font-weight: 600; min-height: 1.45em; overflow-wrap: anywhere; }
@@ -195,5 +197,6 @@ form.settings { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit
 .field { display: grid; grid-template-columns: 1fr 170px; align-items: center; gap: 4px 12px; padding: 5px 0; }
 .field input:not([type="checkbox"]), .field select { width: 100%; }
 .field small { grid-column: 1 / -1; color: var(--muted); }
-form.settings .actions { grid-column: 1 / -1; display: flex; gap: 8px; }
+.actions { display: flex; gap: 8px; margin: 8px 0; }
+form.settings .actions { grid-column: 1 / -1; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }

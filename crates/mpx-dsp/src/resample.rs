@@ -3,7 +3,7 @@
 use crate::filter::LowPass;
 
 /// Highest number of filter phases. It limits the size of the filter.
-const MAX_PHASES: u32 = 50;
+const MAX_PHASES: u32 = 640;
 
 /// Changes the sample rate of a real signal.
 #[derive(Clone, Debug)]

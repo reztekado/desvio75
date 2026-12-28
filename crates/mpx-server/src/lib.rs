@@ -8,7 +8,9 @@ mod engine;
 mod settings;
 mod source;
 mod speaker;
+mod storage;
 mod web;
 
 pub use settings::{Settings, SourceKind};
-pub use web::{DEFAULT_PORT, Server, stop_signal};
+pub use storage::Storage;
+pub use web::{DEFAULT_PORT, Server};

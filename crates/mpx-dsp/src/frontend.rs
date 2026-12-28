@@ -86,6 +86,17 @@ impl FrontEndConfig {
     }
 }
 
+impl FrontEndConfig {
+    /// Loss at the carrier that the correction of the receiver filter removes, in dB.
+    pub fn corrected_loss_db(&self) -> f64 {
+        if self.correct_rtl_filter {
+            -20.0 * rtl_filter_gain(self.carrier_offset).log10()
+        } else {
+            0.0
+        }
+    }
+}
+
 /// Gain of the filter in the RTL2832U chip. It operates at the clock frequency of 28.8 MHz, and the
 /// driver sets these symmetrical coefficients (`fir_default` in `librtlsdr.c`).
 fn rtl_filter_gain(frequency: f64) -> f64 {

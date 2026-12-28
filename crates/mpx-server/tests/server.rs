@@ -1,8 +1,10 @@
 //! Tests the web server and the measurement thread with the simulated station.
 
 use mpx_dsp::{Kernels, SimdLevel};
-use mpx_server::{Server, Settings, SourceKind};
+use mpx_server::{Server, Settings, SourceKind, Storage};
+use mpx_sim::{FmConfig, FmGenerator, Preset};
 use std::net::TcpStream;
+use std::path::PathBuf;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
@@ -18,11 +20,19 @@ struct TestServer {
     thread: Option<JoinHandle<()>>,
 }
 
+fn settings_file(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.json"))
+}
+
 impl TestServer {
-    fn start() -> Self {
+    /// Each test has its own settings file.
+    fn start(name: &str) -> Self {
         let server = Server::bind(0).unwrap();
         let url = server.url();
-        let settings = Settings {
+        let path = settings_file(name);
+        let _ = std::fs::remove_file(&path);
+        let mut storage = Storage::open(path).unwrap();
+        storage.contents.settings = Settings {
             source: SourceKind::Simulator,
             frequency_mhz: 104.5,
             ..Default::default()
@@ -31,7 +41,7 @@ impl TestServer {
         let (stop, stopped) = oneshot::channel();
         let thread = thread::spawn(move || {
             let stopped = async { drop(stopped.await) };
-            server.run(kernels, settings, stopped).unwrap();
+            server.run(kernels, storage, stopped).unwrap();
         });
         Self {
             url,
@@ -85,7 +95,7 @@ fn json(message: &Message, kind: &str) -> Option<serde_json::Value> {
 
 #[test]
 fn display_receives_measurements_and_curves() {
-    let server = TestServer::start();
+    let server = TestServer::start("display");
     let mut socket = connect(&server.url, server.url.trim_end_matches('/')).unwrap();
     let state = wait(&mut socket, |m| {
         json(m, "state").filter(|s| s["running"] == true)
@@ -128,6 +138,93 @@ fn display_receives_measurements_and_curves() {
 
 #[test]
 fn pages_from_the_internet_have_no_access() {
-    let server = TestServer::start();
+    let server = TestServer::start("access");
     assert!(connect(&server.url, "http://example.com").is_none());
+}
+
+/// The simulated receiver also simulates the generator, thus the full calibration is possible.
+#[test]
+fn calibration_is_possible_on_the_web_page() {
+    let server = TestServer::start("calibration");
+    let mut socket = connect(&server.url, server.url.trim_end_matches('/')).unwrap();
+    let send = |socket: &mut WebSocket<TcpStream>, request: serde_json::Value| {
+        socket.send(Message::text(request.to_string())).unwrap();
+    };
+    send(
+        &mut socket,
+        serde_json::json!({"command": "clock_error", "ppm": -2.5}),
+    );
+    wait(&mut socket, |m| {
+        json(m, "state").filter(|s| s["profile"]["ppm"] == -2.5)
+    });
+    // The simulated clock has no error. The program must find this with the wrong correction.
+    let estimate = wait(&mut socket, |m| json(m, "report")?["clock_error"].as_f64());
+    assert!(estimate.abs() < 0.02, "{estimate}");
+
+    let plan = serde_json::json!({"points_mhz": [98.0, 104.5]});
+    send(
+        &mut socket,
+        serde_json::json!({"command": "calibrate_level", "plan": plan}),
+    );
+    let mut state = wait(&mut socket, |m| {
+        json(m, "state").filter(|s| s["calibration"].is_object())
+    });
+    while state["running"] == false {
+        if state["calibration"]["is_measuring"] == false {
+            let level = &state["calibration"]["level_dbm"];
+            let request = serde_json::json!({"command": "generator_ready", "level_dbm": level});
+            send(&mut socket, request);
+        }
+        state = wait(&mut socket, |m| json(m, "state"));
+    }
+    let report = wait(&mut socket, |m| {
+        json(m, "report").filter(|r| r["input"]["level"]["dbuv"].is_number())
+    });
+    let level = &report["input"]["level"];
+    assert_eq!(level["status"], "calibrated");
+    let dbuv = level["dbuv"].as_f64().unwrap();
+    assert!((dbuv - 65.0).abs() < 0.3, "{dbuv}");
+
+    drop(socket);
+    drop(server);
+    let stored = Storage::open(settings_file("calibration")).unwrap();
+    let profile = &stored.contents.receivers["simulator"];
+    assert_eq!(profile.ppm, Some(-2.5));
+    assert!(profile.level.is_some());
+}
+
+/// A file comes to its end, and the last results stay.
+#[test]
+fn files_are_measured() {
+    let path = settings_file("samples").with_extension("cu8");
+    let mut generator = FmGenerator::new(&FmConfig {
+        sample_rate: 2.4e6,
+        carrier_offset: 300e3,
+        level_dbfs: -3.0,
+        noise: None,
+        echo: None,
+        am: None,
+        mpx: Preset::find("station").unwrap().config(),
+    });
+    let mut bytes = vec![0; 3 * 4_800_000];
+    generator.fill_u8(&mut bytes);
+    std::fs::write(&path, bytes).unwrap();
+
+    let server = TestServer::start("file");
+    let mut socket = connect(&server.url, server.url.trim_end_matches('/')).unwrap();
+    let state = wait(&mut socket, |m| json(m, "state"));
+    let mut settings = state["settings"].clone();
+    settings["source"] = "file".into();
+    settings["file"] = path.to_str().unwrap().into();
+    let request = serde_json::json!({"command": "settings", "settings": settings});
+    socket.send(Message::text(request.to_string())).unwrap();
+    let mut pilot = 0.0;
+    wait(&mut socket, |m| {
+        if let Some(report) = json(m, "report") {
+            pilot = report["pilot"]["deviation"].as_f64().unwrap();
+        }
+        json(m, "state").filter(|s| s["is_finished"] == true)
+    });
+    assert!((pilot - 6750.0).abs() < 20.0, "{pilot}");
+    std::fs::remove_file(path).unwrap();
 }

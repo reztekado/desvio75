@@ -23,10 +23,18 @@ pub trait Tuner {
     /// Removes the samples that the receiver made before the last change of its settings.
     fn settle(&mut self) -> Result<(), Error>;
 
+    /// Error of the receiver clock in parts per million. The next call of [`Self::set_center`]
+    /// uses it.
+    fn set_clock_error(&mut self, ppm: f64);
+
     /// Duration of the samples that were lost, in seconds.
     fn lost_seconds(&self) -> f64 {
         0.0
     }
+
+    /// Tells a simulated receiver which signal the user must connect during a calibration. This
+    /// has no effect on a real receiver.
+    fn simulate_generator(&mut self, _frequency: f64, _input_dbuv: f64) {}
 }
 
 const _: () = assert!(mpx_rtlsdr::SAMPLE_RATE as f64 == INPUT_RATE);
@@ -45,7 +53,7 @@ impl RtlSdr {
     /// samples in the dongle. The others give the tuner time for the change.
     const SETTLING_BLOCKS: usize = 4;
 
-    pub fn open(info: &DeviceInfo, ppm: f64) -> Result<Self, Error> {
+    pub fn open(info: &DeviceInfo) -> Result<Self, Error> {
         const START_FREQUENCY: u32 = 100_000_000;
         let device = Device::open(info.index, START_FREQUENCY)?;
         let gains = device
@@ -53,7 +61,11 @@ impl RtlSdr {
             .iter()
             .map(|&g| f64::from(g) / 10.0)
             .collect();
-        Ok(Self { device, gains, ppm })
+        Ok(Self {
+            device,
+            gains,
+            ppm: 0.0,
+        })
     }
 
     /// Supplies 4.5 V to the antenna connector, for an antenna amplifier.
@@ -89,6 +101,10 @@ impl Tuner for RtlSdr {
             self.device.read()?;
         }
         Ok(())
+    }
+
+    fn set_clock_error(&mut self, ppm: f64) {
+        self.ppm = ppm;
     }
 
     fn lost_seconds(&self) -> f64 {
@@ -151,7 +167,7 @@ pub fn select_gain(tuner: &mut dyn Tuner) -> Result<usize, Error> {
 }
 
 /// Frequency that a dongle must get to receive at `frequency`, if its clock has an error.
-fn corrected_frequency(frequency: f64, ppm: f64) -> f64 {
+pub(crate) fn corrected_frequency(frequency: f64, ppm: f64) -> f64 {
     frequency / (1.0 + ppm * 1e-6)
 }
 

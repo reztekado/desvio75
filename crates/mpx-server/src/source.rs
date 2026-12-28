@@ -1,16 +1,21 @@
 //! The open signal source.
 
 use crate::settings::{Settings, SourceKind};
-use mpx_dsp::FrontEndConfig;
 use mpx_dsp::frontend::{INPUT_RATE, MPX_RATE};
+use mpx_input::mpx_file::MpxFile;
+use mpx_input::sample_file::SampleFile;
 use mpx_input::sound_card::SoundCard;
 use mpx_input::{Error, Profile, RtlSdr, SimulatedTuner, Tuner, select_gain};
 use mpx_rtlsdr::devices;
 use mpx_sim::Preset;
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 const SIMULATED_LEVEL: f64 = 65.0;
+/// Name of the calibration for the simulated receiver.
+const SIMULATOR: &str = "simulator";
 
 pub enum Samples {
     /// 8-bit I/Q samples of a receiver.
@@ -21,7 +26,9 @@ pub enum Samples {
 
 /// A receiver and its calibration.
 pub struct TunerSource {
-    tuner: Box<dyn Tuner>,
+    pub tuner: Box<dyn Tuner>,
+    /// Name of the profile.
+    pub name: String,
     pub profile: Profile,
     pub gain: f64,
     /// Exact frequency of the station relative to the center.
@@ -34,10 +41,17 @@ pub struct TunerSource {
 pub enum Source {
     Tuner(TunerSource),
     SoundCard(Box<SoundCard>),
+    MpxFile(MpxFile, Pace),
+    SampleFile {
+        file: SampleFile,
+        pace: Pace,
+        /// Nominal frequency of the station relative to the center.
+        carrier_offset: f64,
+    },
 }
 
 /// Waits until the time of the signal has passed.
-struct Pace {
+pub struct Pace {
     start: Instant,
     seconds: f64,
 }
@@ -63,23 +77,44 @@ impl Pace {
 }
 
 impl Source {
-    pub fn open(settings: &Settings) -> Result<Self, Error> {
+    /// `profiles` has the calibration of all receivers.
+    pub fn open(settings: &Settings, profiles: &BTreeMap<String, Profile>) -> Result<Self, Error> {
+        let profile = |name: &str| profiles.get(name).cloned().unwrap_or_default();
+        let full_scale = settings.mpx_full_scale_khz * 1e3;
         match settings.source {
             SourceKind::SoundCard => {
                 let card = SoundCard::open(
                     settings.sound_card.as_deref(),
                     settings.sound_card_rate,
-                    settings.sound_card_full_scale_khz * 1e3,
-                    settings.sound_card_channel,
+                    full_scale,
+                    settings.mpx_channel,
                 )?;
                 Ok(Self::SoundCard(Box::new(card)))
+            }
+            SourceKind::File => {
+                let name = settings.file.as_ref();
+                let path = Path::new(name.ok_or("Type the name of the file in the settings.")?);
+                let is_wav = path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+                Ok(if is_wav {
+                    let file = MpxFile::open(path, full_scale, settings.mpx_channel)?;
+                    Self::MpxFile(file, Pace::new())
+                } else {
+                    Self::SampleFile {
+                        file: SampleFile::open(path)?,
+                        pace: Pace::new(),
+                        carrier_offset: settings.front_end().carrier_offset,
+                    }
+                })
             }
             SourceKind::Simulator => {
                 let mpx = Preset::find("station").map(Preset::config);
                 let frequency = settings.frequency_mhz * 1e6;
                 let tuner =
                     SimulatedTuner::new(frequency, SIMULATED_LEVEL, mpx.unwrap_or_default());
-                let mut source = TunerSource::new(Box::new(tuner), Profile::default(), settings)?;
+                let mut source =
+                    TunerSource::new(Box::new(tuner), SIMULATOR, profile(SIMULATOR), settings)?;
                 source.pace = Some(Pace::new());
                 Ok(Self::Tuner(source))
             }
@@ -92,33 +127,56 @@ impl Source {
                     })
                     .ok_or("There is no RTL-SDR dongle. Connect it, or select the simulator.")?;
                 let name = settings.profile.as_ref().unwrap_or(&info.serial);
-                let profile = Profile::load(name)?;
-                let mut tuner = RtlSdr::open(&info, profile.ppm.unwrap_or(0.0))?;
+                let mut tuner = RtlSdr::open(&info)?;
                 tuner.set_bias_tee(settings.bias_tee)?;
-                let source = TunerSource::new(Box::new(tuner), profile, settings)?;
+                let source = TunerSource::new(Box::new(tuner), name, profile(name), settings)?;
                 Ok(Self::Tuner(source))
             }
         }
     }
 
-    pub fn read(&mut self) -> Result<Samples, Error> {
-        match self {
+    /// The next samples. `None` at the end of a file.
+    pub fn read(&mut self) -> Result<Option<Samples>, Error> {
+        let samples = match self {
             Self::Tuner(source) => {
                 let block = source.tuner.read()?;
-                if let Some(pace) = &mut source.pace {
-                    pace.wait(block.len() as f64 / 2.0 / INPUT_RATE);
-                }
-                Ok(Samples::Receiver(block))
+                Some(Samples::Receiver(block))
             }
-            Self::SoundCard(card) => Ok(Samples::Mpx(card.read()?)),
+            Self::SoundCard(card) => Some(Samples::Mpx(card.read()?)),
+            Self::MpxFile(file, _) => file.read()?.map(Samples::Mpx),
+            Self::SampleFile { file, .. } => file.read()?.map(Samples::Receiver),
+        };
+        let pace = match self {
+            Self::Tuner(source) => source.pace.as_mut(),
+            Self::SoundCard(_) => None,
+            Self::MpxFile(_, pace) | Self::SampleFile { pace, .. } => Some(pace),
+        };
+        if let Some((pace, samples)) = pace.zip(samples.as_ref()) {
+            pace.wait(duration(samples));
+        }
+        Ok(samples)
+    }
+
+    /// Frequency of the station relative to the center of the receiver signal.
+    pub fn carrier_offset(&self) -> f64 {
+        match self {
+            Self::Tuner(tuner) => tuner.carrier_offset,
+            Self::SampleFile { carrier_offset, .. } => *carrier_offset,
+            Self::SoundCard(_) | Self::MpxFile(..) => 0.0,
         }
     }
 }
 
 impl TunerSource {
-    fn new(tuner: Box<dyn Tuner>, profile: Profile, settings: &Settings) -> Result<Self, Error> {
+    fn new(
+        tuner: Box<dyn Tuner>,
+        name: &str,
+        profile: Profile,
+        settings: &Settings,
+    ) -> Result<Self, Error> {
         let mut source = Self {
             tuner,
+            name: name.to_owned(),
             profile,
             gain: 0.0,
             carrier_offset: 0.0,
@@ -129,8 +187,9 @@ impl TunerSource {
         Ok(source)
     }
 
-    /// Sets the frequency and the gain.
+    /// Sets the clock correction, the frequency and the gain.
     pub fn tune(&mut self, settings: &Settings) -> Result<(), Error> {
+        self.tuner.set_clock_error(self.ppm());
         let frequency = settings.frequency_mhz * 1e6;
         let center = frequency - settings.front_end().carrier_offset;
         self.carrier_offset = frequency - self.tuner.set_center(center)?;
@@ -164,11 +223,9 @@ impl TunerSource {
         self.tuner.lost_seconds() - self.lost_before
     }
 
-    pub fn front_end(&self, settings: &Settings) -> FrontEndConfig {
-        FrontEndConfig {
-            carrier_offset: self.carrier_offset,
-            ..settings.front_end()
-        }
+    /// Clock error that the program corrects.
+    pub fn ppm(&self) -> f64 {
+        self.profile.ppm.unwrap_or(0.0)
     }
 }
 

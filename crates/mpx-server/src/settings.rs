@@ -2,14 +2,11 @@
 
 use mpx_dsp::FrontEndConfig;
 use mpx_input::Error;
-use mpx_input::profile::config_directory;
 use mpx_meter::{
     AnalyzerConfig, Deemphasis, DeviationConfig, MaskDetector, MonitorChannels, MonitorConfig,
     PeakResponse, RdsConfig, ScaConfig,
 };
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::path::PathBuf;
 
 /// Signal source.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,9 +16,10 @@ pub enum SourceKind {
     RtlSdr,
     Simulator,
     SoundCard,
+    File,
 }
 
-/// All settings. The program stores them in a file.
+/// All settings, without the calibration of the receivers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -40,12 +38,16 @@ pub struct Settings {
     pub loss_db: f64,
     pub bias_tee: bool,
     pub audio: AudioSettings,
+    /// File with an MPX signal (`.wav`) or receiver samples.
+    pub file: Option<String>,
     pub sound_card: Option<String>,
     pub sound_card_rate: u32,
-    /// Deviation in kHz for the full range of the sound card.
-    pub sound_card_full_scale_khz: f64,
-    /// Starts with 0.
-    pub sound_card_channel: usize,
+    /// Deviation in kHz for the full range of the sound card or the WAV file.
+    #[serde(alias = "sound_card_full_scale_khz")]
+    pub mpx_full_scale_khz: f64,
+    /// Channel of the sound card or the WAV file. It starts with 0.
+    #[serde(alias = "sound_card_channel")]
+    pub mpx_channel: usize,
     pub deemphasis: Deemphasis,
     pub peak_response: PeakResponse,
     pub limit_60khz: bool,
@@ -68,6 +70,8 @@ pub struct AudioSettings {
     pub low_pass_khz: Option<f64>,
     /// Deviation in kHz for a peak of 0 dBFS at the highest volume.
     pub full_scale_khz: f64,
+    /// From 0 to 1.
+    pub volume: f64,
 }
 
 impl Default for AudioSettings {
@@ -77,6 +81,7 @@ impl Default for AudioSettings {
             channels: MonitorChannels::default(),
             low_pass_khz: Some(15.0),
             full_scale_khz: 75.0,
+            volume: 0.5,
         }
     }
 }
@@ -94,10 +99,11 @@ impl Default for Settings {
             loss_db: 0.0,
             bias_tee: false,
             audio: AudioSettings::default(),
+            file: None,
             sound_card: None,
             sound_card_rate: 192_000,
-            sound_card_full_scale_khz: 75.0,
-            sound_card_channel: 0,
+            mpx_full_scale_khz: 75.0,
+            mpx_channel: 0,
             deemphasis: Deemphasis::default(),
             peak_response: PeakResponse::default(),
             limit_60khz: false,
@@ -136,6 +142,7 @@ impl Settings {
             10.0,
             300.0,
         )?;
+        in_range("the volume", self.audio.volume, 0.0, 1.0)?;
         in_range(
             "the MPX power limit in dBr",
             self.power_limit_db,
@@ -146,7 +153,7 @@ impl Settings {
         in_range("the gain in dB", self.gain.unwrap_or(0.0), -20.0, 100.0)?;
         in_range(
             "the full scale in kHz",
-            self.sound_card_full_scale_khz,
+            self.mpx_full_scale_khz,
             1.0,
             10_000.0,
         )?;
@@ -214,27 +221,6 @@ impl Settings {
             sca: self.sca(),
             ..Default::default()
         }
-    }
-
-    fn path() -> Result<PathBuf, Error> {
-        Ok(config_directory()?.join("display.json"))
-    }
-
-    /// Reads the stored settings. If there are no correct settings, uses the default values.
-    pub fn load() -> Self {
-        Self::path()
-            .and_then(|path| Ok(fs::read_to_string(path)?))
-            .and_then(|text| Ok(serde_json::from_str::<Self>(&text)?))
-            .and_then(|settings| settings.check().map(|()| settings))
-            .unwrap_or_default()
-    }
-
-    pub fn save(&self) -> Result<(), Error> {
-        let path = Self::path()?;
-        if let Some(directory) = path.parent() {
-            fs::create_dir_all(directory)?;
-        }
-        Ok(fs::write(path, serde_json::to_string_pretty(self)?)?)
     }
 }
 

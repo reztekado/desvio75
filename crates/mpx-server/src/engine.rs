@@ -2,25 +2,33 @@
 
 use crate::display::{Display, Frame, Stream, View};
 use crate::settings::Settings;
-use crate::source::{Samples, Source, duration};
+use crate::source::{Samples, Source, TunerSource, duration};
 use crate::speaker::{self, AudioStatus, Speaker};
-use mpx_dsp::Kernels;
-use mpx_input::{AdcMeter, Error, InputStatus, sound_card};
+use crate::storage::Storage;
+use mpx_dsp::{FrontEndConfig, Kernels};
+use mpx_input::{
+    AdcMeter, CalibrationProgress, Error, InputStatus, LevelCalibrator, LevelPlan, Profile,
+    clock_error, sound_card,
+};
 use mpx_meter::{
     Analyzer, AnalyzerConfig, BlockSignals, MASK_SECONDS, MaskReport, Monitor, Report,
 };
 use mpx_rtlsdr::devices;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 
 /// Time between two updates of the display in seconds of the signal.
 const UPDATE_TIME: f64 = 0.1;
 /// One hour with one point for each second.
 const HISTORY_LEN: usize = 3600;
+/// The estimate of the clock error uses the carrier offsets of 20 s, and needs 5 s.
+const CLOCK_VALUES: usize = 200;
+const MIN_CLOCK_VALUES: usize = 50;
 
 /// Request from the display.
 #[derive(Clone, Debug, Deserialize)]
@@ -44,10 +52,25 @@ pub enum Command {
     Listen {
         on: bool,
     },
-    /// From 0 to 1.
-    Volume {
-        volume: f64,
+    /// Stores a value of the web page.
+    Prefer {
+        key: String,
+        value: Value,
     },
+    /// Stores the clock error of the receiver in ppm.
+    ClockError {
+        ppm: Option<f64>,
+    },
+    /// Starts the calibration of the input level.
+    CalibrateLevel {
+        plan: LevelPlan,
+    },
+    /// Measures. The user has set the generator to this level.
+    GeneratorReady {
+        level_dbm: f64,
+    },
+    CancelCalibration,
+    DeleteLevelCalibration,
     /// Looks for dongles and sound cards.
     FindDevices,
 }
@@ -63,14 +86,19 @@ pub enum Message {
 #[derive(Clone, Debug, Serialize)]
 struct State {
     running: bool,
+    /// True if the source came to its end. The last results are then still valid.
+    is_finished: bool,
     listening: bool,
-    volume: f64,
     error: Option<String>,
-    settings: Settings,
+    /// File with the settings, and the reason if the program cannot write it.
+    settings_file: String,
+    settings_error: Option<String>,
     view: View,
     /// Available gains in dB.
     gains: Vec<f64>,
-    is_calibrated: bool,
+    /// Name of the profile of the last receiver.
+    receiver: Option<String>,
+    calibration: Option<CalibrationProgress>,
     mask_seconds: f64,
     simd: Vec<(&'static str, String)>,
 }
@@ -102,6 +130,10 @@ enum Text<'a> {
     State {
         #[serde(flatten)]
         state: &'a State,
+        settings: &'a Settings,
+        preferences: &'a Map<String, Value>,
+        /// Calibration of the last receiver.
+        profile: Option<&'a Profile>,
     },
     Report {
         time: f64,
@@ -109,6 +141,8 @@ enum Text<'a> {
         mask: &'a MaskReport,
         /// `None` without an audio output.
         audio: Option<AudioStatus>,
+        /// Clock error in ppm, if the frequency of the station is exact.
+        clock_error: Option<f64>,
         #[serde(flatten)]
         report: &'a Report,
     },
@@ -135,10 +169,18 @@ pub struct Engine {
     commands: Receiver<Command>,
     messages: broadcast::Sender<Message>,
     subscriptions: Subscriptions,
+    storage: Storage,
     state: State,
     active: Option<Active>,
+    /// The source belongs to the calibration while it operates.
+    calibration: Option<Calibration>,
     speaker: Option<Speaker>,
     history: VecDeque<HistoryPoint>,
+}
+
+struct Calibration {
+    source: TunerSource,
+    calibrator: LevelCalibrator,
 }
 
 /// The source and its measurements.
@@ -151,18 +193,24 @@ struct Active {
     time: f64,
     next_update: f64,
     next_history: f64,
+    /// Offsets of the carrier in the last seconds.
+    carrier_offsets: VecDeque<f64>,
 }
 
 impl Active {
     fn new(source: Source, kernels: Kernels, settings: &Settings, view: View) -> Self {
-        let mut config = settings.analyzer();
-        if let Source::Tuner(tuner) = &source {
-            config = AnalyzerConfig {
-                front_end: tuner.front_end(settings),
-                clock_ppm: tuner.profile.ppm.unwrap_or(0.0),
-                ..config
-            };
-        }
+        let clock_ppm = match &source {
+            Source::Tuner(tuner) => tuner.ppm(),
+            _ => 0.0,
+        };
+        let config = AnalyzerConfig {
+            front_end: FrontEndConfig {
+                carrier_offset: source.carrier_offset(),
+                ..settings.front_end()
+            },
+            clock_ppm,
+            ..settings.analyzer()
+        };
         Self {
             source,
             analyzer: Analyzer::new(kernels, &config),
@@ -172,15 +220,19 @@ impl Active {
             time: 0.0,
             next_update: 0.0,
             next_history: 1.0,
+            carrier_offsets: VecDeque::with_capacity(CLOCK_VALUES),
         }
     }
 
+    /// Processes the next samples. Gives false at the end of the source.
     fn step(
         &mut self,
         streams: &HashSet<Stream>,
         mut speaker: Option<&mut Speaker>,
-    ) -> Result<(), Error> {
-        let samples = self.source.read()?;
+    ) -> Result<bool, Error> {
+        let Some(samples) = self.source.read()? else {
+            return Ok(false);
+        };
         self.time += duration(&samples);
         let (display, monitor) = (&mut self.display, &mut self.monitor);
         if let Samples::Receiver(bytes) = &samples {
@@ -201,7 +253,7 @@ impl Active {
             }
             Samples::Mpx(mpx) => self.analyzer.process_mpx_with(mpx, observe),
         }
-        Ok(())
+        Ok(true)
     }
 
     fn input_status(&mut self, report: &Report, settings: &Settings) -> InputStatus {
@@ -226,18 +278,34 @@ impl Active {
         status
     }
 
-    fn carrier_offset(&self) -> f64 {
-        match &self.source {
-            Source::Tuner(tuner) => tuner.carrier_offset,
-            Source::SoundCard(_) => 0.0,
+    /// Clock error of the receiver in ppm, if the station has exactly its nominal frequency.
+    fn clock_error(&mut self, report: &Report, settings: &Settings) -> Option<f64> {
+        let Source::Tuner(tuner) = &self.source else {
+            return None;
+        };
+        let has_carrier = report
+            .reflection
+            .as_ref()
+            .is_some_and(|r| r.carrier_present);
+        let Some(offset) = report.carrier_offset.filter(|_| has_carrier) else {
+            self.carrier_offsets.clear();
+            return None;
+        };
+        if self.carrier_offsets.len() == CLOCK_VALUES {
+            self.carrier_offsets.pop_front();
         }
+        self.carrier_offsets.push_back(offset);
+        let count = self.carrier_offsets.len();
+        let mean = self.carrier_offsets.iter().sum::<f64>() / count as f64;
+        (count >= MIN_CLOCK_VALUES)
+            .then(|| clock_error(tuner.ppm(), mean, settings.frequency_mhz * 1e6))
     }
 }
 
 impl Engine {
     pub fn new(
         kernels: Kernels,
-        settings: Settings,
+        storage: Storage,
         commands: Receiver<Command>,
         messages: broadcast::Sender<Message>,
         subscriptions: Subscriptions,
@@ -250,19 +318,23 @@ impl Engine {
             subscriptions,
             state: State {
                 running: false,
+                is_finished: false,
                 listening: false,
-                volume: 0.5,
                 error: None,
-                settings,
+                settings_file: storage.path().display().to_string(),
+                settings_error: None,
                 view: View::default(),
                 gains: Vec::new(),
-                is_calibrated: false,
+                receiver: None,
+                calibration: None,
                 mask_seconds: MASK_SECONDS,
                 simd: levels
                     .map(|(name, level)| (name, level.to_string()))
                     .collect(),
             },
+            storage,
             active: None,
+            calibration: None,
             speaker: None,
             history: VecDeque::with_capacity(HISTORY_LEN),
         }
@@ -272,7 +344,13 @@ impl Engine {
     pub fn run(mut self) {
         self.start();
         loop {
-            let command = if self.active.is_some() {
+            self.check_storage();
+            let is_measuring = self
+                .state
+                .calibration
+                .as_ref()
+                .is_some_and(|c| c.is_measuring);
+            let command = if self.active.is_some() || is_measuring {
                 match self.commands.try_recv() {
                     Ok(command) => Some(command),
                     Err(TryRecvError::Empty) => None,
@@ -289,10 +367,20 @@ impl Engine {
                 self.execute(command);
                 continue;
             }
+            if is_measuring {
+                self.continue_calibration();
+                continue;
+            }
             let streams = self.streams();
             if let Some(active) = &mut self.active {
                 match active.step(&streams, self.speaker.as_mut()) {
-                    Ok(()) => self.update(&streams),
+                    Ok(true) => self.update(&streams),
+                    Ok(false) => {
+                        self.active = None;
+                        self.state.running = false;
+                        self.state.is_finished = true;
+                        self.send_state();
+                    }
                     Err(error) => self.stop(Some(error.to_string())),
                 }
             }
@@ -315,14 +403,47 @@ impl Engine {
     }
 
     fn send_state(&self) {
-        self.send(&Text::State { state: &self.state });
+        let contents = &self.storage.contents;
+        let name = self.state.receiver.as_ref();
+        self.send(&Text::State {
+            state: &self.state,
+            settings: &contents.settings,
+            preferences: &contents.preferences,
+            profile: name.and_then(|name| contents.receivers.get(name)),
+        });
+    }
+
+    /// The error comes last, because a new state removes the message of an old error.
+    fn reject(&self, error: &Error) {
+        self.send_state();
+        let message = error.to_string();
+        self.send(&Text::Error { message });
+    }
+
+    /// Tells the display if the program cannot write the settings.
+    fn check_storage(&mut self) {
+        if let Some(result) = self.storage.result() {
+            let error = result.err();
+            if error != self.state.settings_error {
+                self.state.settings_error = error;
+                self.send_state();
+            }
+        }
+    }
+
+    fn save(&self) {
+        if let Err(error) = self.storage.save() {
+            self.reject(&error);
+        }
     }
 
     fn start(&mut self) {
         // A dongle must be closed before it can be opened again.
         self.active = None;
+        self.end_calibration();
         self.state.error = None;
-        match Source::open(&self.state.settings) {
+        let contents = &self.storage.contents;
+        match Source::open(&contents.settings, &contents.receivers) {
             Ok(source) => self.activate(source),
             Err(error) => self.stop(Some(error.to_string())),
         }
@@ -331,13 +452,14 @@ impl Engine {
     fn activate(&mut self, source: Source) {
         if let Source::Tuner(tuner) = &source {
             self.state.gains = tuner.gains().to_vec();
-            self.state.is_calibrated = tuner.profile.level.is_some();
+            self.state.receiver = Some(tuner.name.clone());
         }
         self.state.running = true;
+        self.state.is_finished = false;
         self.active = Some(Active::new(
             source,
             self.kernels,
-            &self.state.settings,
+            &self.storage.contents.settings,
             self.state.view,
         ));
         self.history.clear();
@@ -347,7 +469,9 @@ impl Engine {
 
     fn stop(&mut self, error: Option<String>) {
         self.active = None;
+        self.end_calibration();
         self.state.running = false;
+        self.state.is_finished = false;
         self.state.error = error;
         self.send_state();
     }
@@ -388,12 +512,31 @@ impl Engine {
                 self.send_history();
             }
             Command::Listen { on } => self.listen(on),
-            Command::Volume { volume } => {
-                self.state.volume = volume.clamp(0.0, 1.0);
-                if let Some(speaker) = &self.speaker {
-                    speaker.set_volume(self.state.volume);
+            Command::Prefer { key, value } => {
+                self.storage.contents.preferences.insert(key, value);
+                self.save();
+            }
+            Command::ClockError { ppm } => {
+                self.change_profile(|profile| profile.ppm = ppm);
+            }
+            Command::CalibrateLevel { plan } => {
+                if let Err(error) = self.start_calibration(plan) {
+                    self.stop(Some(error.to_string()));
                 }
             }
+            Command::GeneratorReady { level_dbm } => {
+                let calibrator = self.calibration.as_mut().map(|c| &mut c.calibrator);
+                match calibrator.map(|c| c.begin(level_dbm)) {
+                    Some(Err(error)) => self.reject(&error),
+                    _ => self.show_calibration(),
+                }
+            }
+            Command::CancelCalibration => {
+                if self.calibration.is_some() {
+                    self.start();
+                }
+            }
+            Command::DeleteLevelCalibration => self.change_profile(|profile| profile.level = None),
             Command::FindDevices => self.send_devices(),
         }
     }
@@ -404,11 +547,12 @@ impl Engine {
         if on {
             // The monitor did not operate, thus it must start again.
             if let Some(active) = &mut self.active {
-                active.monitor = Monitor::new(self.kernels, self.state.settings.monitor());
+                active.monitor =
+                    Monitor::new(self.kernels, self.storage.contents.settings.monitor());
             }
-            let audio = &self.state.settings.audio;
+            let audio = &self.storage.contents.settings.audio;
             let full_scale = audio.full_scale_khz * 1e3;
-            match Speaker::open(audio.output.as_deref(), self.state.volume, full_scale) {
+            match Speaker::open(audio.output.as_deref(), audio.volume, full_scale) {
                 Ok(speaker) => self.speaker = Some(speaker),
                 Err(reason) => error = Some(format!("Audio output: {reason}")),
             }
@@ -422,35 +566,113 @@ impl Engine {
 
     fn change_settings(&mut self, settings: Settings) {
         if let Err(error) = settings.check() {
-            // The display must show the settings that are active. The error comes last, because a
-            // new state removes the message of an old error.
-            self.send_state();
-            let message = error.to_string();
-            self.send(&Text::Error { message });
+            // The display must show the settings that are active.
+            self.reject(&error);
             return;
         }
-        let saved = settings.save();
-        let old = std::mem::replace(&mut self.state.settings, settings);
+        let new_output = settings.audio.output.clone();
+        let old = std::mem::replace(&mut self.storage.contents.settings, settings);
+        self.save();
         self.apply_settings(&old);
         // The messages of errors come last.
-        if self.state.listening && old.audio.output != self.state.settings.audio.output {
+        if self.state.listening && old.audio.output != new_output {
             self.listen(true);
         }
-        if let Err(error) = saved {
-            let message = format!("The settings were not saved: {error}");
-            self.send(&Text::Error { message });
+    }
+
+    /// Changes and stores the calibration of the receiver, and uses it immediately.
+    fn change_profile(&mut self, change: impl FnOnce(&mut Profile)) {
+        let Some(name) = &self.state.receiver else {
+            self.reject(&"Start a receiver first.".into());
+            return;
+        };
+        let receivers = &mut self.storage.contents.receivers;
+        let mut profile = receivers.get(name).cloned().unwrap_or_default();
+        change(&mut profile);
+        if let Err(error) = profile.check() {
+            self.reject(&error);
+            return;
+        }
+        receivers.insert(name.clone(), profile.clone());
+        self.save();
+        match self.active.take().map(|active| active.source) {
+            Some(Source::Tuner(mut tuner)) => {
+                tuner.profile = profile;
+                self.tune(tuner);
+            }
+            Some(source) => self.activate(source),
+            None => self.send_state(),
+        }
+    }
+
+    /// Uses the settings for an open receiver, and starts the measurements again.
+    fn tune(&mut self, mut tuner: TunerSource) {
+        match tuner.tune(&self.storage.contents.settings) {
+            Ok(()) => self.activate(Source::Tuner(tuner)),
+            Err(error) => self.stop(Some(error.to_string())),
+        }
+    }
+
+    /// Stops the measurements, and uses the receiver for the calibration.
+    fn start_calibration(&mut self, plan: LevelPlan) -> Result<(), Error> {
+        // Open the receiver again, thus the calibration can also start after a stop.
+        self.stop(None);
+        let contents = &self.storage.contents;
+        let source = Source::open(&contents.settings, &contents.receivers)?;
+        let Source::Tuner(source) = source else {
+            return Err("The calibration is only possible with a receiver.".into());
+        };
+        let front_end = FrontEndConfig {
+            // The tone must have a distance to the DC error in the center.
+            carrier_offset: FrontEndConfig::default().carrier_offset,
+            ..contents.settings.front_end()
+        };
+        let calibrator = LevelCalibrator::new(plan, front_end, source.gains())?;
+        self.state.receiver = Some(source.name.clone());
+        self.calibration = Some(Calibration { source, calibrator });
+        self.show_calibration();
+        Ok(())
+    }
+
+    fn show_calibration(&mut self) {
+        let calibration = self.calibration.as_ref();
+        self.state.calibration = calibration.map(|c| c.calibrator.progress().clone());
+        self.send_state();
+    }
+
+    fn end_calibration(&mut self) {
+        self.calibration = None;
+        self.state.calibration = None;
+    }
+
+    /// Makes one reading, thus the program can react to commands between the readings.
+    fn continue_calibration(&mut self) {
+        let Some(Calibration { source, calibrator }) = &mut self.calibration else {
+            return;
+        };
+        if let Err(error) = calibrator.advance(source.tuner.as_mut(), &self.kernels) {
+            self.stop(Some(error.to_string()));
+            return;
+        }
+        if let Some(level) = calibrator.result(today()) {
+            // The start uses the new calibration.
+            self.change_profile(|profile| profile.level = Some(level));
+            self.start();
+        } else {
+            self.show_calibration();
         }
     }
 
     fn apply_settings(&mut self, old: &Settings) {
-        let new = &self.state.settings;
+        let new = &self.storage.contents.settings;
         if let Some(speaker) = &mut self.speaker {
             speaker.set_full_scale(new.audio.full_scale_khz * 1e3);
+            speaker.set_volume(new.audio.volume);
         }
         // "Apply" without a change starts the measurements again.
-        let can_continue = old != new && old.measures_the_same_as(new);
-        if let Some(active) = self.active.as_mut().filter(|_| can_continue) {
-            if old.monitor() != new.monitor() {
+        if old != new && old.measures_the_same_as(new) {
+            let changes_monitor = old.monitor() != new.monitor();
+            if let Some(active) = self.active.as_mut().filter(|_| changes_monitor) {
                 active.monitor = Monitor::new(self.kernels, new.monitor());
             }
             self.send_state();
@@ -462,18 +684,14 @@ impl Engine {
             && old.profile == new.profile
             && old.bias_tee == new.bias_tee;
         match self.active.take().map(|active| active.source) {
-            Some(Source::Tuner(mut tuner)) if same_source => {
+            Some(Source::Tuner(tuner)) if same_source => {
                 let changes_tuner = old.frequency_mhz != new.frequency_mhz
                     || old.offset_khz != new.offset_khz
                     || old.gain != new.gain;
-                let result = if changes_tuner {
-                    tuner.tune(new)
+                if changes_tuner {
+                    self.tune(tuner);
                 } else {
-                    Ok(())
-                };
-                match result {
-                    Ok(()) => self.activate(Source::Tuner(tuner)),
-                    Err(error) => self.stop(Some(error.to_string())),
+                    self.activate(Source::Tuner(tuner));
                 }
             }
             source => {
@@ -515,9 +733,13 @@ impl Engine {
         let audio_failed = self.speaker.as_ref().is_some_and(Speaker::has_failed);
         let audio = self.speaker.as_mut().map(Speaker::take_status);
         let report = active.analyzer.report();
-        let input = active.input_status(&report, &self.state.settings);
+        let settings = &self.storage.contents.settings;
+        let input = active.input_status(&report, settings);
+        let clock_error = active.clock_error(&report, settings);
         let mask = active.display.mask_report();
-        let frames = active.display.frames(active.carrier_offset(), streams);
+        let frames = active
+            .display
+            .frames(active.source.carrier_offset(), streams);
         let time = active.time;
 
         let point = (time >= active.next_history && report.carrier_offset.is_some()).then(|| {
@@ -542,6 +764,7 @@ impl Engine {
             input: &input,
             mask: &mask,
             audio,
+            clock_error,
             report: &report,
         });
         if audio_failed {
@@ -560,4 +783,14 @@ impl Engine {
             });
         }
     }
+}
+
+/// Date in UTC.
+fn today() -> String {
+    const DAY: u64 = 86_400;
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs());
+    let (year, month, day) = mpx_meter::rds::date_of_unix_day((seconds / DAY) as i64);
+    format!("{year:04}-{month:02}-{day:02}")
 }

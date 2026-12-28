@@ -1,13 +1,9 @@
-//! Calibration of the input level with a signal generator.
+//! Calculations for the calibration of the input level and the clock.
 //!
 //! The *correction* of a gain setting is the input level in dBµV minus the reading in dBFS.
 //! One generator level cannot measure all gains, because the range of the 8-bit converter is too
 //! small. Thus there are some sweeps with different levels, which have gains in common.
 
-use crate::Error;
-use crate::level::{ToneReading, measure_tone};
-use crate::tuner::Tuner;
-use mpx_dsp::Kernels;
 use std::fmt;
 
 /// Reading of the first suitable gain in the next sweep.
@@ -33,29 +29,13 @@ impl fmt::Display for CalibrationError {
 
 impl std::error::Error for CalibrationError {}
 
-/// Measures the level of a tone with each gain, from the lowest to the highest gain. A gain
-/// without a valid reading is `None`.
-pub fn sweep_gains(
-    tuner: &mut dyn Tuner,
-    kernels: &Kernels,
-    carrier: f64,
-    mut progress: impl FnMut(usize, &ToneReading),
-) -> Result<Vec<Option<f64>>, Error> {
-    let count = tuner.gains().len();
-    let mut readings = vec![None; count];
-    for (index, result) in readings.iter_mut().enumerate() {
-        tuner.set_gain(index)?;
-        tuner.settle()?;
-        let reading = measure_tone(tuner, kernels, carrier)?;
-        progress(index, &reading);
-        if reading.problem().is_none() {
-            *result = Some(reading.dbfs);
-        } else if reading.adc.clipped() > 0 {
-            // All higher gains are also too high.
-            break;
-        }
-    }
-    Ok(readings)
+/// Real clock error in ppm. `offset` is the measured offset in Hz of a signal with an exactly known
+/// `frequency`, while the receiver corrected its clock with the value `corrected`.
+///
+/// With a clock that is too fast, the tuner frequency is too high and the signal appears at a
+/// frequency that is too low.
+pub fn clock_error(corrected: f64, offset: f64, frequency: f64) -> f64 {
+    corrected - offset / frequency * 1e6
 }
 
 /// Result of one sweep.

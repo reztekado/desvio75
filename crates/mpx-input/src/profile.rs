@@ -2,10 +2,6 @@
 
 use crate::{DBUV_MINUS_DBM, Error};
 use serde::{Deserialize, Serialize};
-use std::env;
-use std::fs;
-use std::io::ErrorKind;
-use std::path::PathBuf;
 
 /// Error of the measurement method: gain changes with frequency and temperature.
 const METHOD_UNCERTAINTY: f64 = 0.5;
@@ -134,70 +130,22 @@ impl LevelCalibration {
 }
 
 impl Profile {
-    /// File of the profile with this name. Usually, the name is the serial number.
-    pub fn path(name: &str) -> Result<PathBuf, Error> {
-        let safe: String = name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || "-_".contains(c) {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let safe = if safe.is_empty() { "default" } else { &safe };
-        Ok(config_directory()?
-            .join("receivers")
-            .join(format!("{safe}.json")))
-    }
+    /// Clock errors above this value are typing errors.
+    const MAX_PPM: f64 = 200.0;
 
-    /// Reads a profile. A receiver without a file has an empty profile.
-    pub fn load(name: &str) -> Result<Self, Error> {
-        let path = Self::path(name)?;
-        match fs::read_to_string(&path) {
-            Ok(text) => {
-                let profile: Self = serde_json::from_str(&text)
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
-                match &profile.level {
-                    Some(level) if level.gains.len() != level.corrections.len() => {
-                        Err(format!("{}: the gain table is not complete", path.display()).into())
-                    }
-                    _ => Ok(profile),
-                }
+    /// Checks the values, because they can come from a file or from the display.
+    pub fn check(&self) -> Result<(), Error> {
+        let limit = Self::MAX_PPM;
+        if !(-limit..=limit).contains(&self.ppm.unwrap_or(0.0)) {
+            return Err(format!("the clock error must be from -{limit} to {limit} ppm").into());
+        }
+        match &self.level {
+            Some(level) if level.gains.len() != level.corrections.len() => {
+                Err("the gain table of the level calibration is not complete".into())
             }
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(format!("{}: {error}", path.display()).into()),
+            _ => Ok(()),
         }
     }
-
-    /// Writes the profile and gives its path.
-    pub fn save(&self, name: &str) -> Result<PathBuf, Error> {
-        let path = Self::path(name)?;
-        if let Some(directory) = path.parent() {
-            fs::create_dir_all(directory)?;
-        }
-        // A new file replaces the old one only when it is complete.
-        let temporary = path.with_extension("new");
-        fs::write(&temporary, serde_json::to_string_pretty(self)?)?;
-        fs::rename(&temporary, &path)?;
-        Ok(path)
-    }
-}
-
-/// Directory for the settings of this program.
-pub fn config_directory() -> Result<PathBuf, Error> {
-    let variable = |name| env::var_os(name).filter(|value| !value.is_empty());
-    let base = if cfg!(windows) {
-        variable("APPDATA").map(PathBuf::from)
-    } else {
-        variable("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| variable("HOME").map(|home| PathBuf::from(home).join(".config")))
-    };
-    Ok(base
-        .ok_or("there is no directory for settings")?
-        .join("mpx"))
 }
 
 #[cfg(test)]
@@ -240,9 +188,19 @@ mod tests {
     }
 
     #[test]
-    fn file_names_have_no_special_characters() {
-        let path = Profile::path("../a b").unwrap();
-        assert!(path.ends_with("receivers/___a_b.json"), "{path:?}");
+    fn wrong_profiles_are_rejected() {
+        let with = |change: fn(&mut Profile)| {
+            let mut profile = Profile {
+                ppm: Some(-2.0),
+                level: Some(calibration()),
+            };
+            change(&mut profile);
+            profile.check()
+        };
+        assert!(with(|_| {}).is_ok());
+        assert!(with(|p| p.ppm = Some(f64::NAN)).is_err());
+        assert!(with(|p| p.ppm = Some(-300.0)).is_err());
+        assert!(with(|p| p.level.as_mut().unwrap().gains.truncate(1)).is_err());
     }
 
     #[test]

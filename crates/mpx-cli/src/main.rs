@@ -1,33 +1,46 @@
 //! Command line tool of the MPX analyzer.
 
-mod analyze;
-mod calibrate;
-mod display;
-mod receiver;
-mod report;
-mod session;
+mod terminal;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use mpx_dsp::frontend::{CHANNEL_RATE, INPUT_RATE};
 use mpx_dsp::{FrontEndConfig, Kernels, SimdLevel};
 use mpx_input::Error;
 use mpx_meter::{Analyzer, AnalyzerConfig, ScaConfig};
+use mpx_server::{DEFAULT_PORT, Server, Storage};
 use mpx_sim::calibrator::{Reading, Receiver};
 use mpx_sim::{FULL_DEVIATION, FmConfig, FmGenerator, Noise, PRESETS, Preset};
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
+use terminal::{Keys, stop_signal};
 
+/// FM broadcast MPX analyzer
+///
+/// Without a command, the program starts and shows the address of its web page. All settings are on
+/// this page.
 #[derive(Parser)]
-#[command(name = "mpx", version = version(), about = "FM broadcast MPX analyzer")]
+#[command(name = "mpx", version = version(), args_conflicts_with_subcommands = true)]
 struct Cli {
+    #[command(flatten)]
+    server: ServerArguments,
     /// Instruction set: portable, sse4.2, avx, avx2 or avx512 [default: the fastest]
     #[arg(long, global = true)]
     simd: Option<SimdLevel>,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
+}
+
+#[derive(Args)]
+struct ServerArguments {
+    /// Port of the web page on this computer
+    #[arg(long, default_value_t = DEFAULT_PORT)]
+    port: u16,
+    /// File with all settings [default: mpx-settings.json in the directory of the program]
+    #[arg(long)]
+    settings: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -46,19 +59,6 @@ enum Command {
         #[arg(long)]
         cnr: Option<f64>,
     },
-    /// Start the graphical display and show its address for the browser
-    Display(display::Arguments),
-    /// Show all connected RTL-SDR dongles
-    Devices,
-    /// Measure a station with an RTL-SDR dongle
-    Measure(receiver::MeasureArguments),
-    /// Calibrate an RTL-SDR dongle
-    #[command(subcommand)]
-    Calibrate(calibrate::CalibrateCommand),
-    /// Measure a file of receiver samples (2.4 MS/s) or an MPX signal in a WAV file
-    Analyze(analyze::FileArguments),
-    /// Measure an MPX signal at the input of a sound card
-    SoundCard(analyze::SoundCardArguments),
     /// Write a calibrator signal to a file of receiver samples (2.4 MS/s)
     Simulate {
         /// Name of the signal (`mpx selftest` shows all names)
@@ -96,11 +96,17 @@ fn version() -> String {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let is_server = cli.command.is_none();
     match run(cli) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("Error: {error}");
+            // A console window that was opened for this program closes at the end.
+            if cfg!(windows) && is_server && std::io::stdin().is_terminal() {
+                eprintln!("Press Enter to close the program.");
+                let _ = std::io::stdin().read_line(&mut String::new());
+            }
             ExitCode::FAILURE
         }
     }
@@ -108,33 +114,13 @@ fn main() -> ExitCode {
 
 /// Returns false if a test found an incorrect result.
 fn run(cli: Cli) -> Result<bool, Error> {
-    match cli.command {
+    let Some(command) = cli.command else {
+        serve(cli.server, select_kernels(cli.simd)?)?;
+        return Ok(true);
+    };
+    match command {
         Command::Cpu => {
             show_cpu();
-            Ok(true)
-        }
-        Command::Display(arguments) => {
-            display::run(&arguments, select_kernels(cli.simd)?)?;
-            Ok(true)
-        }
-        Command::Devices => {
-            receiver::show_devices();
-            Ok(true)
-        }
-        Command::Measure(arguments) => {
-            receiver::measure(&arguments, select_kernels(cli.simd)?)?;
-            Ok(true)
-        }
-        Command::Calibrate(command) => {
-            calibrate::run(&command, select_kernels(cli.simd)?)?;
-            Ok(true)
-        }
-        Command::Analyze(arguments) => {
-            analyze::run_file(&arguments, select_kernels(cli.simd)?)?;
-            Ok(true)
-        }
-        Command::SoundCard(arguments) => {
-            analyze::run_sound_card(&arguments, select_kernels(cli.simd)?)?;
             Ok(true)
         }
         Command::Selftest {
@@ -184,6 +170,26 @@ fn run(cli: Cli) -> Result<bool, Error> {
             Ok(true)
         }
     }
+}
+
+/// Operates the measurements and the web page until the user stops the program.
+fn serve(arguments: ServerArguments, kernels: Kernels) -> Result<(), Error> {
+    let path = match arguments.settings {
+        Some(path) => path,
+        None => Storage::default_path()?,
+    };
+    let storage = Storage::open(path)?;
+    let server = Server::bind(arguments.port)?;
+    println!("Settings file: {}", storage.path().display());
+    println!("Open this address in your browser: {}", server.url());
+    let mut keys = Keys::open();
+    println!(
+        "Press {} to stop the program.",
+        if keys.is_some() { "Q" } else { "Ctrl+C" }
+    );
+    server.run(kernels, storage, stop_signal(keys.as_mut()))?;
+    println!("The program stopped.");
+    Ok(())
 }
 
 fn select_kernels(level: Option<SimdLevel>) -> Result<Kernels, String> {

@@ -31,8 +31,13 @@ jobs:
       - run: ./target/release/mpx --version
       - run: ./target/release/mpx cpu
       - run: ./target/release/mpx selftest
-      - run: ./target/release/mpx devices
-      - run: ./target/release/mpx measure 100 --device sim --seconds 5
+      # Without a dongle, the program must show its page and stop correctly.
+      - run: |
+          ./target/release/mpx --settings "$PWD/test-settings.json" &
+          curl --silent --show-error --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8073/ | grep "MPX analyzer"
+          kill -INT $!
+          wait $!
+          test -s test-settings.json
       # The tar format keeps the permission to run the program.
       - run: |
           mkdir "$NAME"
@@ -59,8 +64,13 @@ jobs:
       - run: ./target/release/mpx.exe --version
       - run: ./target/release/mpx.exe cpu
       - run: ./target/release/mpx.exe selftest
-      - run: ./target/release/mpx.exe devices
-      - run: ./target/release/mpx.exe measure 100 --device sim --seconds 5
+      # Without a dongle, the program must show its page.
+      - run: |
+          $mpx = Start-Process ./target/release/mpx.exe "--settings test-settings.json" -PassThru
+          Invoke-WebRequest http://127.0.0.1:8073/ -MaximumRetryCount 10 -RetryIntervalSec 1 | Out-Null
+          Start-Sleep 2
+          Stop-Process $mpx
+          Get-Item test-settings.json
       - run: |
           New-Item -ItemType Directory mpx-windows
           Copy-Item -Recurse target/release/mpx.exe, README.md, LICENSE, docs mpx-windows

@@ -2,7 +2,7 @@
 
 use crate::display::Stream;
 use crate::engine::{Command, Engine, Message, Subscriptions};
-use crate::settings::Settings;
+use crate::storage::Storage;
 use axum::Router;
 use axum::extract::ws::{self, WebSocket, WebSocketUpgrade};
 use axum::extract::{Request, State};
@@ -95,7 +95,7 @@ impl Server {
     pub fn run(
         self,
         kernels: Kernels,
-        settings: Settings,
+        storage: Storage,
         stop: impl Future<Output = ()>,
     ) -> Result<(), Error> {
         let (commands, command_receiver) = std::sync::mpsc::channel();
@@ -112,7 +112,7 @@ impl Server {
         let engine = thread::Builder::new()
             .name("engine".to_owned())
             .spawn(move || {
-                Engine::new(kernels, settings, command_receiver, messages, subscriptions).run();
+                Engine::new(kernels, storage, command_receiver, messages, subscriptions).run();
             })?;
 
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -150,15 +150,6 @@ impl Server {
             () = stop => {}
         }
         Ok(())
-    }
-}
-
-/// Ends when the user presses Ctrl+C.
-pub async fn stop_signal() {
-    // If the system cannot report the signal, the program continues. The signal then stops it
-    // without this function.
-    if tokio::signal::ctrl_c().await.is_err() {
-        std::future::pending::<()>().await;
     }
 }
 

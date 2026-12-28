@@ -14,9 +14,13 @@ const PROGRAM_TYPES = [
 const RT_PLUS = { 1: "Title", 2: "Album", 4: "Artist", 9: "Band", 31: "Station (short)", 32: "Station" };
 
 const byId = (id) => document.getElementById(id);
+/** Data of this page. The program keeps them in its settings file. */
 const store = {
-  get: (key, value) => JSON.parse(localStorage.getItem(key) ?? "null") ?? value,
-  set: (key, value) => localStorage.setItem(key, JSON.stringify(value)),
+  get: (key, value) => app.state?.preferences[key] ?? value,
+  set: (key, value) => {
+    if (app.state) app.state.preferences[key] = value;
+    send({ command: "prefer", key, value });
+  },
 };
 
 const app = {
@@ -64,12 +68,11 @@ function connect() {
   socket.onopen = () => {
     showMessage(null);
     subscribe();
-    sendVolume();
     send({ command: "find_devices" });
   };
   socket.onmessage = ({ data }) => (typeof data === "string" ? receive(JSON.parse(data)) : receiveFrame(data));
   socket.onclose = () => {
-    showMessage("There is no connection to the program. Start it again: mpx display");
+    showMessage("There is no connection to the program. Start it again: mpx");
     setTimeout(connect, 2000);
   };
   app.socket = socket;
@@ -80,12 +83,14 @@ function receive(message) {
   if (!app.state && message.type !== "state") return;
   switch (message.type) {
     case "state": {
+      const isFirst = !app.state;
       const old = app.state?.settings;
       app.state = message;
       app.requested = null;
-      if (!message.running) app.report = null;
+      if (!message.running && !message.is_finished) app.report = null;
+      if (isFirst) startScreen();
       if (old?.frequency_mhz !== message.settings.frequency_mhz) showFrequency();
-      showMessage(message.error);
+      showMessage(message.error ?? (message.settings_error && `The program cannot store the settings. ${message.settings_error}`));
       showHeader();
       app.screen?.state?.(message, JSON.stringify(old) !== JSON.stringify(message.settings));
       break;
@@ -177,11 +182,13 @@ function showHeader() {
     byId("audio-low-pass").value = String(state.settings.audio.low_pass_khz);
     const scale = byId("audio-full-scale");
     if (document.activeElement !== scale || scale.value === "") scale.value = state.settings.audio.full_scale_khz;
+    if (!byId("volume").matches(":active")) byId("volume").value = state.settings.audio.volume;
   }
   byId("footer").textContent = !state ? "" : [
-    { rtl_sdr: "RTL-SDR", simulator: "Simulator", sound_card: "Sound card" }[state.settings.source],
+    { rtl_sdr: "RTL-SDR", simulator: "Simulator", sound_card: "Sound card", file: "File" }[state.settings.source],
     state.settings.source === "rtl_sdr" && `Dongle tuned to ${number(state.settings.frequency_mhz - state.settings.offset_khz / 1e3, 3)} MHz`,
     report && `Time ${duration(report.time)}`,
+    state.is_finished && "End of the file",
     report?.input.gain != null && `Gain ${number(report.input.gain)} dB (${state.settings.gain === null ? "automatic" : "manual"})`,
     report?.reflection && `Converter peak ${number(report.input.converter_peak_dbfs)} dBFS`,
     report?.reflection && (report.input.level ? "Level calibrated" : "Level not calibrated"),
@@ -202,8 +209,6 @@ function audioChoice(id, key, options) {
     changeAudio({ [key]: options[target.selectedIndex][0] });
   };
 }
-
-const sendVolume = () => send({ command: "volume", volume: Number(byId("volume").value) });
 
 function tune(mhz) {
   changeSettings({ frequency_mhz: Number(mhz.toFixed(3)) });
@@ -262,12 +267,7 @@ function startHeader() {
     if (target.value) changeAudio({ full_scale_khz: Number(target.value) });
     else showHeader();
   };
-  byId("volume").value = store.get("volume", 0.5);
-  byId("volume").oninput = ({ target }) => {
-    store.set("volume", Number(target.value));
-    sendVolume();
-  };
-  document.documentElement.dataset.theme = store.get("theme", "dark");
+  byId("volume").oninput = ({ target }) => changeAudio({ volume: Number(target.value) });
   byId("theme").onclick = () => {
     const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = theme;
@@ -794,7 +794,7 @@ function audio() {
     const value = element("div", { className: "value", textContent: "–" });
     return { value, node: element("div", { className: "tile" }, element("div", { className: "muted", textContent: name }), value) };
   };
-  const tiles = { momentary: tile("Momentary (0.4 s)"), short_term: tile("Short-term (3 s)"), integrated: tile("Integrated") };
+  const tiles = { momentary: tile("Momentary (0.4 s)"), short_term: tile("Short-term (3 s)"), ten_seconds: tile("Long (10 s)"), psr: tile("PSR (dB)") };
   const meters = ["left", "right"].map((key) => ({
     key,
     meter: new Meter({ name: key === "left" ? "Left, peak" : "Right, peak", unit: "kHz", min: 0, max: 100, limit: 75 }),
@@ -810,13 +810,14 @@ function audio() {
     streams: ["vector"],
     node: element("div", { className: "screen" },
       element("div", { className: "toolbar" },
-        button("Reset loudness", () => send({ command: "reset" }), "Also starts all other statistics again"),
+        button("Reset", () => send({ command: "reset" }), "Starts the held peak of the PSR and all statistics again"),
         select("Vector gain", [[1, "× 1"], [2, "× 2"], [5, "× 5"], [10, "× 10"]], 1, (gain) => { vector.gain = gain; }),
         element("span", { className: "muted", textContent: "0 LUFS refers to 75 kHz deviation after the de-emphasis" })),
       element("div", { className: "columns" },
         element("div", { className: "screen" },
-          card(["Loudness in LUFS ", element("small", { textContent: "BS.1770-4, EBU R 128" })],
-            element("div", { className: "tiles" }, ...Object.values(tiles).map((t) => t.node))),
+          card(["Loudness in LUFS, and PSR ", element("small", { textContent: "BS.1770-4, AES e-Brief 373" })],
+            element("div", { className: "tiles" }, ...Object.values(tiles).map((t) => t.node)),
+            element("p", { className: "muted", textContent: "PSR: sample peak (decay 0.5 dB/s) minus the short-term loudness. A low value shows strong compression." })),
           card("Levels", ...meters.map(({ meter }) => meter.node), correlation.node),
           card("Audio output", output.node, element("div", { className: "actions" },
             button("Set 0 dB to the highest deviation", () => app.report && fit(), "Uses the highest deviation since the last reset")))),
@@ -863,8 +864,15 @@ function receiver() {
     ["Synchronous AM", reflection((x) => `${number(x.synchronous_am_db)} dB`)],
   ]);
   const kernels = element("tbody");
+  const copy = button("Copy all results", async () => {
+    if (!app.report) return;
+    await navigator.clipboard.writeText(JSON.stringify(app.report, null, 2));
+    copy.textContent = "Copied";
+    setTimeout(() => { copy.textContent = "Copy all results"; }, 1500);
+  }, "Puts all results into the clipboard as JSON text");
   return {
     node: element("div", { className: "screen" },
+      element("div", { className: "toolbar" }, copy),
       element("div", { className: "columns" },
         card("Input", converter.node, input.node),
         card(["Measurement location ", element("small", { textContent: "ITU-R SM.1268-5" })], status, depth.node, gradient.node, channel.node),
@@ -888,11 +896,128 @@ function receiver() {
   };
 }
 
+/** Field of a form with an optional explanation. */
+const field = (name, input, help) => element("div", { className: "field" },
+  element("label", { textContent: name, htmlFor: input.id }), input, ...(help ? [element("small", { textContent: help })] : []));
+
+const numberInput = (id, value, onchange) => element("input", { id, type: "number", step: "any", value: value ?? "", onchange });
+
+/** Clock and level calibration of the active receiver. */
+function calibration() {
+  const ppm = numberInput("clock-ppm");
+  const profileName = element("small");
+  const estimate = element("strong", { textContent: "–" });
+  let measured = null;
+  const setClock = (value) => send({ command: "clock_error", ppm: value });
+  const use = button("Use this value", () => measured !== null && setClock(Number(measured.toFixed(2))));
+  const clockForm = element("form", {},
+    field("Clock error (ppm)", ppm, "Type a known error. A negative value is a clock that is too slow: stations appear at a frequency that is too high. Empty: no correction."),
+    element("div", { className: "actions" }, element("button", { className: "primary", textContent: "Apply" })));
+  clockForm.onsubmit = (event) => {
+    event.preventDefault();
+    setClock(ppm.value === "" ? null : Number(ppm.value));
+  };
+
+  const inputs = {
+    loss_db: numberInput("plan-loss", 10), uncertainty_db: numberInput("plan-uncertainty", 2),
+    start_dbm: numberInput("plan-start", -50), lowest_dbm: numberInput("plan-lowest", -76), highest_dbm: numberInput("plan-highest", -6),
+  };
+  const planForm = element("form", {},
+    element("p", { textContent: "Connect: signal generator, attenuator (10 dB is best), cable, dongle. Let the generator and the dongle become warm for 10 minutes. Set a sine wave without modulation. The default values are for the low output of a tinySA Basic. Do not connect more than +10 dBm to the dongle." }),
+    field("Loss of attenuator and cable (dB)", inputs.loss_db),
+    field("Uncertainty of the generator (dB)", inputs.uncertainty_db),
+    field("First level (dBm)", inputs.start_dbm),
+    field("Lowest level (dBm)", inputs.lowest_dbm),
+    field("Highest level (dBm)", inputs.highest_dbm),
+    element("div", { className: "actions" }, element("button", { className: "primary", textContent: "Start the level calibration" })));
+  planForm.onsubmit = (event) => {
+    event.preventDefault();
+    const plan = Object.fromEntries(Object.entries(inputs).filter(([, input]) => input.value !== "").map(([key, input]) => [key, Number(input.value)]));
+    send({ command: "calibrate_level", plan });
+  };
+
+  const instruction = element("p", { className: "big" });
+  const level = numberInput("generator-level");
+  const measure = button("Measure", () => {
+    if (level.value !== "") send({ command: "generator_ready", level_dbm: Number(level.value) });
+  });
+  measure.className = "primary";
+  const progress = element("p", { className: "muted" });
+  const readings = element("tbody");
+  const steps = element("div", {}, instruction,
+    field("Level of the generator (dBm)", level, "Change this value if you set a different level."),
+    element("div", { className: "actions" }, measure, button("Cancel", () => send({ command: "cancel_calibration" }))),
+    progress, element("table", { className: "numbers" }, readings));
+  const stored = element("div");
+  const row = (tag, ...cells) => element("tr", {}, ...cells.map((textContent) => element(tag, { textContent })));
+
+  function showSteps(c) {
+    planForm.hidden = Boolean(c);
+    steps.hidden = !c;
+    if (!c) return;
+    const isPartOne = c.part === "gains";
+    instruction.textContent = c.is_measuring ? "The program measures. Do not change the generator."
+      : `Set the generator to ${c.frequency_mhz} MHz and ${number(c.level_dbm, 0)} dBm.`;
+    if (document.activeElement !== level || c.is_measuring) level.value = c.level_dbm;
+    measure.disabled = level.disabled = c.is_measuring;
+    progress.textContent = [
+      isPartOne ? `Part 1 of 2: ${c.measured_gains} of ${c.all_gains} gain settings are complete.` : "Part 2 of 2: frequency response.",
+      c.message,
+    ].filter(Boolean).join(" ");
+    readings.replaceChildren(row("th", isPartOne ? "Gain (dB)" : "Frequency (MHz)", "Level (dBFS)", "S/N (dB)", "Offset (Hz)", ""),
+      ...c.readings.map((x) => row("td", isPartOne ? number(x.gain) : String(x.frequency_mhz), number(x.dbfs, 2), number(x.snr), signed(x.offset, 0), x.problem ? `Not used: ${x.problem}` : "Correct")));
+  }
+
+  function showStored(data) {
+    if (!data) {
+      stored.replaceChildren(element("p", { textContent: "There is no level calibration. The program shows the level only in dBFS." }));
+      return;
+    }
+    const first = data.corrections.find((x) => x !== null);
+    stored.replaceChildren(
+      element("p", { textContent: `Calibrated on ${data.date}. Uncertainty of the generator: ${number(data.generator_uncertainty)} dB.` }),
+      element("table", { className: "numbers" }, element("tbody", {}, row("th", "Gain (dB)", "Input for 0 dBFS (dBµV)", "Real gain change (dB)"),
+        ...data.gains.map((gain, n) => {
+          const correction = data.corrections[n];
+          return row("td", number(gain), correction === null ? "Not measured" : number(correction, 2), correction === null ? "" : number(first - correction, 2));
+        }))),
+      element("table", { className: "numbers" }, element("tbody", {}, row("th", "Frequency (MHz)", "Correction (dB)"),
+        ...data.points.map((point) => row("td", String(point.frequency / 1e6), signed(point.correction, 2))))),
+      element("div", { className: "actions" }, button("Delete the level calibration", () => {
+        if (confirm("Delete the level calibration of this receiver?")) send({ command: "delete_level_calibration" });
+      })));
+  }
+
+  let shown = null;
+  return {
+    node: element("div", { className: "screen" }, element("div", { className: "columns" },
+      element("div", { className: "screen" },
+        card(["Clock of the dongle ", profileName], clockForm,
+          element("p", {}, "Measured with the active station: ", estimate, " ", use),
+          element("p", { className: "muted", textContent: "This value is the mean of up to 20 s. It is correct only if the frequency of the station or generator is more accurate than the dongle. For most FM stations this is not true." })),
+        card("Input level in dBµV", planForm, steps)),
+      card("Stored level calibration", stored))),
+    state({ profile, receiver: name, calibration: active }) {
+      showSteps(active);
+      // The user can type while the state changes for a different reason.
+      const next = JSON.stringify([name, profile]);
+      if (shown === next) return;
+      shown = next;
+      profileName.textContent = name ? `Profile ${name}` : "Start the receiver first";
+      ppm.value = profile?.ppm ?? "";
+      showStored(profile?.level);
+    },
+    report({ clock_error: value }) {
+      measured = value;
+      estimate.textContent = value === null ? "–" : `${signed(value, 2)} ppm`;
+      use.disabled = value === null;
+    },
+  };
+}
+
 function settings() {
   const form = element("form", { className: "settings" });
   let inputs = {};
-  const field = (name, input, help) => element("div", { className: "field" },
-    element("label", { textContent: name, htmlFor: input.id }), input, ...(help ? [element("small", { textContent: help })] : []));
   const add = (key, input, read) => {
     input.id = `setting-${key}`;
     inputs[key] = () => read(input);
@@ -919,9 +1044,9 @@ function settings() {
     if (s.gain !== null && !gains.some(([gain]) => gain === s.gain)) gains.push([s.gain, `${s.gain} dB`]);
     form.replaceChildren(
       card("Source",
-        field("Source", choice("source", [["rtl_sdr", "RTL-SDR dongle"], ["simulator", "Simulator"], ["sound_card", "Sound card (MPX)"]], s.source)),
+        field("Source", choice("source", [["rtl_sdr", "RTL-SDR dongle"], ["simulator", "Simulator"], ["sound_card", "Sound card (MPX)"], ["file", "File"]], s.source)),
         field("Dongle", choice("device", deviceOptions(app.devices.dongles, s.device, "First dongle"), s.device)),
-        field("Calibration profile", string("profile", s.profile), "Empty: the serial number of the dongle"),
+        field("Calibration profile", string("profile", s.profile), "Empty: the serial number of the dongle. Give each dongle a name if they have the same serial number. The clock error (ppm) and the level are in the screen Calibration."),
         field("Gain", choice("gain", [[null, "Automatic"], ...gains], s.gain)),
         field("Frequency offset (kHz)", numeric("offset_khz", s.offset_khz),
           "The dongle is tuned below the station by this value. With +600 kHz and 104.5 MHz, it is tuned to 103.9 MHz. Values from −200 to +200 kHz put the center of the receiver into the channel."),
@@ -941,11 +1066,16 @@ function settings() {
         field("SCA 2 (kHz)", numeric("sca_2", s.sca_khz[1]))),
       card("Audio output",
         field("Output", choice("audio_output", deviceOptions(app.devices.audio_outputs, s.audio.output, "Standard output"), s.audio.output))),
-      card("Sound card as MPX source",
+      card("File as source",
+        field("Path of the file", string("file", s.file),
+          "WAV file with an MPX signal, or receiver samples with 2.4 MS/s (.cu8 unsigned, .cs8 signed). For receiver samples, the frequency offset is the distance of the station from the center.")),
+      card("Sound card or WAV file with an MPX signal",
         field("Input", choice("sound_card", deviceOptions(app.devices.sound_cards, s.sound_card, "First input"), s.sound_card)),
         field("Sample rate (Hz)", numeric("sound_card_rate", s.sound_card_rate, 1)),
-        field("Deviation for full range (kHz)", numeric("sound_card_full_scale_khz", s.sound_card_full_scale_khz)),
-        field("Channel", choice("sound_card_channel", [[0, "Left"], [1, "Right"]], s.sound_card_channel))),
+        field("Deviation for full range (kHz)", numeric("mpx_full_scale_khz", s.mpx_full_scale_khz)),
+        field("Channel", choice("mpx_channel", [[0, "Left"], [1, "Right"]], s.mpx_channel))),
+      card("Settings file", element("p", { className: "path", textContent: app.state.settings_file }),
+        element("p", { className: "muted", textContent: app.state.settings_error ?? "This file has all settings, calibrations and stored frequencies. Keep it together with the program." })),
       element("div", { className: "actions" },
         element("button", { className: "primary", textContent: "Apply" }),
         button("Look for devices", () => send({ command: "find_devices" })),
@@ -956,7 +1086,7 @@ function settings() {
     event.preventDefault();
     showMessage(null);
     const { sca_1: first, sca_2: second, audio_output: output, ...values } = Object.fromEntries(Object.entries(inputs).map(([key, read]) => [key, read()]));
-    changeSettings({ ...values, audio: { ...app.state.settings.audio, output }, sca_khz: [first, second].filter((khz) => khz !== null) });
+    changeSettings({ ...values, audio: { ...(app.requested ?? app.state.settings).audio, output }, sca_khz: [first, second].filter((khz) => khz !== null) });
   };
   return {
     node: element("div", { className: "screen" }, form),
@@ -965,11 +1095,11 @@ function settings() {
   };
 }
 
-const SCREENS = { Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, RDS: rds, Audio: audio, Receiver: receiver, Settings: settings };
+const SCREENS = { Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, RDS: rds, Audio: audio, Receiver: receiver, Calibration: calibration, Settings: settings };
 
 function openScreen(name) {
   app.screenName = SCREENS[name] ? name : "Overview";
-  store.set("screen", app.screenName);
+  if (store.get("screen") !== app.screenName) store.set("screen", app.screenName);
   app.screen = SCREENS[app.screenName]();
   byId("tabs").replaceChildren(...Object.keys(SCREENS).map((title) => {
     const tab = button(title, () => openScreen(title));
@@ -985,6 +1115,19 @@ function openScreen(name) {
   subscribe();
 }
 
+/** Uses the stored data, which come with the first state of the program. */
+function startScreen() {
+  // Earlier versions kept the data in the browser.
+  if (Object.keys(app.state.preferences).length === 0) {
+    for (const key of ["favorites", "theme", "expert", "spectrum", "history"]) {
+      const value = localStorage.getItem(key);
+      if (value !== null) store.set(key, JSON.parse(value));
+    }
+  }
+  localStorage.clear();
+  document.documentElement.dataset.theme = store.get("theme", "dark");
+  openScreen(store.get("screen", "Overview"));
+}
+
 startHeader();
-openScreen(store.get("screen", "Overview"));
 connect();

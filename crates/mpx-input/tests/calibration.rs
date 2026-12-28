@@ -1,10 +1,13 @@
 //! Tests the calibration with a simulated receiver that has gain errors.
 
-use mpx_dsp::{Kernels, SimdLevel};
-use mpx_input::calibration::sweep_gains;
-use mpx_input::profile::{FrequencyPoint, LevelCalibration};
+use mpx_dsp::{FrontEndConfig, Kernels, SimdLevel};
+use mpx_input::profile::LevelCalibration;
 use mpx_input::simulator::{FULL_SCALE_DBUV, GAINS};
-use mpx_input::{GainTableBuilder, LevelStatus, SimulatedTuner, Tuner, measure_tone, select_gain};
+use mpx_input::{
+    Error, LevelCalibrator, LevelPlan, LevelStatus, SimulatedTuner, Tuner, clock_error,
+    measure_tone, select_gain,
+};
+use mpx_meter::{Analyzer, AnalyzerConfig};
 use mpx_sim::{MpxConfig, Preset};
 
 const CARRIER: f64 = 300e3;
@@ -20,47 +23,93 @@ fn kernels() -> Kernels {
     Kernels::for_level(SimdLevel::highest()).unwrap()
 }
 
+/// A dongle that is connected to a generator with errors.
+struct Bench {
+    dongle: SimulatedTuner,
+    /// Error of each new level in dB.
+    level_errors: Vec<f64>,
+    levels: Vec<f64>,
+}
+
+impl Bench {
+    fn new(level_errors: &[f64]) -> Self {
+        Self {
+            dongle: dongle(0.0, MpxConfig::default()),
+            level_errors: level_errors.to_vec(),
+            levels: Vec::new(),
+        }
+    }
+}
+
+impl Tuner for Bench {
+    fn set_center(&mut self, frequency: f64) -> Result<f64, Error> {
+        self.dongle.set_center(frequency)
+    }
+    fn gains(&self) -> &[f64] {
+        self.dongle.gains()
+    }
+    fn set_gain(&mut self, index: usize) -> Result<(), Error> {
+        self.dongle.set_gain(index)
+    }
+    fn read(&mut self) -> Result<Vec<u8>, Error> {
+        self.dongle.read()
+    }
+    fn settle(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+    fn set_clock_error(&mut self, _: f64) {}
+
+    fn simulate_generator(&mut self, frequency: f64, input_dbuv: f64) {
+        if !self.levels.contains(&input_dbuv) {
+            self.levels.push(input_dbuv);
+        }
+        let index = self.levels.iter().position(|&level| level == input_dbuv);
+        let error = index.and_then(|n| self.level_errors.get(n)).unwrap_or(&0.0);
+        self.dongle
+            .simulate_generator(frequency + 317.0, input_dbuv + error);
+    }
+}
+
+/// Accepts all proposals of the calibrator after the first levels, which can be wrong.
+fn calibrate(plan: LevelPlan, first_levels: &[f64], bench: &mut Bench) -> LevelCalibration {
+    let front_end = FrontEndConfig::default();
+    let mut calibrator = LevelCalibrator::new(plan, front_end, &GAINS).unwrap();
+    let mut first_levels = first_levels.iter();
+    for _ in 0..30 {
+        let proposal = calibrator.progress().level_dbm;
+        let level = first_levels.next().copied().unwrap_or(proposal);
+        calibrator.begin(level).unwrap();
+        while calibrator.progress().is_measuring {
+            calibrator.advance(bench, &kernels()).unwrap();
+        }
+        println!("{level} dBm: {:?}", calibrator.progress().message);
+        if let Some(result) = calibrator.result("2026-12-28".to_owned()) {
+            result.gains.iter().zip(&result.corrections).for_each(|g| {
+                println!("{g:?}");
+            });
+            return result;
+        }
+    }
+    panic!("the calibration does not end");
+}
+
 #[test]
 fn full_calibration_finds_the_real_gains() {
-    let mut builder = GainTableBuilder::new(&GAINS);
-    let mut nominal_input = 60.0;
-    let mut sweeps = 0;
-    loop {
-        // The steps of the generator have an error, but the first level is exact.
-        let step_error = [0.0, 0.4, -0.3, 0.2, 0.0, 0.0][sweeps];
-        let mut dongle = dongle(nominal_input + step_error, MpxConfig::default());
-        let readings = sweep_gains(&mut dongle, &kernels(), CARRIER, |_, _| {}).unwrap();
-        let result = builder.add_sweep(nominal_input, &readings).unwrap();
-        println!("{nominal_input} dBµV: {result:?}");
-        if let Some(error) = result.step_error {
-            assert!((error - step_error).abs() < 0.1, "{error}");
-            assert!(result.spread < 0.15);
+    let mut bench = Bench::new(&[0.0, 0.4, -0.3, 0.2]);
+    let calibration = calibrate(LevelPlan::default(), &[], &mut bench);
+    assert_eq!(calibration.points.len(), 5);
+    for (index, &gain) in GAINS.iter().enumerate() {
+        for frequency in [88e6, 95e6, 108e6] {
+            let dbfs = 62.0 - FULL_SCALE_DBUV
+                + SimulatedTuner::real_gain(index)
+                + SimulatedTuner::response(frequency);
+            let level = calibration.input_level(dbfs, gain, frequency, 0.0).unwrap();
+            assert!((level.dbuv - 62.0).abs() < 0.12, "{gain} dB: {level:?}");
+            assert_eq!(level.status, LevelStatus::Calibrated);
         }
-        sweeps += 1;
-        match builder.next_inputs().first() {
-            Some(next) => nominal_input = next.round(),
-            None => break,
-        }
-        assert!(sweeps < 6);
-    }
-    for (index, correction) in builder.corrections().iter().enumerate() {
-        let expected = FULL_SCALE_DBUV - SimulatedTuner::real_gain(index);
-        let error = correction.unwrap() - expected;
-        println!("gain {}: error {error:+.3} dB", GAINS[index]);
-        assert!(error.abs() < 0.12, "gain {}: {error}", GAINS[index]);
     }
 
     // The level of an FM station with this calibration. A tone was used for the calibration.
-    let calibration = LevelCalibration {
-        date: String::new(),
-        generator_uncertainty: 1.0,
-        gains: GAINS.to_vec(),
-        corrections: builder.corrections().to_vec(),
-        points: vec![FrequencyPoint {
-            frequency: 98e6,
-            correction: 0.0,
-        }],
-    };
     let mpx = Preset::find("station").unwrap().config();
     for input in [45.0, 70.0, 90.0] {
         let mut dongle = dongle(input, mpx.clone());
@@ -77,12 +126,106 @@ fn full_calibration_finds_the_real_gains() {
         let level = calibration
             .input_level(dbfs, GAINS[index], 98e6, 0.0)
             .unwrap();
-        println!(
-            "{input} dBµV: {:.2} dBµV with gain {}",
-            level.dbuv, GAINS[index]
-        );
         assert_eq!(level.status, LevelStatus::Calibrated);
         assert!((level.dbuv - input).abs() < 0.2);
+    }
+}
+
+#[test]
+fn calibration_continues_after_a_wrong_level() {
+    // The first level is too low, thus the calibrator must ask again.
+    let calibration = calibrate(LevelPlan::default(), &[-120.0, -50.0], &mut Bench::new(&[]));
+    assert!(calibration.corrections.iter().all(Option::is_some));
+}
+
+#[test]
+fn calibration_ends_if_the_generator_has_a_small_range() {
+    let plan = LevelPlan {
+        highest_dbm: -40.0,
+        points_mhz: vec![98.0],
+        ..Default::default()
+    };
+    let calibration = calibrate(plan, &[], &mut Bench::new(&[]));
+    // The level is not sufficient for the lowest gains, but the high gains are measured.
+    assert_eq!(calibration.corrections[0], None);
+    assert!(calibration.corrections[GAINS.len() - 1].is_some());
+    let level = calibration.input_level(-10.0, 0.0, 98e6, 0.0).unwrap();
+    assert_eq!(level.status, LevelStatus::Estimated);
+    assert!((level.dbuv - (FULL_SCALE_DBUV - 10.0)).abs() < 3.5);
+}
+
+/// The measurements see the signal after the correction of the filter in the receiver chip.
+#[test]
+fn calibration_includes_the_filter_correction() {
+    let result = |correct_rtl_filter| {
+        let front_end = FrontEndConfig {
+            correct_rtl_filter,
+            carrier_offset: 750e3,
+            ..Default::default()
+        };
+        let plan = LevelPlan {
+            points_mhz: vec![98.0],
+            ..Default::default()
+        };
+        let mut calibrator = LevelCalibrator::new(plan, front_end, &GAINS[..1]).unwrap();
+        for _ in 0..2 {
+            calibrator.begin(-10.0).unwrap();
+            calibrator
+                .advance(&mut Bench::new(&[]), &kernels())
+                .unwrap();
+        }
+        (calibrator.result(String::new()).unwrap(), front_end)
+    };
+    let (without, _) = result(false);
+    let (with, front_end) = result(true);
+    let change = without.corrections[0].unwrap() - with.corrections[0].unwrap();
+    assert!((change - front_end.corrected_loss_db()).abs() < 1e-3);
+    assert!(change > 0.3, "{change}");
+}
+
+#[test]
+fn wrong_plans_are_rejected() {
+    let wrong: [fn(&mut LevelPlan); 5] = [
+        |p| p.frequency_mhz = 5.0,
+        |p| p.points_mhz.clear(),
+        |p| p.loss_db = f64::NAN,
+        |p| p.lowest_dbm = 0.0,
+        |p| p.start_dbm = -100.0,
+    ];
+    for change in wrong {
+        let mut plan = LevelPlan::default();
+        change(&mut plan);
+        assert!(LevelCalibrator::new(plan, FrontEndConfig::default(), &GAINS).is_err());
+    }
+}
+
+#[test]
+fn clock_error_is_found_from_the_offset() {
+    let frequency = 100e6;
+    // The second round uses the result of the first one.
+    let mut ppm = 0.0;
+    for _ in 0..2 {
+        let mut dongle =
+            SimulatedTuner::new(frequency, 65.0, MpxConfig::default()).with_clock_error(-2.14);
+        dongle.set_clock_error(ppm);
+        dongle.set_gain(14).unwrap();
+        let center = dongle.set_center(frequency - CARRIER).unwrap();
+        let front_end = FrontEndConfig {
+            carrier_offset: frequency - center,
+            ..Default::default()
+        };
+        let config = AnalyzerConfig {
+            front_end,
+            ..Default::default()
+        };
+        let mut analyzer = Analyzer::new(kernels(), &config);
+        for _ in 0..150 {
+            analyzer.process_u8(&dongle.read().unwrap());
+        }
+        let offset = analyzer.report().carrier_offset.unwrap();
+        ppm = clock_error(ppm, offset, frequency);
+        println!("offset {offset:.2} Hz, clock error {ppm:.4} ppm");
+        assert!((ppm + 2.14).abs() < 0.01, "{ppm}");
     }
 }
 

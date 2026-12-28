@@ -1,7 +1,7 @@
 //! Simulated dongle with gain errors and noise, for tests and exercises without hardware.
 
 use crate::Error;
-use crate::tuner::Tuner;
+use crate::tuner::{Tuner, corrected_frequency};
 use mpx_dsp::frontend::INPUT_RATE;
 use mpx_sim::{FmConfig, FmGenerator, MpxConfig, Noise};
 
@@ -24,6 +24,10 @@ pub struct SimulatedTuner {
     input_dbuv: f64,
     mpx: MpxConfig,
     center: f64,
+    /// Real error of the simulated clock in parts per million.
+    clock_error: f64,
+    /// Error that the receiver corrects.
+    ppm: f64,
     gain: usize,
     seed: u64,
     /// `None` after a change of the settings.
@@ -38,9 +42,19 @@ impl SimulatedTuner {
             input_dbuv,
             mpx,
             center: frequency - 300e3,
+            clock_error: 0.0,
+            ppm: 0.0,
             gain: 0,
             seed: 0,
             generator: None,
+        }
+    }
+
+    /// Gives the clock an error in parts per million.
+    pub fn with_clock_error(self, clock_error: f64) -> Self {
+        Self {
+            clock_error,
+            ..self
         }
     }
 
@@ -92,9 +106,10 @@ impl Tuner for SimulatedTuner {
     fn set_center(&mut self, frequency: f64) -> Result<f64, Error> {
         // A real tuner also has steps.
         const STEP: f64 = 27.0;
-        self.center = (frequency / STEP).floor() * STEP;
+        let setting = (corrected_frequency(frequency, self.ppm) / STEP).floor() * STEP;
+        self.center = setting * (1.0 + self.clock_error * 1e-6);
         self.generator = None;
-        Ok(self.center)
+        Ok(setting * (1.0 + self.ppm * 1e-6))
     }
 
     fn gains(&self) -> &[f64] {
@@ -120,5 +135,14 @@ impl Tuner for SimulatedTuner {
 
     fn settle(&mut self) -> Result<(), Error> {
         Ok(())
+    }
+
+    fn set_clock_error(&mut self, ppm: f64) {
+        self.ppm = ppm;
+    }
+
+    fn simulate_generator(&mut self, frequency: f64, input_dbuv: f64) {
+        self.mpx = MpxConfig::default();
+        self.set_input(frequency, input_dbuv);
     }
 }
