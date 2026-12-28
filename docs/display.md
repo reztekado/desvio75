@@ -48,6 +48,12 @@ frequency.
 In the spectrum, scope and mask diagrams, a click sets a marker. Two markers show the difference. A
 double click removes them.
 
+## Unit for the deviation
+
+Beside *Theme*, select **kHz** or **%**. 100% is a deviation of 75 kHz. The selection changes all measured
+deviations, their limits and their graphs. The entries in *Settings*, the value *0 dB =* and the modulation of
+the SCA subcarriers stay in kHz.
+
 ## Screen Monitor
 
 - **Top:** carrier to noise ratio, input level (only after a calibration) and converter peak, the frequency

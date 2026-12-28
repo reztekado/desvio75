@@ -32,6 +32,10 @@ With 20 kHz or Off, the 19 kHz pilot is in the audio."></select>
 Use a higher value if the station has too much deviation and the audio clips.">0 dB =
         <input type="number" id="audio-full-scale" min="10" max="300" step="5"> kHz</label>
       <input type="range" id="volume" min="0" max="1" step="0.01" value="0.5" aria-label="Volume">
+      <select id="unit" aria-label="Unit for the deviation" title="Unit for the deviation. 100% is 75 kHz.">
+        <option value="khz">kHz</option>
+        <option value="percent">%</option>
+      </select>
       <button type="button" id="theme" title="Change between dark and light">Theme</button>
     </div>
   </header>

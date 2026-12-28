@@ -96,7 +96,8 @@ header {
   color: var(--muted);
   font-size: 12px;
 }
-.lamp::before { content: "○ "; }
+/* All symbols have the same width, thus a change does not move the other lamps. */
+.lamp::before { content: "○ "; display: inline-block; width: 1.3em; }
 .lamp.on { color: var(--text); border-color: currentColor; }
 .lamp.on::before { content: "● "; color: var(--good); }
 .lamp.alarm::before { content: "▲ "; color: var(--critical); }
@@ -293,10 +294,11 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .bar-scale { position: relative; height: 14px; margin-left: 16px; font-size: 11px; color: var(--muted); }
 .bar-scale span { position: absolute; transform: translateX(-50%); }
 
-/* The page has the data of the station, thus the header shows only alarms. */
+/* The page has the data of the station, thus the header shows only the warnings. They always have a
+   place, because the size of the page must not change with a warning. */
 [data-screen="Monitor"] #station,
-[data-screen="Monitor"] .lamp:not(.alarm),
-[data-screen="Monitor"] #lamps:not(:has(.alarm)) { display: none; }
+[data-screen="Monitor"] .lamp:not(.fault) { display: none; }
+[data-screen="Monitor"] #lamps { order: 0; flex: 1 1 240px; width: auto; }
 
 @media (max-width: 800px) {
   .monitor { height: auto; grid-template: 230px 230px repeat(3, 240px) / 1fr; }

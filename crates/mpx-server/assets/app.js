@@ -42,9 +42,23 @@ const number = (value, decimals = 1) =>
   value === null || value === undefined || !Number.isFinite(value)
     ? "–" : value.toFixed(decimals).replace(/^-(?=[0.]*$)/, "").replace("-", "−");
 const signed = (value, decimals) => (value > 0 ? "+" : "") + number(value, decimals);
-const kilohertz = (value) => number(value / 1e3, 2);
-const percentOf = (value) => number((value / FULL_DEVIATION) * 100, 1);
-const deviationText = (value) => `${kilohertz(value)} kHz (${percentOf(value)}%)`;
+
+/** Units for a deviation. `large` and `small` are the ends of the scales for the full signal and for
+ * the subcarriers. */
+const UNITS = {
+  khz: { name: "kHz", suffix: " kHz", hertz: 1e3, decimals: 2, large: 100, small: 10 },
+  percent: { name: "%", suffix: "%", hertz: FULL_DEVIATION / 100, decimals: 1, large: 130, small: 13 },
+};
+/** Unit that the user selected in the page header. */
+const unit = () => UNITS[store.get("unit", "khz")];
+const inUnit = (hertz) => hertz / unit().hertz;
+const withUnit = (hertz, { hertz: size, decimals, suffix } = unit()) => `${number(hertz / size, decimals)}${suffix}`;
+/** Limit value without unnecessary zeros: 75 kHz or 100%. */
+const limitText = (hertz) => `${number(inUnit(hertz), 1).replace(".0", "")}${unit().suffix}`;
+const deviationText = (hertz) => {
+  const other = unit() === UNITS.khz ? UNITS.percent : UNITS.khz;
+  return `${withUnit(hertz)} (${withUnit(hertz, other)})`;
+};
 const yesNo = (value) => (value === null || value === undefined ? "–" : value ? "Yes" : "No");
 const duration = (seconds) => {
   const s = Math.floor(seconds);
@@ -167,17 +181,18 @@ function showHeader() {
     ["TP", data?.traffic_program],
     ["TA", data?.traffic_announcement],
     [data?.music === false ? "Speech" : "Music", data?.music != null],
-    ["> 75 kHz", report && Math.max(report.deviation.positive, report.deviation.negative) > FULL_DEVIATION, true],
+    [`> ${limitText(FULL_DEVIATION)}`, report && Math.max(report.deviation.positive, report.deviation.negative) > FULL_DEVIATION, true],
     ["Converter limit", report?.input.clipped_percent > 0, true],
     ["Audio clipping", app.audio.some((audio) => audio?.is_clipped), true],
     ["Lost samples", report?.input.lost_seconds > 0, true],
   ];
   byId("lamps").replaceChildren(...lamps.map(([name, on, alarm]) =>
-    element("li", { className: `lamp ${on ? (alarm ? "alarm" : "on") : ""}`, textContent: name })));
+    element("li", { className: `lamp ${alarm ? "fault" : ""} ${on ? (alarm ? "alarm" : "on") : ""}`, textContent: name })));
   byId("run").textContent = state?.running ? "■ Stop" : "▶ Start";
   byId("play").textContent = state?.listening ? "■ Mute" : "▶ Listen";
   byId("play").setAttribute("aria-pressed", String(Boolean(state?.listening)));
   if (state) {
+    byId("unit").value = store.get("unit", "khz");
     byId("audio-channels").value = state.settings.audio.channels;
     byId("audio-low-pass").value = String(state.settings.audio.low_pass_khz);
     const scale = byId("audio-full-scale");
@@ -268,6 +283,11 @@ function startHeader() {
     else showHeader();
   };
   byId("volume").oninput = ({ target }) => changeAudio({ volume: Number(target.value) });
+  byId("unit").onchange = ({ target }) => {
+    store.set("unit", target.value);
+    openScreen(app.screenName);
+    showHeader();
+  };
   byId("theme").onclick = () => {
     const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = theme;
@@ -361,7 +381,7 @@ class Meter {
 
 /** Below 1%, there is only noise, and the modulation has no meaning. */
 const scaText = (sca) => sca && `${number(sca.frequency / 1e3, 1)} kHz: ` + (sca.injection < 750 ? "none"
-  : `${kilohertz(sca.injection)} kHz, modulation ${kilohertz(sca.modulation)} kHz`);
+  : `${withUnit(sca.injection)}, modulation ${withUnit(sca.modulation, UNITS.khz)}`);
 const rdsPhaseError = (phase) => {
   if (phase === null || phase === undefined) return null;
   const distance = Math.abs(phase);
@@ -382,6 +402,7 @@ function showHistory(plot, points, seconds, entries) {
     { name, color: tone, xs, dx, x0: xs[0] ?? 0, y: historyColumns(visible, key, scale) })));
 }
 
+const deviationAxis = (max, min = 0) => ({ min, max, label: `Deviation (${unit().name})` });
 const minutesAxis = () => ({ min: -5, max: 0, label: "Time (minutes)" });
 const historyTimes = [[120, "2 minutes"], [300, "5 minutes"], [900, "15 minutes"], [3600, "1 hour"]];
 
@@ -391,23 +412,27 @@ const powerLimitText = ({ power_limit_db: limit }) => `Limit ${number(limit, 1)}
 
 function overview() {
   const expert = store.get("expert", false);
+  const { name, decimals, large, small } = unit();
+  const subcarrierMeter = (title, min, max) => new Meter({
+    name: title, unit: name, min: 0, max: small, zone: [inUnit(min), inUnit(max)], decimals, scale: `Correct: ${limitText(min)} to ${limitText(max)}`,
+  });
   const meters = {
-    deviation: new Meter({ name: "Deviation (peak, 1 s)", unit: "kHz", min: 0, max: 100, limit: 75, decimals: 1, scale: "Limit 75 kHz" }),
+    deviation: new Meter({ name: "Deviation (peak, 1 s)", unit: name, min: 0, max: large, limit: inUnit(FULL_DEVIATION), decimals: 1, scale: `Limit ${limitText(FULL_DEVIATION)}` }),
     power: new Meter({ name: "MPX power (60 s)", unit: "dBr", min: -12, max: 12, limit: 0, decimals: 2 }),
-    pilot: new Meter({ name: "Pilot level", unit: "kHz", min: 0, max: 10, zone: [6, 7.5], decimals: 2, scale: "Correct: 6.0 to 7.5 kHz" }),
-    rds: new Meter({ name: "RDS level", unit: "kHz", min: 0, max: 10, zone: [1, 7.5], decimals: 2, scale: "Correct: 1.0 to 7.5 kHz" }),
+    pilot: subcarrierMeter("Pilot level", 6e3, 7.5e3),
+    rds: subcarrierMeter("RDS level", 1e3, 7.5e3),
     subcarrier: new Meter({ name: "38 kHz phase", unit: "°", min: -15, max: 15, zone: [-3, 3], needle: true, decimals: 1, scale: "Correct: 0° ± 3°" }),
     phase: new Meter({ name: "RDS phase (distance from 0° or 90°)", unit: "°", min: 0, max: 45, zone: [0, 10], needle: true, decimals: 1, scale: "Correct: less than 10°" }),
     level: new Meter({ name: "Input level", unit: "dBFS", min: -60, max: 0, decimals: 1, scale: "0 dBFS is the converter limit" }),
     dbuv: new Meter({ name: "Input level", unit: "dBµV", min: 0, max: 110, zone: [60, 110], decimals: 1, scale: "SM.1268: 60 dBµV or more" }),
   };
-  const plot = new Plot({ x: minutesAxis(), y: { min: 0, max: 100, label: "Deviation (kHz)" }, unit: "kHz", xUnit: "min" });
-  plot.lines = [{ y: 75, name: "Limit 75 kHz" }];
+  const plot = new Plot({ x: minutesAxis(), y: deviationAxis(large), unit: name, xUnit: "min" });
+  plot.lines = [{ y: inUnit(FULL_DEVIATION), name: `Limit ${limitText(FULL_DEVIATION)}` }];
   const power = new Plot({ x: minutesAxis(), y: { min: -12, max: 12, label: "MPX power (dBr)" }, unit: "dBr", xUnit: "min" });
   const d = (key) => (r) => deviationText(r.deviation[key]);
   const level = (key) => (r) => {
     const { peak, rms_db: rms, rms_deemphasized_db: soft } = r.stereo[key];
-    return `${kilohertz(peak)} kHz, ${number(rms)} dB, ${number(soft)} dB`;
+    return `${withUnit(peak)}, ${number(rms)} dB, ${number(soft)} dB`;
   };
   const tables = [
     ["Carrier", new Values([
@@ -421,8 +446,8 @@ function overview() {
     ["Deviation", new Values([
       ["Positive peak", d("positive")], ["Negative peak", d("negative")],
       ["Average of the peaks", d("average")], ["Lowest peak", d("minimum")], ["Highest since reset", d("hold")],
-      ["Blocks above 75 kHz", (r) => String(r.statistics.overshoots)],
-      ["Samples above 77 kHz", (r) => `${((100 * r.statistics.samples_above_limit) / Math.max(1, r.statistics.samples)).toFixed(6)}%`],
+      [`Blocks above ${limitText(FULL_DEVIATION)}`, (r) => String(r.statistics.overshoots)],
+      [`Samples above ${limitText(77e3)}`, (r) => `${((100 * r.statistics.samples_above_limit) / Math.max(1, r.statistics.samples)).toFixed(6)}%`],
       ["MPX power, 1 s", (r) => `${number(r.power.one_second, 2)} dBr`],
       ["MPX power, maximum", (r) => `${number(r.power.maximum, 2)} dBr`],
     ])],
@@ -438,7 +463,7 @@ function overview() {
       ["RDS S/N", (r) => `${number(r.rds.snr_db)} dB`],
       ["RDS phase", (r) => `${number(r.rds.phase)}°`],
       ["RDS lock to the pilot", (r) => yesNo(r.rds.locked)],
-      ...[0, 1, 2].map((n) => [`RDS2 at ${[66.5, 71.25, 76][n]} kHz`, (r) => r.rds2[n] && (r.rds2[n].status === "none" ? "None" : kilohertz(r.rds2[n].deviation) + " kHz")]),
+      ...[0, 1, 2].map((n) => [`RDS2 at ${[66.5, 71.25, 76][n]} kHz`, (r) => r.rds2[n] && (r.rds2[n].status === "none" ? "None" : withUnit(r.rds2[n].deviation))]),
       ...[0, 1].map((n) => [`SCA ${n + 1}`, (r) => scaText(r.sca[n])]),
     ])],
   ];
@@ -470,14 +495,14 @@ function overview() {
     report(r) {
       const { deviation: dev, statistics, power: p, pilot, rds, stereo, reflection } = r;
       const known = r.carrier_offset !== null;
-      meters.deviation.show(known ? dev.peak / 1e3 : null,
-        within(dev.peak <= FULL_DEVIATION, "Below the limit", "Above the limit", "critical"), dev.hold / 1e3);
+      meters.deviation.show(known ? inUnit(dev.peak) : null,
+        within(dev.peak <= FULL_DEVIATION, "Below the limit", "Above the limit", "critical"), inUnit(dev.hold));
       const window = p.window_seconds < 60 ? `Only ${p.window_seconds} s available` : "Below the limit";
       meters.power.show(p.sixty_seconds, within(p.sixty_seconds <= app.state.settings.power_limit_db + 0.2, window, "Above the limit"));
       const pilotOk = pilot.deviation >= 6e3 && pilot.deviation <= 7.5e3;
-      meters.pilot.show(pilot.present ? pilot.deviation / 1e3 : null, within(pilotOk, "Correct", "Out of range"));
+      meters.pilot.show(pilot.present ? inUnit(pilot.deviation) : null, within(pilotOk, "Correct", "Out of range"));
       const rdsOk = rds.deviation >= 1e3 && rds.deviation <= 7.5e3;
-      meters.rds.show(rds.status === "none" ? null : rds.deviation / 1e3,
+      meters.rds.show(rds.status === "none" ? null : inUnit(rds.deviation),
         rds.status === "weak" ? ["warning", "Weak, not accurate"] : within(rdsOk, "Correct", "Out of range"));
       meters.subcarrier.show(stereo.subcarrier_phase, within(Math.abs(stereo.subcarrier_phase) <= 3, "Correct", "Out of range"));
       const error = rdsPhaseError(rds.phase);
@@ -495,7 +520,7 @@ function overview() {
       if (!details.hidden) tables.forEach(([, table]) => table.show(r));
     },
     history(points) {
-      showHistory(plot, points, 300, [["Positive", "series-1", "positive", 1e-3], ["Negative", "series-2", "negative", 1e-3]]);
+      showHistory(plot, points, 300, [["Positive", "series-1", "positive", inUnit(1)], ["Negative", "series-2", "negative", inUnit(1)]]);
       showHistory(power, points, 300, [["60 s", "series-1", "power_60s"], ["1 s", "series-2", "power"]]);
     },
   };
@@ -518,6 +543,15 @@ class Trace {
 }
 
 const SIGNALS = [["mpx", "MPX"], ["left", "Left"], ["right", "Right"], ["sum", "(L+R)/2"], ["difference", "(L−R)/2"], ["rds", "RDS data"]];
+
+const deviationLimits = () => [["+", 1], ["−", -1]].map(([sign, factor]) => (
+  { y: factor * inUnit(FULL_DEVIATION), name: sign + limitText(FULL_DEVIATION) }));
+/** Lowest and highest values of the oscilloscope in the selected unit. The program sends kHz. */
+const scopeCurves = (values) => {
+  const [step, count] = values;
+  const [low, high] = [2, 2 + count].map((start) => values.slice(start, start + count).map((khz) => inUnit(khz * 1e3)));
+  return { step, count, low, high };
+};
 
 /** Vertical or horizontal bar with colors from blue to red. */
 class ColorBar {
@@ -577,10 +611,10 @@ function monitor() {
   };
   const tiles = {
     power: tile("Power", "dBr", "", "MPX power in 60 s"),
-    modulation: tile("+ Mod −", "kHz", "wide", "Positive and negative peak deviation"),
-    pilot: tile("Pilot", "kHz", "", "Deviation of the 19 kHz pilot"),
-    rds: tile("RDS", "kHz", "", "Deviation of the RDS subcarrier"),
-    channels: tile("L  R", "kHz", "wide", "Peaks of the left and right channel without de-emphasis"),
+    modulation: tile("+ Mod −", unit().name, "wide", "Positive and negative peak deviation"),
+    pilot: tile("Pilot", unit().name, "", "Deviation of the 19 kHz pilot"),
+    rds: tile("RDS", unit().name, "", "Deviation of the RDS subcarrier"),
+    channels: tile("L  R", unit().name, "wide", "Peaks of the left and right channel without de-emphasis"),
   };
   const levels = ["left", "right"].map((key) => ({ key, rms: null, bar: new ColorBar({ name: key === "left" ? "L" : "R", min: -40, max: 6 }) }));
   const loudness = tile("LUFS", "3 s", "", "Short-term loudness");
@@ -616,7 +650,7 @@ function monitor() {
     element("section", { className: "panel numbers" },
       element("div", { className: "readings" }, ...Object.values(tiles).map((t) => t.node)),
       element("div", { className: "loudness" },
-        element("div", { className: "levels", title: "Audio level after the de-emphasis. The line is the peak without de-emphasis. 0 dB is 75 kHz." },
+        element("div", { className: "levels", title: "Audio level after the de-emphasis. The line is the peak without de-emphasis. 0 dB is 75 kHz (100%)." },
           scale, ...levels.map(({ bar }) => bar.node)),
         loudness.node, psr.node)),
     panel("", "RF spectrum", rf.node),
@@ -634,8 +668,8 @@ function monitor() {
       names.scope.replaceChildren(select("Oscilloscope", SIGNALS, view.scope_signal, (scope_signal) => changeView({ scope_signal })));
       multiplex.x.ticks = isMpx.spectrum ? [5, 10, 15, 19, 23, 30, 38, 46, 53, 57, 61, 67, 76] : undefined;
       multiplex.isMpx = isMpx.spectrum;
-      scope.range = view.scope_signal === "rds" ? 10 : 100;
-      scope.limits = isMpx.scope ? [{ y: 75, name: "+75 kHz" }, { y: -75, name: "−75 kHz" }] : [];
+      scope.range = view.scope_signal === "rds" ? unit().small : unit().large;
+      scope.limits = isMpx.scope ? deviationLimits() : [];
       scope.clear();
     },
     report(r) {
@@ -660,11 +694,11 @@ function monitor() {
       const limit = app.state.settings.power_limit_db + 0.2;
       const range = (value, min, max) => (value >= min && value <= max ? "good" : "warning");
       tiles.power.show(signed(power.sixty_seconds, 1), power.sixty_seconds === null ? "" : power.sixty_seconds <= limit ? "good" : "warning");
-      tiles.modulation.show(known ? `${number(dev.positive / 1e3, 0)} ${number(dev.negative / 1e3, 0)}` : "–",
+      tiles.modulation.show(known ? `${number(inUnit(dev.positive), 0)} ${number(inUnit(dev.negative), 0)}` : "–",
         !known ? "" : Math.max(dev.positive, dev.negative) <= FULL_DEVIATION ? "good" : "critical");
-      tiles.pilot.show(pilot.present ? number(pilot.deviation / 1e3) : "–", pilot.present ? range(pilot.deviation, 6e3, 7.5e3) : "");
-      tiles.rds.show(rds.status === "none" ? "–" : number(rds.deviation / 1e3), rds.status === "none" ? "" : range(rds.deviation, 1e3, 7.5e3));
-      tiles.channels.show(["left", "right"].map((key) => number(stereo[key].peak / 1e3, 0)).join(" "));
+      tiles.pilot.show(pilot.present ? number(inUnit(pilot.deviation)) : "–", pilot.present ? range(pilot.deviation, 6e3, 7.5e3) : "");
+      tiles.rds.show(rds.status === "none" ? "–" : number(inUnit(rds.deviation)), rds.status === "none" ? "" : range(rds.deviation, 1e3, 7.5e3));
+      tiles.channels.show(["left", "right"].map((key) => number(inUnit(stereo[key].peak), 0)).join(" "));
       loudness.show(number(r.loudness.short_term));
       psr.show(number(r.loudness.psr));
       for (const { key, rms, bar } of levels) bar.show(rms, 20 * Math.log10(stereo[key].peak / FULL_DEVIATION));
@@ -687,8 +721,8 @@ function monitor() {
         traces.multiplex.add(first.slice(0, count), second.slice(0, count), 3);
         multiplex.show([{ name: "Level", color: "series-1", x0: 0, dx: step / 1e3, y: traces.multiplex.decibels, fill: true, thin: true }]);
       } else if (stream === STREAMS.scope) {
-        const count = values[1];
-        scope.add(values.subarray(2, 2 + count), values.subarray(2 + count, 2 + 2 * count));
+        const { low, high } = scopeCurves(values);
+        scope.add(low, high);
       } else if (stream === STREAMS.vector) {
         levels.forEach((level, side) => {
           let sum = 0;
@@ -763,7 +797,7 @@ function spectrum() {
 }
 
 function scope() {
-  const plot = new Plot({ x: { min: 0, max: 5, label: "Time (ms)" }, y: { min: -100, max: 100, label: "Deviation (kHz)" }, unit: "kHz", xUnit: "ms", markers: true });
+  const plot = new Plot({ x: { min: 0, max: 5, label: "Time (ms)" }, y: deviationAxis(unit().large, -unit().large), unit: unit().name, xUnit: "ms", markers: true });
   const tools = element("div", { className: "toolbar" });
   const readout = element("span", { className: "readout" });
   let frozen = false;
@@ -783,20 +817,18 @@ function scope() {
     node: element("div", { className: "screen fill" }, tools, card("Oscilloscope", plot.node)),
     state({ view }) {
       envelope = null;
-      const range = { mpx: 100, rds: 10 }[view.scope_signal] ?? 100;
+      const range = view.scope_signal === "rds" ? unit().small : unit().large;
       Object.assign(plot.y, { min: -range, max: range });
-      plot.lines = view.scope_signal === "mpx" ? [{ y: 75, name: "+75 kHz" }, { y: -75, name: "−75 kHz" }] : [];
+      plot.lines = view.scope_signal === "mpx" ? deviationLimits() : [];
       tools.replaceChildren(
         select("Signal", SIGNALS, view.scope_signal, (scope_signal) => changeView({ scope_signal })),
         select("Time", [0.2, 0.5, 1, 2, 5, 10, 20, 50, 100].map((ms) => [ms, `${ms} ms`]), view.scope_ms, (scope_ms) => changeView({ scope_ms })),
-        select("Trigger", [[null, "Off"], [0, "0 kHz, up"], [10, "10 kHz, up"], [30, "30 kHz, up"], [60, "60 kHz, up"]], view.scope_trigger, (scope_trigger) => changeView({ scope_trigger })),
+        select("Trigger", [[null, "Off"], ...[0, 10, 30, 60].map((khz) => [khz, `${limitText(khz * 1e3)}, up`])], view.scope_trigger, (scope_trigger) => changeView({ scope_trigger })),
         freeze, hold, readout);
     },
     frame(stream, values) {
       if (stream !== STREAMS.scope || frozen) return;
-      const [step, count] = values;
-      const low = values.slice(2, 2 + count);
-      const high = values.slice(2 + count, 2 + 2 * count);
+      const { step, count, low, high } = scopeCurves(values);
       const curve = { x0: 0, dx: step };
       plot.x.max = step * count;
       const series = [{ name: "Signal", color: "series-1", ...curve, low, high }];
@@ -808,8 +840,8 @@ function scope() {
           { name: "Lowest", color: "series-2", ...curve, y: envelope.low, thin: true });
       }
       plot.show(series);
-      const extreme = (list, choose) => list.reduce((a, b) => choose(a, b));
-      readout.textContent = `Lowest ${number(extreme(low, Math.min), 2)} kHz, highest ${number(extreme(high, Math.max), 2)} kHz`;
+      const reading = (list, choose) => withUnit(list.reduce((a, b) => choose(a, b)) * unit().hertz);
+      readout.textContent = `Lowest ${reading(low, Math.min)}, highest ${reading(high, Math.max)}`;
     },
   };
 }
@@ -855,21 +887,23 @@ function mask() {
 
 function statistics() {
   let seconds = store.get("history", 300);
-  const deviation = new Plot({ x: minutesAxis(), y: { min: 0, max: 100, label: "Deviation (kHz)" }, unit: "kHz", xUnit: "min" });
-  deviation.lines = [{ y: 75, name: "75 kHz" }];
+  const { name, large, small } = unit();
+  const limit = { x: inUnit(FULL_DEVIATION), name: limitText(FULL_DEVIATION) };
+  const deviation = new Plot({ x: minutesAxis(), y: deviationAxis(large), unit: name, xUnit: "min" });
+  deviation.lines = [{ y: limit.x, name: limit.name }];
   const power = new Plot({ x: minutesAxis(), y: { min: -12, max: 12, label: "MPX power (dBr)" }, unit: "dBr", xUnit: "min" });
-  const carriers = new Plot({ x: minutesAxis(), y: { min: 0, max: 10, label: "Deviation (kHz)" }, unit: "kHz", xUnit: "min" });
+  const carriers = new Plot({ x: minutesAxis(), y: deviationAxis(small), unit: name, xUnit: "min" });
   const percent = (value) => (value >= 0.01 ? String(value) : value.toExponential(0));
-  const exceedance = new Plot({ x: { min: 0, max: 100, label: "Deviation (kHz)" }, y: { min: 1e-5, max: 100, log: true, label: "Samples above (%)", format: percent }, unit: "%", xUnit: "kHz" });
-  exceedance.lines = [{ x: 77, name: "77 kHz" }, { y: 1e-4, name: "0.0001%" }];
-  const peaks = new Plot({ x: { min: 0, max: 100, label: "Peak deviation in 50 ms (kHz)" }, y: { min: 0, max: 10, label: "Blocks (%)" }, unit: "%", xUnit: "kHz" });
-  peaks.lines = [{ x: 75, name: "75 kHz" }];
+  const exceedance = new Plot({ x: deviationAxis(large), y: { min: 1e-5, max: 100, log: true, label: "Samples above (%)", format: percent }, unit: "% of the samples", xUnit: name });
+  exceedance.lines = [{ x: inUnit(77e3), name: limitText(77e3) }, { y: 1e-4, name: "0.0001%" }];
+  const peaks = new Plot({ x: { min: 0, max: large, label: `Peak deviation in 50 ms (${name})` }, y: { min: 0, max: 10, label: "Blocks (%)" }, unit: "% of the blocks", xUnit: name });
+  peaks.lines = [limit];
   const status = element("div", { className: "status big" });
   const detail = element("p", { className: "muted" });
   const showAll = () => {
-    showHistory(deviation, app.history, seconds, [["Positive", "series-1", "positive", 1e-3], ["Negative", "series-2", "negative", 1e-3]]);
+    showHistory(deviation, app.history, seconds, [["Positive", "series-1", "positive", inUnit(1)], ["Negative", "series-2", "negative", inUnit(1)]]);
     showHistory(power, app.history, seconds, [["60 s", "series-1", "power_60s"], ["1 s", "series-2", "power"]]);
-    showHistory(carriers, app.history, seconds, [["Pilot", "series-1", "pilot", 1e-3], ["RDS", "series-2", "rds", 1e-3]]);
+    showHistory(carriers, app.history, seconds, [["Pilot", "series-1", "pilot", inUnit(1)], ["RDS", "series-2", "rds", inUnit(1)]]);
   };
   return {
     node: element("div", { className: "screen" },
@@ -892,15 +926,15 @@ function statistics() {
       status.className = `status big ${!s.samples ? "" : fraction > 1e-6 ? "critical" : complete ? "good" : ""}`;
       status.textContent = !s.samples ? "The measurement starts…"
         : fraction > 1e-6 ? "Above the limit" : complete ? "Within the limit" : "Within the limit until now";
-      detail.textContent = `${(100 * fraction).toFixed(6)}% of the samples above 77 kHz (limit 0.0001%) · `
-        + `Highest peak ${kilohertz(s.maximum)} kHz · Time ${duration(s.seconds)}${complete ? "" : " (15 minutes are necessary)"}`;
+      detail.textContent = `${(100 * fraction).toFixed(6)}% of the samples above ${limitText(77e3)} (limit 0.0001%) · `
+        + `Highest peak ${withUnit(s.maximum)} · Time ${duration(s.seconds)}${complete ? "" : " (15 minutes are necessary)"}`;
       let above = 0;
       const share = [...s.sample_histogram].reverse().map((count) => (above += count)).reverse();
-      exceedance.show([{ name: "Samples above", color: "series-1", x0: 0, dx: 0.5, y: share.map((n) => (n ? (100 * n) / s.samples : NaN)) }]);
+      exceedance.show([{ name: "Samples above", color: "series-1", x0: 0, dx: inUnit(500), y: share.map((n) => (n ? (100 * n) / s.samples : NaN)) }]);
       const blocks = s.peak_histogram.reduce((a, b) => a + b, 0) || 1;
       const part = s.peak_histogram.map((n) => (100 * n) / blocks);
       peaks.y.max = Math.max(5, Math.ceil(Math.max(...part) / 5) * 5);
-      peaks.show([{ name: "Blocks", color: "series-1", columns: true, x0: 0, dx: 1, y: part, alarm: (x) => x >= 75 }]);
+      peaks.show([{ name: "Blocks", color: "series-1", columns: true, x0: 0, dx: inUnit(1e3), y: part, alarm: (x) => x > limit.x - inUnit(500) }]);
     },
     history: showAll,
   };
@@ -982,7 +1016,7 @@ function audio() {
   const tiles = { momentary: tile("Momentary (0.4 s)"), short_term: tile("Short-term (3 s)"), ten_seconds: tile("Long (10 s)"), psr: tile("PSR (dB)") };
   const meters = ["left", "right"].map((key) => ({
     key,
-    meter: new Meter({ name: key === "left" ? "Left, peak" : "Right, peak", unit: "kHz", min: 0, max: 100, limit: 75 }),
+    meter: new Meter({ name: key === "left" ? "Left, peak" : "Right, peak", unit: unit().name, min: 0, max: unit().large, limit: inUnit(FULL_DEVIATION) }),
   }));
   const output = new Meter({ name: "Audio output, peak at the highest volume", unit: "dBFS", min: -40, max: 10, limit: 0 });
   const fit = () => {
@@ -1010,7 +1044,7 @@ function audio() {
       card("Short-term loudness", plot.node)),
     report({ loudness, stereo }) {
       for (const [key, { value }] of Object.entries(tiles)) value.textContent = number(loudness[key]);
-      for (const { key, meter } of meters) meter.show(stereo[key].peak / 1e3, ["", `RMS ${number(stereo[key].rms_db)} dB`]);
+      for (const { key, meter } of meters) meter.show(inUnit(stereo[key].peak), ["", `RMS ${number(stereo[key].rms_db)} dB`]);
       const levels = app.audio.filter(Boolean).map((audio) => audio.peak_db);
       const peak = levels.length ? Math.max(...levels) : null;
       output.scale.textContent = `0 dBFS = ${app.state.settings.audio.full_scale_khz} kHz`;
