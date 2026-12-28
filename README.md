@@ -16,26 +16,13 @@ level calibration was tested only with a simulated dongle.
 | 5 | Band scan, logger, alarms, reports, recording, server mode | - |
 | 6 | Fedora and Windows packages, user guide | - |
 
-## Download
-
-These files always contain the newest version that passed all tests:
-
-- [Fedora 45](https://github.com/reztekado/mpx/releases/download/latest-build/mpx-fedora-45.tar.gz)
-- [Fedora 44](https://github.com/reztekado/mpx/releases/download/latest-build/mpx-fedora-44.tar.gz)
-- [Windows 10/11](https://github.com/reztekado/mpx/releases/download/latest-build/mpx-windows.zip)
-
-On Fedora, unpack the file and start the program:
-
-```bash
-tar -xzf mpx-fedora-45.tar.gz && ./mpx-fedora-45/mpx
-```
+## Use
 
 **Portable use:** the program keeps all its data in one file, `mpx-settings.json`, in its own directory:
 settings, calibrations and stored frequencies. You can keep the directory on a USB flash drive. For a new
 version, replace the program and keep this file.
 
 The examples below use `./target/release/mpx`, which is the program after a build on your computer.
-With a downloaded file, use the program in its directory.
 
 ## Build
 
