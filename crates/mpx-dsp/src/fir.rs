@@ -3,7 +3,38 @@
 //! Both filters are divided into phases. Each phase is a simple filter with few taps, thus the
 //! filters calculate only the necessary products, and they use the same kernel.
 
+use crate::filter::LowPass;
 use crate::kernels::Kernels;
+
+/// FIR filter that does not change the sample rate.
+#[derive(Clone, Debug)]
+pub struct Fir {
+    kernels: Kernels,
+    taps: Vec<f32>,
+    buffer: Vec<f32>,
+}
+
+impl Fir {
+    /// The output is the correlation of the signal with the taps: the last tap is multiplied
+    /// by the newest sample.
+    pub fn new(kernels: Kernels, taps: &[f64]) -> Self {
+        assert!(!taps.is_empty());
+        Self {
+            kernels,
+            taps: taps.iter().map(|&tap| tap as f32).collect(),
+            buffer: vec![0.0; taps.len() - 1],
+        }
+    }
+
+    /// Replaces the contents of `output` with the same number of samples as `input`.
+    pub fn process(&mut self, input: &[f32], output: &mut Vec<f32>) {
+        self.buffer.extend_from_slice(input);
+        output.clear();
+        output.resize(input.len(), 0.0);
+        self.kernels.fir_add(&self.taps, &self.buffer, output);
+        self.buffer.drain(..input.len());
+    }
+}
 
 /// FIR filter that keeps one of two output samples.
 #[derive(Clone, Debug)]
@@ -74,6 +105,18 @@ impl Interpolator {
             taps,
             phases: Default::default(),
         }
+    }
+
+    /// Interpolator for a signal that has no components above `pass`.
+    pub fn for_band(kernels: Kernels, input_rate: f64, pass: f64) -> Self {
+        let taps = LowPass {
+            sample_rate: input_rate * Self::FACTOR as f64,
+            pass,
+            stop: input_rate - pass,
+            attenuation: 90.0,
+        }
+        .design();
+        Self::new(kernels, &taps)
     }
 
     /// Replaces the contents of `output` with the new samples.

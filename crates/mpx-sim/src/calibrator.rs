@@ -1,6 +1,6 @@
 //! Sends test signals through the full receiver path and compares the results.
 
-use crate::fm::{FmConfig, FmGenerator, Noise};
+use crate::fm::{AmTone, Echo, FmConfig, FmGenerator, Noise};
 use crate::mpx::MpxConfig;
 use mpx_dsp::frontend::{INPUT_RATE, MPX_RATE, peak_interpolator};
 use mpx_dsp::{FrontEnd, FrontEndConfig, Kernels};
@@ -17,6 +17,8 @@ pub struct Receiver {
     pub eight_bit: bool,
     pub level_dbfs: f64,
     pub noise: Option<Noise>,
+    pub echo: Option<Echo>,
+    pub am: Option<AmTone>,
     pub front_end: FrontEndConfig,
 }
 
@@ -27,6 +29,8 @@ impl Receiver {
             eight_bit: false,
             level_dbfs: 0.0,
             noise: None,
+            echo: None,
+            am: None,
             front_end: FrontEndConfig::default(),
         }
     }
@@ -40,34 +44,53 @@ impl Receiver {
         }
     }
 
-    /// The MPX signal after the receiver, in Hz at [`MPX_RATE`].
-    pub fn receive(&self, mpx: &MpxConfig, kernels: Kernels, seconds: f64) -> Vec<f32> {
+    /// Calls `receive` with blocks of the receiver samples.
+    pub fn play(&self, mpx: &MpxConfig, seconds: f64, mut receive: impl FnMut(Samples)) {
         const BLOCK: usize = 16_384;
         let mut generator = FmGenerator::new(&FmConfig {
             sample_rate: INPUT_RATE,
             carrier_offset: self.front_end.carrier_offset,
             level_dbfs: self.level_dbfs,
             noise: self.noise,
+            echo: self.echo,
+            am: self.am,
             mpx: mpx.clone(),
         });
-        let mut front_end = FrontEnd::new(kernels, self.front_end);
-        let mut output = Vec::new();
-        let blocks = ((seconds + SETTLING_TIME) * INPUT_RATE / BLOCK as f64).ceil() as usize;
+        let blocks = (seconds * INPUT_RATE / BLOCK as f64).ceil() as usize;
         let mut bytes = vec![0; 2 * BLOCK];
         let (mut i, mut q) = (vec![0.0; BLOCK], vec![0.0; BLOCK]);
         for _ in 0..blocks {
             if self.eight_bit {
                 generator.fill_u8(&mut bytes);
-                front_end.process_u8(&bytes, &mut output);
+                receive(Samples::Bytes(&bytes));
             } else {
                 generator.fill_iq(&mut i, &mut q);
-                front_end.process_iq([&i, &q], &mut output);
+                receive(Samples::Iq([&i, &q]));
             }
         }
+    }
+
+    /// The MPX signal after the receiver, in Hz at [`MPX_RATE`].
+    pub fn receive(&self, mpx: &MpxConfig, kernels: Kernels, seconds: f64) -> Vec<f32> {
+        let mut front_end = FrontEnd::new(kernels, self.front_end);
+        let mut output = Vec::new();
+        self.play(mpx, seconds + SETTLING_TIME, |samples| match samples {
+            Samples::Bytes(bytes) => front_end.process_u8(bytes, &mut output),
+            Samples::Iq(iq) => front_end.process_iq(iq, &mut output),
+        });
         output.drain(..(SETTLING_TIME * MPX_RATE) as usize);
         output.truncate((seconds * MPX_RATE).round() as usize);
         output
     }
+}
+
+/// A block of receiver samples.
+#[derive(Clone, Copy, Debug)]
+pub enum Samples<'a> {
+    /// Interleaved unsigned 8-bit samples.
+    Bytes(&'a [u8]),
+    /// Separate I and Q samples from -1 to +1.
+    Iq([&'a [f32]; 2]),
 }
 
 /// Basic results of an MPX signal. All deviations are in Hz.

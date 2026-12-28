@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/mpx-dsp", "crates/mpx-sim", "crates/mpx-cli"]
+members = ["crates/mpx-dsp", "crates/mpx-meter", "crates/mpx-sim", "crates/mpx-cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,7 +11,11 @@ repository = "https://github.com/reztekado/mpx"
 
 [workspace.dependencies]
 mpx-dsp = { path = "crates/mpx-dsp" }
+mpx-meter = { path = "crates/mpx-meter" }
 mpx-sim = { path = "crates/mpx-sim" }
+
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
 
 [profile.release]
 lto = "thin"

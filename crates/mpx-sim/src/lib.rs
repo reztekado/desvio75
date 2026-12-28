@@ -13,7 +13,7 @@ mod oscillator;
 pub mod presets;
 pub mod rds;
 
-pub use fm::{FmConfig, FmGenerator, Noise};
+pub use fm::{AmTone, Echo, FmConfig, FmGenerator, Noise};
 pub use mpx::{MpxConfig, MpxGenerator, Pilot, RdsCarrier, Sca, Tone};
 pub use presets::{PRESETS, Preset};
 

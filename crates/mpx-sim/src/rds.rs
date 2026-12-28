@@ -1,12 +1,6 @@
 //! RDS data groups and the RDS data signal of IEC 62106.
 
-use std::f64::consts::PI;
-
-pub const BIT_RATE: f64 = 1187.5;
-/// Generator polynomial x^10 + x^8 + x^7 + x^5 + x^4 + x^3 + 1.
-const POLYNOMIAL: u32 = 0x5B9;
-/// Offset words of blocks A, B, C and D.
-const OFFSETS: [u32; 4] = [0x0FC, 0x198, 0x168, 0x1B4];
+use mpx_dsp::rds::{BIT_RATE, BLOCK_BITS, OFFSETS, encode_block, symbol_shape};
 
 /// Contents of the RDS signal.
 #[derive(Clone, Copy, Debug)]
@@ -76,22 +70,13 @@ impl Program {
     }
 }
 
-/// Remainder of the division by the generator polynomial.
-fn remainder(mut value: u32, bits: u32) -> u32 {
-    for shift in (0..bits - 10).rev() {
-        if value >> (shift + 10) & 1 == 1 {
-            value ^= POLYNOMIAL << shift;
-        }
-    }
-    value
-}
-
 /// The 104 bits of a group, with checkwords. The first sent bit is first.
 pub fn encode_group(group: [u16; 4]) -> impl Iterator<Item = bool> {
     group.into_iter().zip(OFFSETS).flat_map(|(data, offset)| {
-        let shifted = u32::from(data) << 10;
-        let block = shifted | (remainder(shifted, 26) ^ offset);
-        (0..26).rev().map(move |bit| block >> bit & 1 == 1)
+        let block = encode_block(data, offset);
+        (0..BLOCK_BITS)
+            .rev()
+            .map(move |bit| (block >> bit) & 1 == 1)
     })
 }
 
@@ -172,40 +157,9 @@ impl DataSignal {
     }
 }
 
-/// Shape of one biphase symbol. `t` is in bits from the center of the symbol.
-///
-/// The standard uses two pulses of opposite polarity with a distance of half a bit, and the
-/// filter cos(pi f T / 4) up to the frequency 2 / T.
-fn symbol_shape(t: f64) -> f64 {
-    pulse(t + 0.25) - pulse(t - 0.25)
-}
-
-/// Inverse Fourier transform of the filter, for T = 1.
-fn pulse(t: f64) -> f64 {
-    let (a, b) = (PI / 4.0, 2.0 * PI * t);
-    let denominator = a * a - b * b;
-    if denominator.abs() < 1e-9 {
-        // The limit at t = 1/8 and t = -1/8.
-        return 2.0;
-    }
-    2.0 * a * (2.0 * b).cos() / denominator
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn checkwords_give_the_offset_words() {
-        for group in Program::default().groups() {
-            let bits: Vec<bool> = encode_group(group).collect();
-            for ((block, offset), data) in bits.chunks(26).zip(OFFSETS).zip(group) {
-                let value = block.iter().fold(0, |v, &bit| v << 1 | u32::from(bit));
-                assert_eq!(value >> 10, u32::from(data));
-                assert_eq!(remainder(value, 26), offset);
-            }
-        }
-    }
 
     #[test]
     fn groups_contain_the_texts() {
@@ -220,18 +174,5 @@ mod tests {
         };
         assert_eq!(text(0, 3..4), "MPX SIM ");
         assert_eq!(text(2, 2..4).trim_end(), "MPX analyzer test signal");
-    }
-
-    #[test]
-    fn pulse_is_the_transform_of_the_filter() {
-        for t in [0.0, 0.05, 0.125, 0.3, 1.7] {
-            let steps = 100_000;
-            let df = 4.0 / f64::from(steps);
-            let sum: f64 = (0..steps)
-                .map(|n| -2.0 + (f64::from(n) + 0.5) * df)
-                .map(|f| (PI * f / 4.0).cos() * (2.0 * PI * f * t).cos() * df)
-                .sum();
-            assert!((pulse(t) - sum).abs() < 1e-6, "t = {t}: {} {sum}", pulse(t));
-        }
     }
 }

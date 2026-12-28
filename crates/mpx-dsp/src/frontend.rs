@@ -51,6 +51,17 @@ impl Default for FrontEndConfig {
 impl FrontEndConfig {
     pub const MIN_BANDWIDTH: f64 = 50e3;
     pub const MAX_BANDWIDTH: f64 = 400e3;
+
+    /// Taps of the channel filter at [`WIDE_RATE`].
+    pub fn channel_taps(&self) -> Vec<f64> {
+        LowPass {
+            sample_rate: WIDE_RATE,
+            pass: self.bandwidth / 2.0,
+            stop: self.bandwidth / 2.0 + CHANNEL_TRANSITION,
+            attenuation: ATTENUATION,
+        }
+        .design()
+    }
 }
 
 /// Changes receiver samples into the MPX signal.
@@ -81,12 +92,6 @@ impl FrontEnd {
             stop: WIDE_RATE - WIDE_PASS,
             attenuation: ATTENUATION,
         };
-        let channel = LowPass {
-            sample_rate: WIDE_RATE,
-            pass: config.bandwidth / 2.0,
-            stop: config.bandwidth / 2.0 + CHANNEL_TRANSITION,
-            attenuation: ATTENUATION,
-        };
         let mpx = LowPass {
             sample_rate: CHANNEL_RATE,
             pass: MPX_BANDWIDTH,
@@ -104,7 +109,7 @@ impl FrontEnd {
             kernels,
             mixer: Mixer::new(kernels, -config.carrier_offset, INPUT_RATE),
             wide_filter: pair(wide.design()),
-            channel_filter: pair(channel.design()),
+            channel_filter: pair(config.channel_taps()),
             mpx_filter: Decimator::new(kernels, &mpx.design_shaped(correction)),
             input: Default::default(),
             wide: Default::default(),
@@ -159,12 +164,5 @@ impl FrontEnd {
 
 /// Interpolator for the detection of the true peaks of the MPX signal.
 pub fn peak_interpolator(kernels: Kernels) -> Interpolator {
-    let taps = LowPass {
-        sample_rate: MPX_RATE * Interpolator::FACTOR as f64,
-        pass: MPX_BANDWIDTH + MPX_TRANSITION,
-        stop: MPX_RATE - MPX_BANDWIDTH - MPX_TRANSITION,
-        attenuation: ATTENUATION,
-    }
-    .design();
-    Interpolator::new(kernels, &taps)
+    Interpolator::for_band(kernels, MPX_RATE, MPX_BANDWIDTH + MPX_TRANSITION)
 }

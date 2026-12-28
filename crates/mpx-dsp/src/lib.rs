@@ -8,7 +8,10 @@ pub mod fir;
 pub mod frontend;
 pub mod kernels;
 pub mod nco;
+pub mod rds;
+pub mod subband;
 pub mod tone;
 
 pub use frontend::{FrontEnd, FrontEndConfig};
 pub use kernels::{Kernels, SimdLevel, Stats};
+pub use subband::{Subband, SubbandConfig};

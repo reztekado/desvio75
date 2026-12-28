@@ -1,0 +1,15 @@
+[package]
+name = "mpx-meter"
+description = "Measurements on FM broadcast signals"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mpx-dsp.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+mpx-sim.workspace = true

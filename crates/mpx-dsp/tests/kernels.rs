@@ -138,6 +138,23 @@ fn discriminator_accepts_silence() {
 }
 
 #[test]
+fn calculates_magnitudes() {
+    let (i, q) = (noise(8, N), noise(9, N));
+    for (level, k) in all_levels() {
+        let mut output = vec![0.0; N];
+        k.magnitude(&i, &q, &mut output);
+        for n in 0..N {
+            assert_near(
+                output[n],
+                f64::from(i[n]).hypot(f64::from(q[n])),
+                2e-7,
+                level,
+            );
+        }
+    }
+}
+
+#[test]
 fn calculates_statistics() {
     for len in [0, 1, 15, 16, N] {
         let input = noise(7, len);

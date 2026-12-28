@@ -1,8 +1,11 @@
 //! Command line tool of the MPX analyzer.
 
+mod analyze;
+
 use clap::{Parser, Subcommand, ValueEnum};
 use mpx_dsp::frontend::{CHANNEL_RATE, INPUT_RATE};
-use mpx_dsp::{FrontEnd, FrontEndConfig, Kernels, SimdLevel};
+use mpx_dsp::{FrontEndConfig, Kernels, SimdLevel};
+use mpx_meter::{Analyzer, AnalyzerConfig, ScaConfig};
 use mpx_sim::calibrator::{Reading, Receiver};
 use mpx_sim::{FULL_DEVIATION, FmConfig, FmGenerator, Noise, PRESETS, Preset};
 use std::error::Error;
@@ -10,7 +13,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[derive(Parser)]
 #[command(name = "mpx", version, about = "FM broadcast MPX analyzer")]
@@ -38,6 +41,8 @@ enum Command {
         #[arg(long)]
         cnr: Option<f64>,
     },
+    /// Measure a file of receiver samples (2.4 MS/s), or the standard input
+    Analyze(analyze::Arguments),
     /// Write a calibrator signal to a file of receiver samples (2.4 MS/s)
     Simulate {
         /// Name of the signal (`mpx selftest` shows all names)
@@ -83,6 +88,10 @@ fn run(cli: Cli) -> Result<bool, Box<dyn Error>> {
             show_cpu();
             Ok(true)
         }
+        Command::Analyze(arguments) => {
+            analyze::run(&arguments, select_kernels(cli.simd)?)?;
+            Ok(true)
+        }
         Command::Selftest {
             bandwidth,
             ideal,
@@ -121,6 +130,8 @@ fn run(cli: Cli) -> Result<bool, Box<dyn Error>> {
                 carrier_offset: offset * 1e3,
                 level_dbfs: level,
                 noise: None,
+                echo: None,
+                am: None,
                 mpx: preset.config(),
             };
             write_samples(&config, seconds, format, File::create(output)?)?;
@@ -167,27 +178,43 @@ fn show_cpu() {
         println!();
     }
 
-    println!("\nFull receiver path from 2.4 MS/s to the MPX signal, on one CPU core\n");
+    println!("\nAll measurements with a receiver signal of 2.4 MS/s, on one CPU core\n");
     let fixed = levels
         .iter()
         .filter_map(|&level| Some((level.name(), Kernels::for_level(level)?)));
     for (name, kernels) in fixed.chain([("selected", tuned)]) {
-        let load = front_end_load(kernels);
+        let load = analyzer_load(kernels);
         println!("{name:<16}{:>9.2}% load", load * 100.0);
     }
 }
 
 /// Processing time divided by the signal time.
-fn front_end_load(kernels: Kernels) -> f64 {
+fn analyzer_load(kernels: Kernels) -> f64 {
     const BLOCK: usize = 32_768;
-    let bytes: Vec<u8> = (0..BLOCK).map(|n| (n * 37 % 256) as u8).collect();
-    let mut front_end = FrontEnd::new(kernels, FrontEndConfig::default());
-    let mut mpx = Vec::new();
+    const BLOCKS: usize = 40;
+    let mut generator = FmGenerator::new(&FmConfig {
+        sample_rate: INPUT_RATE,
+        carrier_offset: FrontEndConfig::default().carrier_offset,
+        level_dbfs: -3.0,
+        noise: None,
+        echo: None,
+        am: None,
+        mpx: Preset::find("station")
+            .map(Preset::config)
+            .unwrap_or_default(),
+    });
+    let mut bytes = vec![0; BLOCK * BLOCKS];
+    generator.fill_u8(&mut bytes);
+    let config = AnalyzerConfig {
+        rds2: true,
+        sca: vec![ScaConfig::default(); 2],
+        ..Default::default()
+    };
+    let mut analyzer = Analyzer::new(kernels, &config);
     let mut blocks = 0;
     let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(200) {
-        mpx.clear();
-        front_end.process_u8(&bytes, &mut mpx);
+    for block in bytes.chunks(BLOCK) {
+        analyzer.process_u8(block);
         blocks += 1;
     }
     let signal_time = f64::from(blocks) * (BLOCK / 2) as f64 / INPUT_RATE;

@@ -212,6 +212,9 @@ kernels! {
     /// `i` and `q` have one more sample than `output`.
     fn discriminate(i: &[f32], q: &[f32], gain: f32, output: &mut [f32]);
 
+    /// Magnitude of complex samples.
+    fn magnitude(i: &[f32], q: &[f32], output: &mut [f32]);
+
     /// Minimum, maximum, sum and sum of squares.
     fn stats(input: &[f32]) -> Stats;
 
@@ -297,6 +300,11 @@ impl Kernels {
             black_box(&wave),
             &wave,
             1.0,
+            &mut a
+        ));
+        tune!(magnitude, |k| k.magnitude(
+            black_box(&wave[1..]),
+            &wave[1..],
             &mut a
         ));
         tune!(stats, |k| {
@@ -452,6 +460,14 @@ mod generic {
             let re = madd::<FMA>(i1[k], i0[k], q1[k] * q0[k]);
             let im = madd::<FMA>(q1[k], i0[k], -(i1[k] * q0[k]));
             output[k] = gain * atan2::<FMA>(im, re);
+        }
+    }
+
+    #[inline(always)]
+    pub fn magnitude<const FMA: bool>(i: &[f32], q: &[f32], output: &mut [f32]) {
+        assert!(i.len() == output.len() && q.len() == output.len());
+        for ((&i, &q), out) in i.iter().zip(q).zip(output) {
+            *out = madd::<FMA>(i, i, q * q).sqrt();
         }
     }
 

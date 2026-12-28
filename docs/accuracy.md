@@ -33,6 +33,34 @@ the left channel, they agree with the values in the manual of the Belar FMCS-1 m
 | Total peak with a simulated 8-bit converter, default filter | Error 0.2% of 75 kHz or less |
 | Stereo separation of the path, 1 to 15 kHz, default filter | 84 dB or more |
 
+### Complete measurements
+
+These tests use the simulated 8-bit converter, unless the table shows something different.
+
+| Measurement | Correct value | Result |
+|---|---|---|
+| MPX power, sine wave with 19 kHz deviation (no converter) | 0 dBr | 0.000 dBr |
+| Pilot level, C/N 45 dB | 6750 Hz | 6749.6 Hz |
+| Pilot frequency, C/N 45 dB | 19 000 Hz | 18 999.9996 Hz |
+| RDS level, C/N 45 dB | 3000 Hz | 3003 Hz |
+| RDS level, C/N 25 dB | 3000 Hz | 2994 Hz |
+| RDS phase | 90° | 89.9° |
+| Stereo separation with the decoder, 1 to 15 kHz | - | 66 dB or more |
+| Stereo separation, ideal converter | - | 87 dB or more |
+| Channel response of an echo (5 µs, 10%), ideal converter | 9.95% | 9.97% |
+| Reflection gradient of the same echo | 0.314 %/kHz | 0.304 to 0.313 %/kHz |
+| Synchronous AM of 1% AM, ideal converter | -40.00 dB | -40.00 dB |
+
+The noise of the receiver increases all peak values. With a C/N of 20 dB, a tone with 100%
+modulation shows these values:
+
+| Detector | Reading |
+|---|---|
+| Instant | 121% |
+| 125 µs | 109% |
+| 1 ms | 105% |
+| 125 µs, limited to 60 kHz | 104% |
+
 An ideal 8-bit converter is better than a real RTL-SDR, which also has noise, phase noise and
 non-linear errors.
 
