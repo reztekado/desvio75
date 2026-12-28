@@ -118,8 +118,9 @@ pub struct Display {
 }
 
 const RF_LEN: usize = 4096;
-/// Range of the RF spectrum on each side of the station.
-const RF_RANGE: f64 = 600e3;
+/// Range of the RF spectrum on each side of the station. With most frequency offsets, it includes the
+/// full range of the receiver.
+const RF_RANGE: f64 = 1.5e6;
 const SPECTRUM_LEN: usize = 8192;
 const SCOPE_COLUMNS: usize = 1000;
 const VECTOR_POINTS: usize = 1500;

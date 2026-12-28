@@ -16,22 +16,30 @@
   --warning: #fbb315;
   --critical: #dc3c3d;
   --accent: #257de0;
+  --glow: #257de0;
+  --lit: #087a24;
+  --warning-text: #8a5a00;
+  --critical-text: #c02526;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --page: #101010;
-  --surface: #191919;
-  --raised: #242424;
-  --border: #333333;
-  --grid: #2a2a2a;
-  --text: #efefef;
-  --muted: #9c9c9c;
-  --series-1: #338ced;
-  --series-2: #e76624;
-  --series-3: #00a888;
-  --track: #2e2e2e;
-  --zone: #1d3d23;
-  --accent: #338ced;
+  --page: #20272b;
+  --surface: #050807;
+  --raised: #2f393e;
+  --border: #4a565c;
+  --grid: #1f2b25;
+  --text: #e9eff1;
+  --muted: #a3b0b6;
+  --series-1: #12a53a;
+  --series-2: #e0609a;
+  --series-3: #3d8fe0;
+  --track: #1b2320;
+  --zone: #17502a;
+  --accent: #2f7fd0;
+  --glow: #4dff88;
+  --lit: #3dff6e;
+  --warning-text: #f5ee3c;
+  --critical-text: #ff6b62;
 }
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
@@ -200,3 +208,101 @@ form.settings { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit
 .actions { display: flex; gap: 8px; margin: 8px 0; }
 form.settings .actions { grid-column: 1 / -1; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* All data on one page. The text size follows the size of the panels. */
+.monitor {
+  display: grid;
+  height: 100%;
+  min-height: 560px;
+  gap: 6px;
+  grid-template: minmax(190px, 1fr) minmax(170px, .95fr) minmax(170px, 1fr) / 1fr 1fr;
+}
+.monitor:fullscreen { background: var(--page); padding: 8px; }
+.panel {
+  container-type: size;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 4px;
+  background: linear-gradient(var(--raised), var(--page));
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.panel h2 { font-size: 12px; font-weight: 600; color: var(--muted); padding: 0 4px 3px; }
+.panel h2 label { display: flex; align-items: center; gap: 8px; }
+.panel h2 select { font-size: 12px; padding: 0 4px; }
+.panel .plot { min-height: 0; background: var(--surface); border: 1px solid var(--border); }
+.cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0 8px;
+}
+.panel.station {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 6px;
+  grid-template: 1.1fr 1fr 1fr .75fr / auto 1fr;
+}
+.station .bars { grid-row: 1 / -1; display: flex; gap: 8px; padding: 2px 8px; }
+.station .row { grid-column: 2; display: flex; gap: 6px; min-width: 0; font-size: clamp(14px, min(13cqh, 3cqw), 44px); }
+.station .row.small { font-size: clamp(12px, min(9cqh, 2.2cqw), 26px); }
+.station .cell { flex: 1; }
+.station .frequency { flex: 1.2; color: var(--lit); font-weight: 600; font-variant-numeric: tabular-nums; }
+.station .ps { flex: 2; white-space: pre; }
+.station .pi, .station .pty, .station .clock { color: var(--muted); }
+.station .text { flex: 1; justify-content: safe center; }
+.station .pty { flex: 4; }
+.station .clock, .station .errors { font-variant-numeric: tabular-nums; }
+.station .clock { flex: 4; }
+.station .flag { color: var(--muted); opacity: .55; }
+.station .flag.on { color: var(--lit); opacity: 1; font-weight: 600; }
+.full-screen { align-self: stretch; border-radius: 3px; font-size: 18px; }
+
+.color-bar { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.color-bar .track { position: relative; flex: 1; align-self: stretch; background: var(--surface); border: 1px solid var(--border); }
+.color-bar .amount { position: absolute; inset: 0; clip-path: inset(0 100% 0 0); background: linear-gradient(to right, #1020c0, #2080c0 35%, #20c040 60%, #d0e020 80%, #f0a020 87%, #e03030); }
+.color-bar .mark { position: absolute; top: 0; bottom: 0; width: 3px; background: var(--text); }
+.color-bar.vertical { flex-direction: column; gap: 2px; width: 38px; }
+.color-bar.vertical .track { width: 26px; align-self: center; }
+.color-bar.vertical .amount { background: linear-gradient(to top, #1020c0, #2080c0 35%, #20c040 60%, #d0e020); }
+.color-bar b { color: var(--text); font-variant-numeric: tabular-nums; }
+
+.panel.numbers { gap: 6px; }
+.readings { flex: 1.5; display: flex; gap: 6px; min-height: 0; }
+.reading { flex: 1; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.reading.wide { flex: 1.45; }
+.reading .name { font-size: clamp(11px, 2.3cqw, 16px); gap: 5px; padding: 2px 4px; white-space: pre; }
+.reading .name small { color: var(--muted); font-size: .85em; }
+.reading .value { flex: 1; padding: 0 2px; font-size: clamp(16px, min(21cqh, 5.8cqw), 60px); font-variant-numeric: tabular-nums; }
+.reading[data-state="good"] .value { color: var(--lit); }
+.reading[data-state="warning"] .value { color: var(--warning-text); }
+.reading[data-state="critical"] .value { color: var(--critical-text); }
+.reading:is([data-state="warning"], [data-state="critical"]) .name::after { content: "▲"; color: var(--warning-text); }
+@container (max-width: 440px) { .reading .name small { display: none; } }
+.loudness { flex: 1; display: flex; gap: 6px; min-height: 0; }
+.loudness .levels { flex: 4; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.loudness .color-bar { flex: 1; min-height: 0; flex-direction: row-reverse; }
+.loudness .reading .value { font-size: clamp(14px, min(15cqh, 4.6cqw), 44px); }
+.bar-scale { position: relative; height: 14px; margin-left: 16px; font-size: 11px; color: var(--muted); }
+.bar-scale span { position: absolute; transform: translateX(-50%); }
+
+/* The page has the data of the station, thus the header shows only alarms. */
+[data-screen="Monitor"] #station,
+[data-screen="Monitor"] .lamp:not(.alarm),
+[data-screen="Monitor"] #lamps:not(:has(.alarm)) { display: none; }
+
+@media (max-width: 800px) {
+  .monitor { height: auto; grid-template: 230px 230px repeat(3, 240px) / 1fr; }
+  .monitor .cell { padding: 0 2px; }
+  .station .bars { padding: 2px 0; gap: 2px; }
+  .station .text { white-space: normal; text-align: center; font-size: 13px; line-height: 1.2; }
+  .station .row.small { font-size: 11px; gap: 3px; }
+  .station .clock { flex: 5; white-space: normal; text-align: center; line-height: 1.2; }
+}

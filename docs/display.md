@@ -33,6 +33,7 @@ frequency.
 
 | Screen | Contents |
 |---|---|
+| Monitor | All important data on one page without scrolling: station, levels, RF spectrum, oscilloscope and spectrum |
 | Overview | The most important values with their limits. **Expert view** shows all values |
 | Spectrum | RF spectrum, its changes over time, and the spectrum of the MPX or audio signals |
 | Scope | Oscilloscope with trigger, for the MPX, audio and RDS signals |
@@ -46,6 +47,20 @@ frequency.
 
 In the spectrum, scope and mask diagrams, a click sets a marker. Two markers show the difference. A
 double click removes them.
+
+## Screen Monitor
+
+- **Top:** carrier to noise ratio, input level (only after a calibration) and converter peak, the frequency
+  and the RDS data. Lit flags are on: TP, TA, MS (music), ST (stereo), AH (artificial head) and CMP
+  (compressed). The percentage shows the RDS blocks with errors.
+- **Numbers:** green is in the limits. Yellow or red with a ▲ is outside the limits.
+- **Level bars:** RMS of L and R after the de-emphasis. The line is the peak without de-emphasis. 0 dB is
+  75 kHz deviation.
+- **RF spectrum:** the full range of the receiver. Click on a station to tune to it. The bright part is the
+  active station.
+- **Oscilloscope and spectrum:** select the signal in the title. They use the same signal as the screens
+  *Scope* and *Spectrum*.
+- **⛶** shows only this screen on the full display. Esc closes it.
 
 ## Frequency offset
 

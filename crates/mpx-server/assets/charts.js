@@ -51,11 +51,14 @@ class Surface {
  *
  * `x` and `y` have the values min, max, label and, if necessary, `log` and `format`. A series has
  * the values name, color, x0, dx and y, or low and high for a range. `columns` shows a histogram.
+ * `fill` fills the area below the curve, and `bright` is a range of it with a stronger color.
+ *
+ * An axis can have its own `ticks`. A click calls `onPick` with the x value.
  */
 export class Plot extends Surface {
-  constructor({ x, y, unit = "", xUnit = "", markers = false }) {
+  constructor({ x, y, unit = "", xUnit = "", markers = false, margin = MARGIN, onPick = null }) {
     super();
-    Object.assign(this, { x, y, unit, xUnit, series: [], lines: [], outline: null });
+    Object.assign(this, { x, y, unit, xUnit, margin, series: [], lines: [], outline: null });
     this.tip = element("div", { className: "tip", hidden: true });
     this.markerText = element("div", { className: "tip markers", hidden: true });
     this.node.append(this.tip, this.markerText);
@@ -68,6 +71,10 @@ export class Plot extends Surface {
       this.pointer = null;
       this.draw();
     });
+    if (onPick) {
+      this.canvas.style.cursor = "pointer";
+      this.canvas.addEventListener("click", (event) => onPick(this.valueAt(event.offsetX)));
+    }
     if (markers) {
       this.canvas.title = "Click: set two markers. Double click: remove them.";
       this.canvas.addEventListener("click", (event) => {
@@ -81,22 +88,22 @@ export class Plot extends Surface {
     }
   }
 
-  get plotWidth() { return this.width - MARGIN.left - MARGIN.right; }
-  get plotHeight() { return this.height - MARGIN.top - MARGIN.bottom; }
+  get plotWidth() { return this.width - this.margin.left - this.margin.right; }
+  get plotHeight() { return this.height - this.margin.top - this.margin.bottom; }
 
   xOf(value) {
-    return MARGIN.left + ((value - this.x.min) / (this.x.max - this.x.min)) * this.plotWidth;
+    return this.margin.left + ((value - this.x.min) / (this.x.max - this.x.min)) * this.plotWidth;
   }
 
   valueAt(pixel) {
-    const part = Math.max(0, Math.min(1, (pixel - MARGIN.left) / this.plotWidth));
+    const part = Math.max(0, Math.min(1, (pixel - this.margin.left) / this.plotWidth));
     return this.x.min + part * (this.x.max - this.x.min);
   }
 
   yOf(value) {
     const scale = this.y.log ? (v) => Math.log10(Math.max(v, this.y.min / 10)) : (v) => v;
     const [min, max] = [scale(this.y.min), scale(this.y.max)];
-    return MARGIN.top + (1 - (scale(value) - min) / (max - min)) * this.plotHeight;
+    return this.margin.top + (1 - (scale(value) - min) / (max - min)) * this.plotHeight;
   }
 
   /** Replaces the curves. */
@@ -113,7 +120,7 @@ export class Plot extends Surface {
     this.drawAxes(c);
     c.save();
     c.beginPath();
-    c.rect(MARGIN.left, MARGIN.top, this.plotWidth, this.plotHeight);
+    c.rect(this.margin.left, this.margin.top, this.plotWidth, this.plotHeight);
     c.clip();
     this.lines.forEach((line) => this.drawLimit(c, line));
     this.series.forEach((series) => this.drawSeries(c, series));
@@ -130,10 +137,10 @@ export class Plot extends Surface {
     c.lineWidth = 1;
     c.textAlign = "center";
     c.textBaseline = "top";
-    for (const value of ticks(this.x.min, this.x.max, Math.max(2, this.plotWidth / 90))) {
+    for (const value of this.x.ticks ?? ticks(this.x.min, this.x.max, Math.max(2, this.plotWidth / 90))) {
       const x = Math.round(this.xOf(value)) + 0.5;
-      this.stroke(c, [[x, MARGIN.top], [x, MARGIN.top + this.plotHeight]]);
-      c.fillText(format(this.x, value), x, MARGIN.top + this.plotHeight + 4);
+      this.stroke(c, [[x, this.margin.top], [x, this.margin.top + this.plotHeight]]);
+      c.fillText(format(this.x, value), x, this.margin.top + this.plotHeight + 4);
     }
     c.textAlign = "right";
     c.textBaseline = "middle";
@@ -143,17 +150,17 @@ export class Plot extends Surface {
       : ticks(this.y.min, this.y.max, Math.max(2, this.plotHeight / 45));
     for (const value of yTicks) {
       const y = Math.round(this.yOf(value)) + 0.5;
-      this.stroke(c, [[MARGIN.left, y], [MARGIN.left + this.plotWidth, y]]);
-      c.fillText(format(this.y, value), MARGIN.left - 6, y);
+      this.stroke(c, [[this.margin.left, y], [this.margin.left + this.plotWidth, y]]);
+      c.fillText(format(this.y, value), this.margin.left - 6, y);
     }
     c.textAlign = "center";
     c.textBaseline = "bottom";
-    c.fillText(this.x.label, MARGIN.left + this.plotWidth / 2, this.height);
+    if (this.x.label) c.fillText(this.x.label, this.margin.left + this.plotWidth / 2, this.height);
     c.save();
-    c.translate(0, MARGIN.top + this.plotHeight / 2);
+    c.translate(0, this.margin.top + this.plotHeight / 2);
     c.rotate(-Math.PI / 2);
     c.textBaseline = "top";
-    c.fillText(this.y.label, 0, 0);
+    if (this.y.label) c.fillText(this.y.label, 0, 0);
     c.restore();
   }
 
@@ -168,9 +175,9 @@ export class Plot extends Surface {
     c.strokeStyle = color("muted");
     c.lineWidth = 1.5;
     c.setLineDash([6, 4]);
-    const [right, bottom] = [MARGIN.left + this.plotWidth, MARGIN.top + this.plotHeight];
-    if (x === undefined) this.stroke(c, [[MARGIN.left, this.yOf(y)], [right, this.yOf(y)]]);
-    else this.stroke(c, [[this.xOf(x), MARGIN.top], [this.xOf(x), bottom]]);
+    const [right, bottom] = [this.margin.left + this.plotWidth, this.margin.top + this.plotHeight];
+    if (x === undefined) this.stroke(c, [[this.margin.left, this.yOf(y)], [right, this.yOf(y)]]);
+    else this.stroke(c, [[this.xOf(x), this.margin.top], [this.xOf(x), bottom]]);
     c.restore();
   }
 
@@ -179,8 +186,8 @@ export class Plot extends Surface {
     for (const { x, y, name } of this.lines.filter((line) => line.name)) {
       c.textAlign = x === undefined ? "right" : "left";
       c.textBaseline = x === undefined ? "bottom" : "top";
-      if (x === undefined) c.fillText(name, MARGIN.left + this.plotWidth - 4, this.yOf(y) - 2);
-      else c.fillText(name, this.xOf(x) + 4, MARGIN.top + 2);
+      if (x === undefined) c.fillText(name, this.margin.left + this.plotWidth - 4, this.yOf(y) - 2);
+      else c.fillText(name, this.xOf(x) + 4, this.margin.top + 2);
     }
   }
 
@@ -219,6 +226,7 @@ export class Plot extends Surface {
       : (this.x.max - this.x.min) / series.dx / this.plotWidth;
     c.beginPath();
     let open = false;
+    let [first, last] = [null, null];
     const group = Math.max(1, Math.floor(perPixel));
     for (let n = 0; n < high.length; n += group) {
       let [min, max] = [Infinity, -Infinity];
@@ -233,9 +241,33 @@ export class Plot extends Surface {
       if (open) c.lineTo(x, this.yOf(max)); else c.moveTo(x, this.yOf(max));
       if (max - min > 0) c.lineTo(x, this.yOf(min));
       open = true;
+      first ??= x;
+      last = x;
     }
     c.stroke();
+    if (series.fill && first !== null) this.fillBelow(c, first, last, fill, series.bright);
     c.globalAlpha = 1;
+  }
+
+  /** Fills the area below the current path. */
+  fillBelow(c, first, last, fill, bright) {
+    const base = this.margin.top + this.plotHeight;
+    c.lineTo(last, base);
+    c.lineTo(first, base);
+    c.closePath();
+    c.fillStyle = fill;
+    c.globalAlpha = bright ? 0.45 : 0.75;
+    c.fill();
+    if (!bright) return;
+    const area = new Path2D();
+    const [left, right] = bright.map((value) => this.xOf(value));
+    area.rect(left, this.margin.top, right - left, this.plotHeight);
+    // The clip must not replace the current path.
+    c.save();
+    c.clip(area);
+    c.globalAlpha = 0.9;
+    c.fill();
+    c.restore();
   }
 
   /** Value of a series near a position. */
@@ -261,7 +293,7 @@ export class Plot extends Surface {
       return [`${this.formatX(x)} ${this.xUnit}`, ...readings.map(value)];
     };
     const vertical = (x) => this.stroke(c, [
-      [this.xOf(x), MARGIN.top], [this.xOf(x), MARGIN.top + this.plotHeight]]);
+      [this.xOf(x), this.margin.top], [this.xOf(x), this.margin.top + this.plotHeight]]);
     c.strokeStyle = color("text");
     c.lineWidth = 1;
     this.markers.forEach((x, n) => {
@@ -269,7 +301,7 @@ export class Plot extends Surface {
       c.fillStyle = color("text");
       c.textAlign = this.xOf(x) > this.width - 60 ? "right" : "left";
       c.textBaseline = "top";
-      c.fillText(n ? " B" : " A", this.xOf(x), MARGIN.top + 2 + 14 * n);
+      c.fillText(n ? " B" : " A", this.xOf(x), this.margin.top + 2 + 14 * n);
     });
     this.showMarkers(readings.at(-1));
     this.tip.hidden = this.pointer == null || !readings.length;
@@ -278,9 +310,9 @@ export class Plot extends Surface {
     vertical(x);
     this.tip.textContent = text(x).join("\n");
     const right = this.pointer > this.width / 2;
-    this.tip.style.left = right ? `${MARGIN.left + 8}px` : "auto";
-    this.tip.style.right = right ? "auto" : `${MARGIN.right + 8}px`;
-    this.tip.style.top = `${MARGIN.top + 8}px`;
+    this.tip.style.left = right ? `${this.margin.left + 8}px` : "auto";
+    this.tip.style.right = right ? "auto" : `${this.margin.right + 8}px`;
+    this.tip.style.top = `${this.margin.top + 8}px`;
   }
 
   /** Values of the markers for the main series, and their difference. */
@@ -325,7 +357,7 @@ export class Waterfall extends Surface {
   palette() {
     const dark = document.documentElement.dataset.theme === "dark";
     const steps = dark
-      ? ["#191919", "#0e3d7e", "#1757ac", "#257de0", "#6aabf1", "#cce3fd"]
+      ? ["#050807", "#0a3a19", "#0d6a29", "#12a53a", "#5fd47d", "#d6f7de"]
       : ["#ffffff", "#cce3fd", "#6aabf1", "#257de0", "#1757ac", "#0e3d7e"];
     const rgb = steps.map((s) => [1, 3, 5].map((n) => parseInt(s.slice(n, n + 2), 16)));
     return Array.from({ length: 256 }, (_, n) => {
@@ -364,6 +396,72 @@ export class Waterfall extends Surface {
 
   plotPixels() {
     return (this.width - MARGIN.left - MARGIN.right) * devicePixelRatio;
+  }
+}
+
+/** Oscilloscope with afterglow: older curves become dark slowly. */
+export class Afterglow extends Surface {
+  /** `limits` are lines with a name. The full height is from -range to +range. */
+  constructor() {
+    super();
+    Object.assign(this, { range: 100, limits: [] });
+    this.glow = element("canvas");
+  }
+
+  clear() {
+    Object.assign(this.glow, { width: this.canvas.width, height: this.canvas.height });
+    this.draw();
+  }
+
+  resize() {
+    Object.assign(this.glow, { width: this.node.clientWidth * devicePixelRatio, height: this.node.clientHeight * devicePixelRatio });
+    super.resize();
+  }
+
+  yOf(value) { return (0.5 - value / (2 * this.range)) * this.height; }
+
+  /** Adds a curve with the lowest and highest value of each column. */
+  add(low, high) {
+    if (!this.width || !this.glow.width) return;
+    const c = this.glow.getContext("2d");
+    c.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+    c.globalCompositeOperation = "destination-out";
+    c.fillStyle = "rgb(0 0 0 / 0.22)";
+    c.fillRect(0, 0, this.width, this.height);
+    c.globalCompositeOperation = "source-over";
+    c.strokeStyle = color("glow");
+    c.lineWidth = 1;
+    c.globalAlpha = 0.6;
+    c.beginPath();
+    for (let n = 0; n < high.length; n++) {
+      const x = (n / (high.length - 1)) * this.width;
+      c.lineTo(x, this.yOf(high[n]));
+      c.lineTo(x, this.yOf(low[n]));
+    }
+    c.stroke();
+    c.globalAlpha = 1;
+    this.draw();
+  }
+
+  draw() {
+    if (!this.width) return;
+    const c = this.context;
+    c.clearRect(0, 0, this.width, this.height);
+    if (this.glow.width) c.drawImage(this.glow, 0, 0, this.width, this.height);
+    c.font = FONT;
+    c.textAlign = "right";
+    c.lineWidth = 1;
+    for (const { y, name } of [{ y: 0, name: "" }, ...this.limits]) {
+      const position = Math.round(this.yOf(y)) + 0.5;
+      c.strokeStyle = color(name ? "muted" : "grid");
+      c.beginPath();
+      c.moveTo(0, position);
+      c.lineTo(this.width, position);
+      c.stroke();
+      c.textBaseline = y > 0 ? "bottom" : "top";
+      c.fillStyle = color("muted");
+      c.fillText(name, this.width - 6, position + (y > 0 ? -2 : 3));
+    }
   }
 }
 

@@ -1,6 +1,6 @@
 // Display of the MPX analyzer.
 
-import { Plot, VectorScope, Waterfall, element } from "/charts.js";
+import { Afterglow, Plot, VectorScope, Waterfall, element } from "/charts.js";
 
 const FULL_DEVIATION = 75e3;
 const STREAMS = { rf: 1, spectrum: 2, scope: 3, vector: 4, mask: 5 };
@@ -501,7 +501,7 @@ function overview() {
   };
 }
 
-/** Average, highest values and a stored reference of a spectrum. */
+/** Average and highest values of a spectrum. */
 class Trace {
   constructor() { this.reset(); }
 
@@ -510,11 +510,194 @@ class Trace {
   add(mean, highest, count) {
     if (this.mean?.length !== mean.length) this.reset();
     const power = mean.map((db) => 10 ** (db / 10));
-    this.mean = this.mean ? this.mean.map((old, n) => old + (power[n] - old) / count) : power;
+    this.mean = this.mean ? this.mean.map((old, n) => (Number.isNaN(old) ? power[n] : old + (power[n] - old) / count)) : power;
     this.highest = this.highest ? this.highest.map((old, n) => Math.max(old, highest[n])) : highest;
   }
 
   get decibels() { return this.mean.map((power) => 10 * Math.log10(power)); }
+}
+
+const SIGNALS = [["mpx", "MPX"], ["left", "Left"], ["right", "Right"], ["sum", "(L+R)/2"], ["difference", "(L−R)/2"], ["rds", "RDS data"]];
+
+/** Vertical or horizontal bar with colors from blue to red. */
+class ColorBar {
+  constructor({ name, min, max, vertical = false }) {
+    Object.assign(this, { min, max, vertical });
+    this.amount = element("div", { className: "amount" });
+    this.mark = element("div", { className: "mark", hidden: true });
+    this.value = element("b", { textContent: "–" });
+    this.name = element("span", { textContent: name });
+    this.node = element("div", { className: `color-bar ${vertical ? "vertical" : ""}` },
+      ...(vertical ? [this.value] : []),
+      element("div", { className: "track" }, this.amount, this.mark), this.name);
+  }
+
+  show(value, mark = null, text = "") {
+    const part = (x) => 100 * Math.max(0, Math.min(1, (x - this.min) / (this.max - this.min) || 0));
+    const rest = 100 - (Number.isFinite(value) && value !== null ? part(value) : 0);
+    this.amount.style.clipPath = this.vertical ? `inset(${rest}% 0 0 0)` : `inset(0 ${rest}% 0 0)`;
+    this.mark.hidden = mark === null || !Number.isFinite(mark);
+    this.mark.style.left = `${part(mark)}%`;
+    this.value.textContent = text || "–";
+  }
+}
+
+/** All important data on one page without scrolling. */
+function monitor() {
+  const cell = (className, title = "") => element("div", { className: `cell ${className}`, title, textContent: "–" });
+  const station = {
+    frequency: cell("frequency", "Frequency in MHz"), ps: cell("ps", "Station name (PS)"), pi: cell("pi", "Program identification (PI)"),
+    text: cell("text", "RadioText"), pty: cell("pty", "Program type (PTY)"), clock: cell("clock", "Clock of the station (RDS)"),
+    errors: cell("errors", "RDS blocks with errors"),
+  };
+  const flag = (name, title, read) => ({ node: element("div", { className: "cell flag", title, textContent: name }), read });
+  const identification = (bit) => ({ rds: { data: d } }) => d.decoder_identification !== null && (d.decoder_identification >> bit) & 1;
+  const flags = {
+    tp: flag("TP", "Traffic program", (r) => r.rds.data.traffic_program),
+    ta: flag("TA", "Traffic announcement", (r) => r.rds.data.traffic_announcement),
+    ms: flag("MS", "Lit: music. Dark: speech", (r) => r.rds.data.music),
+    st: flag("ST", "Stereo pilot", (r) => r.pilot.present),
+    ah: flag("AH", "Artificial head", identification(1)),
+    cmp: flag("CMP", "Compressed", identification(2)),
+  };
+  const bars = {
+    noise: new ColorBar({ name: "C/N", min: 0, max: 60, vertical: true }),
+    level: new ColorBar({ name: "dBµV", min: 0, max: 110, vertical: true }),
+    converter: new ColorBar({ name: "I/Q", min: -48, max: 0, vertical: true }),
+  };
+  bars.noise.node.title = "Carrier to noise ratio in 200 kHz (estimate) in dB";
+  bars.level.node.title = "Input level";
+  bars.converter.node.title = "Peak at the converter in dBFS";
+
+  const tile = (name, unit, className, title) => {
+    const value = element("div", { className: "cell value", textContent: "–" });
+    const node = element("div", { className: `reading ${className}`, title },
+      element("div", { className: "cell name" }, name, element("small", { textContent: unit })), value);
+    return { show(text, state = "") { value.textContent = text; node.dataset.state = state; } , node };
+  };
+  const tiles = {
+    power: tile("Power", "dBr", "", "MPX power in 60 s"),
+    modulation: tile("+ Mod −", "kHz", "wide", "Positive and negative peak deviation"),
+    pilot: tile("Pilot", "kHz", "", "Deviation of the 19 kHz pilot"),
+    rds: tile("RDS", "kHz", "", "Deviation of the RDS subcarrier"),
+    channels: tile("L  R", "kHz", "wide", "Peaks of the left and right channel without de-emphasis"),
+  };
+  const levels = ["left", "right"].map((key) => ({ key, rms: null, bar: new ColorBar({ name: key === "left" ? "L" : "R", min: -40, max: 6 }) }));
+  const loudness = tile("LUFS", "3 s", "", "Short-term loudness");
+  const psr = tile("PSR", "dB", "", "Peak to short-term loudness ratio");
+  const scale = element("div", { className: "bar-scale" }, ...[-36, -30, -24, -18, -12, -6, 0].map((db) => {
+    const mark = element("span", { textContent: number(db, 0) });
+    mark.style.left = `${(100 * (db + 40)) / 46}%`;
+    return mark;
+  }));
+
+  const margin = { left: 38, right: 10, top: 8, bottom: 20 };
+  const rf = new Plot({
+    x: { min: 0, max: 1, format: (mhz) => (Number.isInteger(Math.round(mhz * 100) / 10) ? mhz.toFixed(1) : mhz.toFixed(2)) }, y: { min: -90, max: 0 }, unit: "dBFS", xUnit: "MHz", margin,
+    onPick: (mhz) => rf.series.length && tune(Math.round(mhz * 10) / 10),
+  });
+  rf.canvas.title = "Click: tune to this frequency";
+  const multiplex = new Plot({ x: { min: 0, max: 80 }, y: { min: -90, max: 5 }, unit: "dB", xUnit: "kHz", margin });
+  const scope = new Afterglow();
+  const traces = { rf: new Trace(), multiplex: new Trace() };
+  const names = { spectrum: element("span"), scope: element("span") };
+  const panel = (className, title, ...children) => element("section", { className: `panel ${className}` }, element("h2", {}, title), ...children);
+  const full = button("⛶", () => (document.fullscreenElement ? document.exitFullscreen() : node.requestFullscreen()), "Full screen");
+  full.className = "full-screen";
+  full.ariaLabel = "Full screen";
+
+  const node = element("div", { className: "monitor" },
+    element("section", { className: "panel station" },
+      element("div", { className: "bars" }, ...Object.values(bars).map((bar) => bar.node)),
+      element("div", { className: "row" }, station.frequency, station.ps, station.pi, full),
+      element("div", { className: "row" }, station.text),
+      element("div", { className: "row" }, station.pty, flags.tp.node, flags.ta.node, flags.ms.node),
+      element("div", { className: "row small" }, station.clock, flags.st.node, flags.ah.node, flags.cmp.node, station.errors)),
+    element("section", { className: "panel numbers" },
+      element("div", { className: "readings" }, ...Object.values(tiles).map((t) => t.node)),
+      element("div", { className: "loudness" },
+        element("div", { className: "levels", title: "Audio level after the de-emphasis. The line is the peak without de-emphasis. 0 dB is 75 kHz." },
+          scale, ...levels.map(({ bar }) => bar.node)),
+        loudness.node, psr.node)),
+    panel("", "RF spectrum", rf.node),
+    panel("", names.scope, scope.node),
+    panel("", names.spectrum, multiplex.node));
+
+  return {
+    streams: ["rf", "spectrum", "scope", "vector"],
+    node,
+    state({ settings, view }, changed) {
+      if (changed) Object.values(traces).forEach((trace) => trace.reset());
+      station.frequency.textContent = number(settings.frequency_mhz, 2).replace(/0$/, "");
+      const isMpx = { spectrum: view.spectrum_signal === "mpx", scope: view.scope_signal === "mpx" };
+      names.spectrum.replaceChildren(select("Spectrum", SIGNALS, view.spectrum_signal, (spectrum_signal) => { traces.multiplex.reset(); changeView({ spectrum_signal }); }));
+      names.scope.replaceChildren(select("Oscilloscope", SIGNALS, view.scope_signal, (scope_signal) => changeView({ scope_signal })));
+      multiplex.x.ticks = isMpx.spectrum ? [5, 10, 15, 19, 23, 30, 38, 46, 53, 57, 61, 67, 76] : undefined;
+      multiplex.isMpx = isMpx.spectrum;
+      scope.range = view.scope_signal === "rds" ? 10 : 100;
+      scope.limits = isMpx.scope ? [{ y: 75, name: "+75 kHz" }, { y: -75, name: "−75 kHz" }] : [];
+      scope.clear();
+    },
+    report(r) {
+      const { deviation: dev, pilot, rds, power, stereo, input } = r;
+      const { data: d } = rds;
+      const known = r.carrier_offset !== null;
+      station.ps.textContent = d.ps?.trim() || "–";
+      station.pi.textContent = d.pi === null ? "–" : d.pi.toString(16).toUpperCase().padStart(4, "0");
+      station.text.textContent = d.radio_text?.trim() || "–";
+      station.pty.textContent = d.pty === null ? "–" : PROGRAM_TYPES[d.pty] || "No program type";
+      station.clock.textContent = d.clock_time ?? "–";
+      station.errors.textContent = rds.block_error_rate === null ? "–" : `${number(100 * rds.block_error_rate)}%`;
+      for (const { node: lamp, read } of Object.values(flags)) lamp.classList.toggle("on", Boolean(read(r)));
+
+      bars.noise.show(r.carrier_to_noise, null, number(r.carrier_to_noise, 0));
+      const level = input.level;
+      bars.level.node.hidden = !level;
+      if (level) bars.level.show(level.dbuv, null, number(level.dbuv, 0));
+      bars.converter.node.hidden = !r.reflection;
+      bars.converter.show(input.converter_peak_dbfs, null, number(input.converter_peak_dbfs, 0));
+
+      const limit = app.state.settings.power_limit_db + 0.2;
+      const range = (value, min, max) => (value >= min && value <= max ? "good" : "warning");
+      tiles.power.show(signed(power.sixty_seconds, 1), power.sixty_seconds === null ? "" : power.sixty_seconds <= limit ? "good" : "warning");
+      tiles.modulation.show(known ? `${number(dev.positive / 1e3, 0)} ${number(dev.negative / 1e3, 0)}` : "–",
+        !known ? "" : Math.max(dev.positive, dev.negative) <= FULL_DEVIATION ? "good" : "critical");
+      tiles.pilot.show(pilot.present ? number(pilot.deviation / 1e3) : "–", pilot.present ? range(pilot.deviation, 6e3, 7.5e3) : "");
+      tiles.rds.show(rds.status === "none" ? "–" : number(rds.deviation / 1e3), rds.status === "none" ? "" : range(rds.deviation, 1e3, 7.5e3));
+      tiles.channels.show(["left", "right"].map((key) => number(stereo[key].peak / 1e3, 0)).join(" "));
+      loudness.show(number(r.loudness.short_term));
+      psr.show(number(r.loudness.psr));
+      for (const { key, rms, bar } of levels) bar.show(rms, 20 * Math.log10(stereo[key].peak / FULL_DEVIATION));
+    },
+    frame(stream, values) {
+      if (stream === STREAMS.rf) {
+        const { start, step, first, second } = curves(values);
+        const known = first.findIndex((db) => !Number.isNaN(db));
+        const end = first.findLastIndex((db) => !Number.isNaN(db)) + 1;
+        if (end <= known) return;
+        traces.rf.add(first.slice(known, end), second.slice(known, end), 3);
+        const center = app.state.settings.frequency_mhz;
+        const [x0, dx] = [center + (start + known * step) / 1e6, step / 1e6];
+        Object.assign(rf.x, { min: x0, max: x0 + (end - known) * dx });
+        rf.show([{ name: "Level", color: "series-1", x0, dx, y: traces.rf.decibels, fill: true, bright: [center - 0.1, center + 0.1], thin: true }]);
+      } else if (stream === STREAMS.spectrum) {
+        const { step, first, second } = curves(values);
+        const count = multiplex.isMpx ? Math.ceil(80e3 / step) : first.length;
+        multiplex.x.max = (count * step) / 1e3;
+        traces.multiplex.add(first.slice(0, count), second.slice(0, count), 3);
+        multiplex.show([{ name: "Level", color: "series-1", x0: 0, dx: step / 1e3, y: traces.multiplex.decibels, fill: true, thin: true }]);
+      } else if (stream === STREAMS.scope) {
+        const count = values[1];
+        scope.add(values.subarray(2, 2 + count), values.subarray(2 + count, 2 + 2 * count));
+      } else if (stream === STREAMS.vector) {
+        levels.forEach((level, side) => {
+          let sum = 0;
+          for (let n = side; n < values.length; n += 2) sum += values[n] ** 2;
+          level.rms = 10 * Math.log10((2 * sum) / (values.length / 2));
+        });
+      }
+    },
+  };
 }
 
 function spectrum() {
@@ -524,7 +707,6 @@ function spectrum() {
   const traces = { rf: new Trace(), mpx: new Trace() };
   const options = store.get("spectrum", { average: 10, hold: false });
   let reference = {};
-  const names = [["mpx", "MPX"], ["left", "Left"], ["right", "Right"], ["sum", "(L+R)/2"], ["difference", "(L−R)/2"], ["rds", "RDS data"]];
   const bands = [{ x: 19, name: "Pilot" }, { x: 38, name: "38 kHz" }, { x: 57, name: "RDS" }];
   const reset = () => { traces.rf.reset(); traces.mpx.reset(); };
   const signalSelect = element("span");
@@ -554,7 +736,7 @@ function spectrum() {
       element("div", { className: "toolbar" }, signalSelect),
       card(["Spectrum of the signal ", element("small", { textContent: "0 dB is a sine wave with 75 kHz deviation" })], mpx.node)),
     state({ view }) {
-      signalSelect.replaceChildren(select("Signal", names, view.spectrum_signal, (spectrum_signal) => {
+      signalSelect.replaceChildren(select("Signal", SIGNALS, view.spectrum_signal, (spectrum_signal) => {
         reference.mpx = null;
         traces.mpx.reset();
         changeView({ spectrum_signal });
@@ -564,9 +746,13 @@ function spectrum() {
     frame(stream, values) {
       const frame = curves(values);
       if (stream === STREAMS.rf) {
-        traces.rf.add(frame.first, frame.second, options.average);
-        show(rf, traces.rf, "rf", frame);
-        waterfall.add(frame.first);
+        // The frame has the full range of the receiver. This screen shows only the station.
+        const from = Math.round((rf.x.min * 1e3 - frame.start) / frame.step);
+        const to = Math.round((rf.x.max * 1e3 - frame.start) / frame.step);
+        const near = { ...frame, start: frame.start + from * frame.step, first: frame.first.slice(from, to), second: frame.second.slice(from, to) };
+        traces.rf.add(near.first, near.second, options.average);
+        show(rf, traces.rf, "rf", near);
+        waterfall.add(near.first);
       } else if (stream === STREAMS.spectrum) {
         mpx.x.max = (frame.first.length * frame.step) / 1e3;
         traces.mpx.add(frame.first, frame.second, options.average);
@@ -578,7 +764,6 @@ function spectrum() {
 
 function scope() {
   const plot = new Plot({ x: { min: 0, max: 5, label: "Time (ms)" }, y: { min: -100, max: 100, label: "Deviation (kHz)" }, unit: "kHz", xUnit: "ms", markers: true });
-  const names = [["mpx", "MPX"], ["left", "Left"], ["right", "Right"], ["sum", "(L+R)/2"], ["difference", "(L−R)/2"], ["rds", "RDS data"]];
   const tools = element("div", { className: "toolbar" });
   const readout = element("span", { className: "readout" });
   let frozen = false;
@@ -602,7 +787,7 @@ function scope() {
       Object.assign(plot.y, { min: -range, max: range });
       plot.lines = view.scope_signal === "mpx" ? [{ y: 75, name: "+75 kHz" }, { y: -75, name: "−75 kHz" }] : [];
       tools.replaceChildren(
-        select("Signal", names, view.scope_signal, (scope_signal) => changeView({ scope_signal })),
+        select("Signal", SIGNALS, view.scope_signal, (scope_signal) => changeView({ scope_signal })),
         select("Time", [0.2, 0.5, 1, 2, 5, 10, 20, 50, 100].map((ms) => [ms, `${ms} ms`]), view.scope_ms, (scope_ms) => changeView({ scope_ms })),
         select("Trigger", [[null, "Off"], [0, "0 kHz, up"], [10, "10 kHz, up"], [30, "30 kHz, up"], [60, "60 kHz, up"]], view.scope_trigger, (scope_trigger) => changeView({ scope_trigger })),
         freeze, hold, readout);
@@ -1095,10 +1280,11 @@ function settings() {
   };
 }
 
-const SCREENS = { Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, RDS: rds, Audio: audio, Receiver: receiver, Calibration: calibration, Settings: settings };
+const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, RDS: rds, Audio: audio, Receiver: receiver, Calibration: calibration, Settings: settings };
 
 function openScreen(name) {
-  app.screenName = SCREENS[name] ? name : "Overview";
+  app.screenName = SCREENS[name] ? name : "Monitor";
+  document.body.dataset.screen = app.screenName;
   if (store.get("screen") !== app.screenName) store.set("screen", app.screenName);
   app.screen = SCREENS[app.screenName]();
   byId("tabs").replaceChildren(...Object.keys(SCREENS).map((title) => {
@@ -1126,7 +1312,7 @@ function startScreen() {
   }
   localStorage.clear();
   document.documentElement.dataset.theme = store.get("theme", "dark");
-  openScreen(store.get("screen", "Overview"));
+  openScreen(store.get("screen", "Monitor"));
 }
 
 startHeader();
