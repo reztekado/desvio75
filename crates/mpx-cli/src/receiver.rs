@@ -153,11 +153,13 @@ fn set_gain(tuner: &mut dyn Tuner, gain: &str) -> Result<usize, Error> {
 
 pub fn measure(arguments: &MeasureArguments, kernels: Kernels) -> Result<(), Error> {
     let frequency = valid_frequency(arguments.frequency)?;
-    let front_end = arguments.receiver.front_end()?;
+    let mut front_end = arguments.receiver.front_end()?;
     let (mut tuner, profile, _) = arguments.device.open(arguments.ppm)?;
     let ppm = arguments.ppm.or(profile.ppm).unwrap_or(0.0);
+    // The signal processing corrects the difference to the real frequency of the tuner.
+    let center = tuner.set_center(frequency - front_end.carrier_offset)?;
+    front_end.carrier_offset = frequency - center;
     let mut session = Session::new(kernels, &arguments.options, front_end, ppm)?;
-    tuner.set_center(frequency - front_end.carrier_offset)?;
     let index = set_gain(tuner.as_mut(), &arguments.gain)?;
     let gain = tuner.gains()[index];
     eprintln!("{} MHz, gain {gain:.1} dB", arguments.frequency);

@@ -57,6 +57,10 @@ too high. If you know the error, store it. This example is for -2 ppm:
 mpx calibrate clock -2
 ```
 
+The tuner can set its frequency only in steps of approximately 30 Hz near 100 MHz. The program
+calculates the real frequency and corrects the difference. This calculation is available for the
+tuners R820T, R820T2 and R828D.
+
 If you have a signal with a very accurate frequency, you can measure the error:
 
 ```bash

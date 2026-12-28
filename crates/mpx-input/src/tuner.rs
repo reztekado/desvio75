@@ -7,8 +7,9 @@ use mpx_rtlsdr::{BLOCK_LEN, Device, DeviceInfo};
 
 /// A receiver with a sample rate of 2.4 MS/s.
 pub trait Tuner {
-    /// Sets the frequency in Hz at the center of the receiver signal.
-    fn set_center(&mut self, frequency: f64) -> Result<(), Error>;
+    /// Sets the frequency in Hz at the center of the receiver signal. Gives the real frequency,
+    /// which can be different by some hundred hertz.
+    fn set_center(&mut self, frequency: f64) -> Result<f64, Error>;
 
     /// Nominal gains in dB, from the lowest to the highest.
     fn gains(&self) -> &[f64];
@@ -28,6 +29,8 @@ pub trait Tuner {
     }
 }
 
+const _: () = assert!(mpx_rtlsdr::SAMPLE_RATE as f64 == INPUT_RATE);
+
 /// RTL-SDR dongle.
 #[derive(Debug)]
 pub struct RtlSdr {
@@ -44,7 +47,7 @@ impl RtlSdr {
 
     pub fn open(info: &DeviceInfo, ppm: f64) -> Result<Self, Error> {
         const START_FREQUENCY: u32 = 100_000_000;
-        let device = Device::open(info.index, INPUT_RATE as u32, START_FREQUENCY)?;
+        let device = Device::open(info.index, START_FREQUENCY)?;
         let gains = device
             .gains()
             .iter()
@@ -60,10 +63,11 @@ impl RtlSdr {
 }
 
 impl Tuner for RtlSdr {
-    fn set_center(&mut self, frequency: f64) -> Result<(), Error> {
+    fn set_center(&mut self, frequency: f64) -> Result<f64, Error> {
         // With a clock that is too fast, the tuner receives a frequency that is too high.
         let frequency = corrected_frequency(frequency, self.ppm);
-        Ok(self.device.set_frequency(frequency.round() as u32)?)
+        let real = self.device.set_frequency(frequency.round() as u32)?;
+        Ok(real * (1.0 + self.ppm * 1e-6))
     }
 
     fn gains(&self) -> &[f64] {

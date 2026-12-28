@@ -4,8 +4,9 @@ Software for measurements on FM broadcast signals with an RTL-SDR Blog V3 receiv
 The main goals are accuracy first, then speed. The targets are Fedora 44/45 and Windows 10/11.
 
 **Status: phase 3 of 6.** All measurements operate from the command line, with an RTL-SDR dongle, a
-file or a sound card. The program has no graphical display yet. The dongle functions were tested
-only with a simulated dongle.
+file or a sound card. The program has no graphical display yet. The `measure`
+command was tested with an RTL-SDR Blog V3. The level calibration was tested only with a simulated
+dongle.
 
 | Phase | Contents | Status |
 |---|---|---|

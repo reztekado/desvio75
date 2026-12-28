@@ -267,9 +267,16 @@ fn calibrate_frequency(arguments: &FrequencyArguments, kernels: Kernels) -> Resu
     const MIN_SECONDS: f64 = 5.0;
     let frequency = valid_frequency(arguments.frequency)?;
     let (mut tuner, mut profile, name) = arguments.device.open(Some(0.0))?;
-    tuner.set_center(frequency - carrier_offset())?;
+    let center = tuner.set_center(frequency - carrier_offset())?;
     select_gain(tuner.as_mut())?;
-    let mut analyzer = Analyzer::new(kernels, &AnalyzerConfig::default());
+    let config = AnalyzerConfig {
+        front_end: FrontEndConfig {
+            carrier_offset: frequency - center,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut analyzer = Analyzer::new(kernels, &config);
     let mut offsets = Vec::new();
     let mut samples = 0;
     while (samples as f64) < arguments.seconds.max(MIN_SECONDS) * mpx_dsp::frontend::INPUT_RATE {
@@ -384,7 +391,7 @@ mod tests {
     struct SharedTuner(Rc<RefCell<SimulatedTuner>>);
 
     impl Tuner for SharedTuner {
-        fn set_center(&mut self, frequency: f64) -> Result<(), Error> {
+        fn set_center(&mut self, frequency: f64) -> Result<f64, Error> {
             self.0.borrow_mut().set_center(frequency)
         }
         fn gains(&self) -> &[f64] {

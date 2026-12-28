@@ -1,6 +1,9 @@
 //! Safe interface to the RTL-SDR Blog driver.
 
 mod ffi;
+mod tuning;
+
+pub use tuning::SAMPLE_RATE;
 
 // The C library calls libusb. This line links it.
 use libusb1_sys as _;
@@ -162,9 +165,9 @@ pub struct Device {
 }
 
 impl Device {
-    /// Opens a dongle and starts it. All automatic gain controls are off, because the level
+    /// Opens a dongle and starts it with [`SAMPLE_RATE`]. All automatic gain controls are off, because the level
     /// measurement needs a known gain.
-    pub fn open(index: u32, sample_rate: u32, frequency: u32) -> Result<Self, DeviceError> {
+    pub fn open(index: u32, frequency: u32) -> Result<Self, DeviceError> {
         let mut device = ptr::null_mut();
         // SAFETY: the pointer is valid. After an error, the library frees the device.
         check("open", unsafe { ffi::rtlsdr_open(&mut device, index) })?;
@@ -180,13 +183,15 @@ impl Device {
         };
         // SAFETY: the device is valid.
         unsafe {
+            // The frequency is first, because the driver tunes to 0 Hz if it sets the sample
+            // rate without a frequency.
+            check("frequency", ffi::rtlsdr_set_center_freq(device, frequency))?;
             check(
                 "sample rate",
-                ffi::rtlsdr_set_sample_rate(device, sample_rate),
+                ffi::rtlsdr_set_sample_rate(device, SAMPLE_RATE),
             )?;
             check("AGC", ffi::rtlsdr_set_agc_mode(device, 0))?;
             check("gain mode", ffi::rtlsdr_set_tuner_gain_mode(device, 1))?;
-            check("frequency", ffi::rtlsdr_set_center_freq(device, frequency))?;
             check("reset", ffi::rtlsdr_reset_buffer(device))?;
         }
 
@@ -225,17 +230,23 @@ impl Device {
     }
 
     /// True for the tuners R820T, R820T2 and R828D.
-    pub fn has_rafael_tuner(&self) -> bool {
+    fn has_rafael_tuner(&self) -> bool {
         // SAFETY: the device is valid.
         let tuner = unsafe { ffi::rtlsdr_get_tuner_type(self.handle.0) };
         matches!(tuner, 5 | 6)
     }
 
-    /// Sets the center frequency in Hz.
-    pub fn set_frequency(&mut self, frequency: u32) -> Result<(), DeviceError> {
+    /// Sets the center frequency in Hz. Gives the real frequency, which is different because the
+    /// tuner has steps.
+    pub fn set_frequency(&mut self, frequency: u32) -> Result<f64, DeviceError> {
         // SAFETY: the device is valid.
         let code = unsafe { ffi::rtlsdr_set_center_freq(self.handle.0, frequency) };
-        check("frequency", code)
+        check("frequency", code)?;
+        Ok(if self.has_rafael_tuner() {
+            tuning::real_center(frequency)
+        } else {
+            f64::from(frequency)
+        })
     }
 
     /// Sets one of the values of [`Self::gains`].
@@ -294,6 +305,6 @@ mod tests {
     fn missing_device_gives_an_error() {
         // The number of devices is not important, but this index is never valid.
         let _ = devices();
-        assert!(Device::open(1000, 2_400_000, 100_000_000).is_err());
+        assert!(Device::open(1000, 100_000_000).is_err());
     }
 }

@@ -89,10 +89,12 @@ impl SimulatedTuner {
 }
 
 impl Tuner for SimulatedTuner {
-    fn set_center(&mut self, frequency: f64) -> Result<(), Error> {
-        self.center = frequency;
+    fn set_center(&mut self, frequency: f64) -> Result<f64, Error> {
+        // A real tuner also has steps.
+        const STEP: f64 = 27.0;
+        self.center = (frequency / STEP).floor() * STEP;
         self.generator = None;
-        Ok(())
+        Ok(self.center)
     }
 
     fn gains(&self) -> &[f64] {
