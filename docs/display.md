@@ -142,14 +142,16 @@ center digitally. With an offset of +600 kHz and a station at 104.5 MHz, the don
 **Which value is the best?** The software has the same accuracy with all values, but the dongle and the
 signals around your station can make a difference:
 
-- The I/Q error of the dongle makes a weak copy of each signal on the other side of the center. With +300 kHz,
-  a station 600 kHz below your station falls into its channel. With +600 kHz, this is the frequency 1.2 MHz
-  below.
-- Interference and noise of the dongle are not the same at all frequencies.
+- The tuner also receives its mirror frequency with a lower level. It is 3.63 MHz minus two times the offset
+  above the station: 3.03 MHz at +300 kHz, 2.43 MHz at +600 kHz and 4.23 MHz at -300 kHz. A strong station
+  there disturbs the measurement.
+- The dongle makes noise and weak carriers itself. They are not the same at all frequencies.
 
-Thus try some values, for example ±300, ±450 and ±600 kHz, and compare the C/N, the RDS errors and the AM
-noise. The screen *Condition* can store the values for this comparison. Keep the gain at a fixed value during
-the test.
+*Find the best frequency offset* in the screen *Dongle* measures the station two times at ±300, ±450, ±600
+and ±750 kHz and at your present offset. It selects by the C/N and the AM noise, and does not use offsets
+with too much level. Differences below 1 dB (C/N) and 2 dB (AM noise) are not important. If more than one
+offset is good, the best one is that with the smallest distance, because it also permits the full emission
+check. The result is valid for this station, this place and this dongle.
 
 ## Files as source
 

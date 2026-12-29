@@ -31,6 +31,8 @@ pub struct SimulatedTuner {
     input_dbuv: f64,
     mpx: MpxConfig,
     others: Vec<Station>,
+    /// Carriers that the dongle makes itself: distance from the center in Hz, and level in dBFS.
+    spurs: Vec<(f64, f64)>,
     center: f64,
     /// Real error of the simulated clock in parts per million.
     clock_error: f64,
@@ -52,6 +54,7 @@ impl SimulatedTuner {
             input_dbuv,
             mpx,
             others: Vec::new(),
+            spurs: Vec::new(),
             center: frequency - 300e3,
             clock_error: 0.0,
             ppm: 0.0,
@@ -77,6 +80,12 @@ impl SimulatedTuner {
             input_dbuv,
             mpx,
         });
+        self
+    }
+
+    /// Adds a carrier that is always at the same distance from the center.
+    pub fn with_spur(mut self, offset: f64, level_dbfs: f64) -> Self {
+        self.spurs.push((offset, level_dbfs));
         self
     }
 
@@ -121,6 +130,8 @@ impl SimulatedTuner {
             .filter(|(frequency, ..)| (frequency - self.center).abs() < RANGE)
             .map(|(f, dbuv, mpx)| (f - self.center, self.level_of(f, dbuv), mpx.clone()))
             .collect();
+        let spurs = self.spurs.iter();
+        signals.extend(spurs.map(|&(offset, level)| (offset, level, MpxConfig::default())));
         if signals.is_empty() {
             signals.push((0.0, NO_SIGNAL, MpxConfig::default()));
         }

@@ -19,7 +19,7 @@ pub use profile::{InputLevel, InputStatus, LevelStatus, Profile};
 pub use receiver_test::{ConnectionResult, ConnectionTest, GainResult, GainTest};
 pub use signal_meter::{SignalMeter, SignalReport};
 pub use simulator::SimulatedTuner;
-pub use tuner::{RtlSdr, Tuner, select_gain};
+pub use tuner::{HIGHEST_PEAK, RtlSdr, Tuner, select_gain};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 

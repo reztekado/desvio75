@@ -1517,6 +1517,7 @@ function dongle() {
   const start = (test) => () => send({ command: "test_receiver", test });
   const connectionButton = button("Test the connection (10 s)", start("connection"));
   const gainButton = button("Test all gains (5 s)", start("gains"));
+  const offsetButton = button("Find the best frequency offset (1 min)", start("offsets"));
   const cancel = button("Cancel", () => send({ command: "cancel_test" }));
   const progress = element("span", { className: "readout" });
   const reset = button("Start again", () => send({ command: "reset_link" }), "Starts the measurement of the connection again");
@@ -1586,9 +1587,42 @@ function dongle() {
   const gainCard = card("Gain and noise", legend(["Station", "series-1"], ["Noise", "series-2"]), gains.node, gainText, element("div", { className: "actions" }, useGain));
   gainCard.classList.add("wide");
 
+  const useOffset = button("Use the best offset", () => changeSettings({ offset_khz: app.state.tests.offsets.best_khz }));
+  const offsetText = element("p", { className: "muted" });
+  const offsetRows = element("tbody");
+  const offsetTable = element("div", { className: "wide-table" }, element("table", { className: "list" },
+    element("thead", {}, element("tr", {}, ...["Offset", "C/N", "AM noise", "RDS errors", "Gain", ""].map((name) => element("th", { textContent: name })))), offsetRows));
+  const offsetCard = card(["Frequency offset ", element("small", { textContent: "of the active station" })], offsetText, offsetTable, element("div", { className: "actions" }, useOffset));
+  offsetCard.classList.add("wide");
+  let lastOffsets = "";
+
+  function showOffsets(o, isActive) {
+    // The user can click a button in the table, thus it changes only with new data.
+    const active = app.state.settings.offset_khz;
+    const data = JSON.stringify([o, active, isActive]);
+    if (data === lastOffsets) return;
+    lastOffsets = data;
+    const khz = (value) => `${signed(value, 0)} kHz`;
+    offsetTable.hidden = !o?.points.length;
+    useOffset.hidden = !o?.is_complete || o.best_khz === null || o.best_khz === active || (o.current_is_good && o.current_khz === active);
+    offsetText.textContent = !o ? "The interference is different at each position in the receiver range. This test measures the station two times at each offset, and finds the best one."
+      : !o.is_complete ? (isActive ? "The test is active." : "The test is not complete.")
+        : o.best_khz === null ? "There is no station that the program can measure without an overload."
+          : o.current_is_good ? `Your offset of ${khz(o.current_khz)} is good. No other value is better by an important difference.${Math.abs(o.current_khz) > 450 && Math.abs(o.best_khz) <= 450 ? ` For the full emission check in an ANATEL report, use ${khz(o.best_khz)}, which is also good.` : ""}`
+            : `Best offset: ${khz(o.best_khz)}. Your offset was ${khz(o.current_khz)}.`;
+    offsetRows.replaceChildren(...(o?.points ?? []).map((p) => element("tr", {},
+      element("td", {}, element(p.offset_khz === active ? "strong" : "span", { textContent: khz(p.offset_khz) + (p.offset_khz === active ? " (active)" : "") })),
+      element("td", { className: p.carrier_to_noise === null ? "" : `status ${noiseState(p.carrier_to_noise)}`, textContent: p.carrier_to_noise === null ? "No station" : `${number(p.carrier_to_noise)} dB` }),
+      element("td", { textContent: p.am_noise_db === null ? "–" : `${number(p.am_noise_db)} dB` }),
+      element("td", { textContent: p.rds_errors === null ? "–" : `${number(100 * p.rds_errors)}%` }),
+      element("td", { textContent: `${number(p.gain)} dB${p.is_overloaded ? ", overload" : ""}` }),
+      element("td", {}, ...(isActive || p.offset_khz === active ? [] : [button("Use", () => changeSettings({ offset_khz: p.offset_khz }))])))));
+  }
+
   function showTests({ tests, test_progress: part, running }) {
+    showOffsets(tests.offsets, part !== null);
     const isActive = part !== null;
-    connectionButton.disabled = gainButton.disabled = isActive || !running;
+    connectionButton.disabled = gainButton.disabled = offsetButton.disabled = isActive || !running;
     cancel.hidden = !isActive;
     progress.textContent = isActive ? `Test: ${number(100 * part, 0)}%. The measurements are interrupted.` : "The tests interrupt the measurements.";
     const { connection: c, gains: g } = tests;
@@ -1608,13 +1642,14 @@ function dongle() {
   return {
     streams: ["receiver"],
     node: element("div", { className: "screen" },
-      element("div", { className: "toolbar" }, connectionButton, gainButton, cancel, progress),
+      element("div", { className: "toolbar" }, connectionButton, gainButton, offsetButton, cancel, progress),
       card("Results", element("table", { className: "checks" }, element("tbody", {}, ...rows.map((row) => row.node)))),
       element("div", { className: "columns diagrams" },
         card("USB connection", delays.node, connection.node, connectionText, element("div", { className: "actions" }, reset)),
         card("Converter", histogram.node, converter.node),
         card("I/Q diagram", iq.node, balance.node),
         gainCard,
+        offsetCard,
         card("Signal", channel.node))),
     state: showTests,
     report(r) {
