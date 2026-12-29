@@ -2334,8 +2334,15 @@ function recorder() {
   };
 }
 
-/** The tilt correction is not necessary if the RC value is longer than this time in seconds. */
-const LONG_RC = 60;
+/** Range of the RC value in Stereo Tool in seconds, with both signs. Between the two longest values, the
+ * correction is off. */
+const RC_RANGE = [0.005, 5];
+/** Nearest correction that Stereo Tool permits, as a reciprocal value in 1/s. 0 is off. */
+function permittedTilt(correction) {
+  const [strongest, weakest] = RC_RANGE.map((seconds) => 1 / seconds);
+  const size = Math.abs(correction);
+  return size < weakest / 2 ? 0 : Math.sign(correction) * Math.min(strongest, Math.max(weakest, size));
+}
 /**
  * New RC value of the tilt correction, as its reciprocal value in 1/s.
  *
@@ -2368,11 +2375,11 @@ function adjustment() {
 
   const tiltStatus = element("p", { className: "status big" });
   const tiltHelp = element("p", { className: "muted" });
-  const rc = element("input", { id: "adjust-rc", inputMode: "numeric", placeholder: "Correction is off", value: saved.rc });
+  const rc = element("input", { id: "adjust-rc", inputMode: "numeric", placeholder: "Disabled", value: saved.rc });
   const tilt = new Values([
     ["Frequency of the square wave", (t) => `${number(t.frequency, 1)} Hz`],
     ["Tilt in one flat part", (t) => `${signed(-t.tilt_percent, 2)}%`],
-    ["Remaining RC value of the signal path", (t) => (Math.abs(t.rate) < 1 / LONG_RC ? `longer than ${LONG_RC} s` : `${microseconds(1 / t.rate)} µs`)],
+    ["Remaining RC value of the signal path", (t) => (Math.abs(t.rate) < 0.01 ? "longer than 100 s" : `${microseconds(1 / t.rate)} µs`)],
     ["Difference from the shape of an RC filter", (t) => `${number(t.error_percent, 2)}%`],
   ]);
   const plot = new Plot({ x: { min: 0, max: 20, label: "Time (ms)" }, y: deviationAxis(unit().large, -unit().large), unit: unit().name, xUnit: "ms" });
@@ -2383,8 +2390,12 @@ function adjustment() {
   }
   /** Reciprocal value in 1/s of the text in µs. Without a value, the correction is off. */
   const correction = () => {
-    const digits = Number(rc.value.replaceAll("−", "-").replace(/[^\d-]/g, ""));
-    return digits ? 1e6 / digits : 0;
+    const seconds = Number(rc.value.replaceAll("−", "-").replace(/[^\d-]/g, "")) / 1e6;
+    const [shortest, longest] = RC_RANGE;
+    const isPermitted = !seconds || (Math.abs(seconds) >= shortest && Math.abs(seconds) <= longest);
+    rc.setCustomValidity(isPermitted ? "" : "The value must be from 5,000 to 5,000,000 µs, with + or −. Empty: disabled.");
+    rc.reportValidity();
+    return seconds && isPermitted ? 1 / seconds : 0;
   };
   let square = null;
   let before = null;
@@ -2414,14 +2425,18 @@ function adjustment() {
 
   function showTilt() {
     if (!square) return;
-    const isGood = Math.abs(square.rate) < 0.05;
     const next = correctTilt({ correction: active, rate: square.rate }, before);
-    const text = Math.abs(next.correction) < 1 / LONG_RC ? "Switch off the tilt correction" : `Set the RC value to ${microseconds(1 / next.correction)} µs`;
-    tiltStatus.className = `status big ${isGood ? "good" : "warning"}`;
-    tiltStatus.textContent = isGood ? "The tilt is correct" : text;
-    tiltHelp.textContent = square.error_percent > 1 ? "The flat parts do not have the shape of one RC filter. More than one filter, or the frequency control of the exciter, has an effect. The correction can then only be approximate. Use a square wave with a higher frequency."
+    const best = permittedTilt(next.correction);
+    // Near "off", the range has a gap. The best value can then leave a small tilt.
+    const isGood = Math.abs(square.rate) < 0.05 || best === active;
+    const isTooStrong = Math.abs(next.correction) > 1.02 / RC_RANGE[0];
+    const text = best === 0 ? "Disable the tilt correction" : `Set the RC value to ${microseconds(1 / best)} µs`;
+    tiltStatus.className = `status big ${isTooStrong ? "critical" : isGood ? "good" : "warning"}`;
+    tiltStatus.textContent = isTooStrong ? "The tilt is too large for the correction" : isGood ? "The tilt is correct" : text;
+    tiltHelp.textContent = isTooStrong ? "The correction ends at 5,000 µs. Find the filter in the signal path, for example a small capacitor, and remove it."
+      : square.error_percent > 1 ? "The flat parts do not have the shape of one RC filter. More than one filter, or the frequency control of the exciter, has an effect. The correction can then only be approximate. Use a square wave with a higher frequency."
       : next.isOpposite ? "Your audio processor uses the opposite sign, and the program includes this."
-        : isGood ? "The remaining tilt is less than 0.13% at 20 Hz." : "Type the value in the audio processor and also here. Then look at the result, and repeat this if necessary.";
+        : isGood ? "There is no better RC value." : "Type the value in the audio processor and also here. Then look at the result, and repeat this if necessary.";
     tilt.show(square);
     const step = 1e3 / square.frequency / square.wave.length;
     const y = square.wave.map(inUnit);
@@ -2433,7 +2448,7 @@ function adjustment() {
   const levelCard = card("1. Output level", levelStatus, levelHelp, level.node,
     field("Wanted deviation (kHz)", target, "75 kHz is 100%."));
   const tiltCard = card("2. Tilt correction", tiltStatus, tiltHelp, wave, tilt.node,
-    field("RC value that is active in the audio processor (µs)", rc, "In Stereo Tool: Lows tilt correction (RC), with its sign. Empty: the correction is off. The program needs this value to calculate the new one."));
+    field("RC value that is active in the audio processor (µs)", rc, "In Stereo Tool: Lows tilt correction (RC), with its sign: ±5,000 to ±5,000,000 µs. Empty: disabled. The program needs this value to calculate the new one."));
   const waiting = (node, text) => { node.className = "status big"; node.textContent = text; };
   function show(t) {
     const isSine = t?.signal === "sine";

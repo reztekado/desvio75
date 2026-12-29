@@ -34,13 +34,19 @@ square wave decrease as `e^(-t/RC)`. This makes the peaks of the bass higher, th
 processor cannot control the deviation exactly.
 
 1. Select *Square* as the test tone, with a frequency of 30 to 100 Hz.
-2. Type the RC value that is active now, with its sign. If the correction is off, keep the field empty.
+2. Type the RC value that is active now, with its sign. If the correction is
+   disabled, keep the field empty.
 3. Set the RC value from the page in the processor, and type it also on the page.
 4. Look at the result. Repeat the steps if necessary.
 
 The program calculates the mean of all periods in 2 s. The reciprocal values of the RC products add, thus:
 
     1 / RC (new) = 1 / RC (active) + 1 / RC (measured)
+
+The RC value in Stereo Tool goes from −5,000 to −5,000,000 µs, then to *disabled*, and then from +5,000,000
+to +5,000 µs. *Disabled* is thus the same as an infinite RC value, and values near it have a very small
+effect: 5,000,000 µs changes a square wave of 50 Hz by only 0.2%. The page shows only values in this range.
+If the calculated value is between 5,000,000 µs and *disabled*, the page selects the nearest one of the two.
 
 It is not certain that each audio processor uses the same sign. If the first correction makes the tilt
 larger, the second measurement shows this, and the page then gives the value with the other sign.
