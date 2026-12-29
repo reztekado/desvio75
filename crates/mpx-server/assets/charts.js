@@ -125,6 +125,8 @@ export class Plot extends Surface {
     c.beginPath();
     c.rect(this.margin.left, this.margin.top, this.plotWidth, this.plotHeight);
     c.clip();
+    // The highest value of the axis is in the unit of the page.
+    this.phosphor?.draw(c, this.margin.left, this.margin.top, this.plotWidth, this.plotHeight, this.rangeKhz);
     this.lines.forEach((line) => this.drawLimit(c, line));
     this.series.forEach((series) => this.drawSeries(c, series));
     if (this.outline) this.drawOutline(c, this.outline);
@@ -430,12 +432,148 @@ export class Waterfall extends Surface {
   }
 }
 
+/** Colors of the phosphor display. Each step has the brightness from 0 to 1, red, green, blue and the
+ * opacity. The first color is the one of the theme. */
+export const PHOSPHOR_COLORS = {
+  theme: "Color of the theme", green: "Green (P31)", amber: "Amber (P3)", cyan: "Cyan (P7)", blue: "Blue (P11)", white: "White (P4)", red: "Red (P22)", scale: "Color scale",
+};
+const PHOSPHOR_BASE = { green: "#4dff88", amber: "#ffb000", cyan: "#3ee6e0", blue: "#4f8cff", white: "#dfe7ec", red: "#ff4a3d" };
+const COLOR_SCALE = [[0, 30, 50, 150, 0], [0.08, 35, 60, 175, 1], [0.25, 32, 150, 190, 1], [0.45, 40, 200, 70, 1], [0.62, 235, 215, 40, 1], [0.8, 255, 70, 50, 1], [1, 255, 200, 190, 1]];
+
+/** 256 colors from dark to bright. */
+function phosphorTable(name) {
+  const base = name === "theme" ? color("glow") : PHOSPHOR_BASE[name];
+  const isDark = document.documentElement.dataset.theme === "dark";
+  const parts = base?.match(/[0-9a-f]{2}/gi).map((hex) => parseInt(hex, 16));
+  // A very bright point becomes white, or black on a light background.
+  const end = isDark ? 255 : 0;
+  const stops = name === "scale" ? COLOR_SCALE
+    : [[0, ...parts, 0], [0.75, ...parts, 1], [1, ...parts.map((x) => x + (end - x) * 0.8), 1]];
+  const table = new Uint32Array(256);
+  const bytes = new Uint8ClampedArray(table.buffer);
+  for (let n = 0; n < 256; n++) {
+    const value = n / 255;
+    const upper = Math.max(1, stops.findIndex(([position]) => position >= value));
+    const [low, high] = [stops[upper - 1], stops[upper]];
+    const part = (value - low[0]) / (high[0] - low[0]);
+    const mix = (k) => low[k] + (high[k] - low[k]) * part;
+    bytes.set([mix(1), mix(2), mix(3), 255 * mix(4)], 4 * n);
+  }
+  return table;
+}
+
+/**
+ * Phosphor screen of an oscilloscope.
+ *
+ * The program sends the energy of the beam at each point. This class adds the decay with the time, and
+ * changes the energy into colors. `options` has the persistence in seconds (null is without an end),
+ * the brightness as a factor, the glow from 0 to 1, and the name of the colors.
+ */
+export class Phosphor {
+  constructor() {
+    this.canvas = element("canvas", { width: 0, height: 0 });
+    this.options = { persistence: 0.8, brightness: 1, glow: 0.5, colors: "theme" };
+    /** Smaller and smaller copies of the picture. Their enlargements are not sharp, and their sum is
+     * almost an exponential function of the distance, as the light around a real beam. */
+    this.halos = [4, 10, 25].map((factor) => ({ factor, canvas: element("canvas", { width: 0, height: 0 }) }));
+    this.clear();
+  }
+
+  clear() {
+    this.energy = null;
+    this.sweeps = 0;
+    this.canvas.width = 0;
+  }
+
+  set(options) {
+    this.options = { ...this.options, ...options };
+    this.table = phosphorTable(this.options.colors);
+    this.render();
+  }
+
+  /** Adds a picture of the program. The values start with a header of 6 numbers. */
+  add(values) {
+    const [step, columns, rows, range, sweeps, highest] = values;
+    const now = performance.now();
+    if (this.energy?.length !== columns * rows || this.range !== range || this.step !== step) {
+      this.clear();
+      this.energy = new Float32Array(columns * rows);
+      Object.assign(this, { columns, rows, range, step, time: now });
+    }
+    const { persistence } = this.options;
+    // After a long interruption, the old picture must not disappear at one time.
+    const decay = persistence === null ? 1 : Math.exp(-Math.min(0.5, (now - this.time) / 1e3) / persistence);
+    this.time = now;
+    const points = new Uint8Array(values.buffer, values.byteOffset + 24, columns * rows);
+    const scale = highest / 65025;
+    const { energy } = this;
+    for (let n = 0; n < energy.length; n++) energy[n] = energy[n] * decay + points[n] * points[n] * scale;
+    this.sweeps = this.sweeps * decay + sweeps;
+    this.render();
+  }
+
+  render() {
+    if (!this.energy || !this.sweeps) return;
+    this.table ??= phosphorTable(this.options.colors);
+    const { columns, rows, energy, table } = this;
+    if (this.canvas.width !== columns) Object.assign(this.canvas, { width: columns, height: rows });
+    const context = this.canvas.getContext("2d");
+    const image = context.createImageData(columns, rows);
+    const pixels = new Uint32Array(image.data.buffer);
+    // The brightness is the part of the time that the beam is at this point, thus it does not change with
+    // the persistence. A point that the beam touched only one time stays visible until it decays.
+    const standard = this.options.colors === "scale" ? 0.5 : 0.3;
+    const gain = (standard * rows * this.options.brightness) / this.sweeps;
+    const touched = 0.13 * Math.min(2, this.options.brightness);
+    for (let n = 0; n < energy.length; n++) {
+      const value = energy[n];
+      if (value < 1e-4) continue;
+      // This curve still shows differences between bright points.
+      const light = (value * gain) / (1 + value * gain);
+      const trace = touched * (1 - Math.exp(-20 * value));
+      pixels[n] = table[(255 * (light + trace - light * trace)) | 0];
+    }
+    context.putImageData(image, 0, 0);
+    if (!this.options.glow) return;
+    let source = this.canvas;
+    for (const { factor, canvas } of this.halos) {
+      // A point is higher than wide.
+      Object.assign(canvas, { width: Math.round(columns / factor), height: Math.round((1.5 * rows) / factor) });
+      const halo = canvas.getContext("2d");
+      halo.imageSmoothingQuality = "high";
+      halo.drawImage(source, 0, 0, canvas.width, canvas.height);
+      source = canvas;
+    }
+  }
+
+  /** Draws the picture into a field. `range` is the value at the top of the field, in kHz. */
+  draw(context, x, y, width, height, range) {
+    if (!this.canvas.width) return;
+    const full = (height * this.range) / range;
+    const place = [x, y + (height - full) / 2, width, full];
+    const { glow } = this.options;
+    if (glow) {
+      context.save();
+      // On a dark background, light adds to light.
+      if (document.documentElement.dataset.theme === "dark") context.globalCompositeOperation = "lighter";
+      context.imageSmoothingQuality = "high";
+      this.halos.forEach(({ canvas }, n) => {
+        context.globalAlpha = [0.5, 0.35, 0.25][n] * glow;
+        context.drawImage(canvas, ...place);
+      });
+      context.restore();
+    }
+    context.drawImage(this.canvas, ...place);
+  }
+}
+
 /** Oscilloscope with afterglow: older curves become dark slowly. */
 export class Afterglow extends Surface {
   /** `limits` are lines with a name. The full height is from -range to +range. */
   constructor() {
     super();
-    Object.assign(this, { range: 100, limits: [] });
+    // The phosphor display replaces the curves if `phosphor` is set. `rangeKhz` is its full scale.
+    Object.assign(this, { range: 100, rangeKhz: 100, limits: [], phosphor: null });
     this.glow = element("canvas");
   }
 
@@ -457,7 +595,8 @@ export class Afterglow extends Surface {
     const c = this.glow.getContext("2d");
     c.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
     c.globalCompositeOperation = "destination-out";
-    c.fillStyle = "rgb(0 0 0 / 0.22)";
+    // Part of the brightness that disappears with each curve.
+    c.fillStyle = `rgb(0 0 0 / ${this.fading ?? 0.22})`;
     c.fillRect(0, 0, this.width, this.height);
     c.globalCompositeOperation = "source-over";
     c.strokeStyle = color("glow");
@@ -478,7 +617,8 @@ export class Afterglow extends Surface {
     if (!this.width) return;
     const c = this.context;
     c.clearRect(0, 0, this.width, this.height);
-    if (this.glow.width) c.drawImage(this.glow, 0, 0, this.width, this.height);
+    if (this.phosphor) this.phosphor.draw(c, 0, 0, this.width, this.height, this.rangeKhz);
+    else if (this.glow.width) c.drawImage(this.glow, 0, 0, this.width, this.height);
     c.font = FONT;
     c.textAlign = "right";
     c.lineWidth = 1;

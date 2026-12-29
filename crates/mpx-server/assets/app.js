@@ -1,6 +1,6 @@
 // Display of Desvio75.
 
-import { Afterglow, Plot, IqScope, VectorScope, Waterfall, element } from "/charts.js";
+import { Afterglow, PHOSPHOR_COLORS, Phosphor, Plot, IqScope, VectorScope, Waterfall, element } from "/charts.js";
 import { Player, Timeline, canPlay } from "/player.js";
 
 const FULL_DEVIATION = 75e3;
@@ -8,7 +8,7 @@ const FULL_DEVIATION = 75e3;
 const SURE_EXCESS = 77e3;
 /** Highest frequency in kHz that the deviation can include. At this value, there is no filter. */
 const FULL_BANDWIDTH_KHZ = 100;
-const STREAMS = { rf: 1, spectrum: 2, scope: 3, vector: 4, mask: 5, quadrature: 6, audio: 7, receiver: 8, listen: 9 };
+const STREAMS = { rf: 1, spectrum: 2, scope: 3, vector: 4, mask: 5, quadrature: 6, audio: 7, receiver: 8, listen: 9, phosphor: 11, phosphor2: 12 };
 /** Duration of a USB block. */
 const BLOCK_SECONDS = 32768 / 2.4e6;
 const PROGRAM_TYPES = [
@@ -226,6 +226,59 @@ function changeSettings(changes) {
 
 function changeView(changes) {
   if (app.state) send({ command: "view", view: { ...app.state.view, ...changes } });
+}
+
+/** Options of the oscilloscopes. The style is for this browser only, because the phosphor display needs
+ * much more data. The other ones are the same in all browsers. */
+const scopeOptions = () => ({ persistence: 0.8, brightness: 1, glow: 0.5, colors: "theme", ...store.get("phosphor", {}), style: local.get("scope-style", IS_REMOTE ? "lines" : "phosphor") });
+const PERSISTENCE = [0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1.2, 2, 3, 5, 10, null];
+const persistenceText = (seconds) => (seconds === null ? "Infinite" : `${seconds} s`);
+/** Part of the brightness that a curve loses in one picture. There are 10 pictures in a second. */
+const fadingOf = (seconds) => (seconds === null ? 0 : 1 - Math.exp(-0.1 / seconds));
+
+/** Window with the options. Each change has an effect immediately. */
+function showScopeOptions() {
+  document.querySelector("dialog")?.remove();
+  const options = scopeOptions();
+  const { view } = app.state;
+  const change = (changes) => {
+    const { style, ...others } = { ...scopeOptions(), ...changes };
+    local.set("scope-style", style);
+    store.set("phosphor", others);
+    app.screen.scopeOptions?.(scopeOptions());
+    subscribe();
+    update();
+  };
+  const slider = (id, list, value, text, apply) => {
+    const input = element("input", { id, type: "range", min: 0, max: list.length - 1, step: 1, value: Math.max(0, list.indexOf(value)) });
+    const shown = element("output", { htmlFor: id, textContent: text(value) });
+    input.oninput = () => { const next = list[input.value]; shown.textContent = text(next); apply(next); };
+    return element("div", { className: "slider" }, input, shown);
+  };
+  const choice = (id, entries, value, apply) => {
+    const node = element("select", { id }, ...entries.map(([key, name]) => element("option", { textContent: name, selected: key === value })));
+    node.onchange = () => apply(entries[node.selectedIndex][0]);
+    return node;
+  };
+  const row = (name, node, help) => element("div", { className: "option" }, element("strong", { textContent: name }), node, element("small", { className: "muted", textContent: help }));
+  const phosphorOnly = element("div", {},
+    row("Colors", choice("scope-colors", Object.entries(PHOSPHOR_COLORS), options.colors, (colors) => change({ colors })), "The color scale shows rare values in blue and frequent ones in red."),
+    row("Brightness", slider("scope-brightness", [0.25, 0.35, 0.5, 0.7, 1, 1.4, 2, 3, 4, 6], options.brightness, (value) => `× ${value}`, (brightness) => change({ brightness })), "A higher value makes fast parts of the signal visible."),
+    row("Glow", slider("scope-glow", [0, 0.25, 0.5, 0.75, 1], options.glow, (value) => (value ? `${100 * value}%` : "Off"), (glow) => change({ glow })), "Light around the beam, as on a glass screen. Off gives the sharpest picture."),
+    row("Points", choice("scope-resolution", [["coarse", "320 × 112"], ["normal", "640 × 224"], ["fine", "960 × 336"]], view.scope_resolution, (scope_resolution) => changeView({ scope_resolution })), "For all browsers. With 10 pictures in a second, each oscilloscope needs 0.4, 1.4 or 3.2 MB/s."));
+  const update = () => { phosphorOnly.hidden = scopeOptions().style !== "phosphor"; };
+  const dialog = element("dialog", { className: "card options" },
+    element("h2", { textContent: "Oscilloscope display" }),
+    row("Style", choice("scope-style", [["phosphor", "Phosphor (all sweeps)"], ["lines", "Lines (one sweep in each picture)"]], options.style, (style) => change({ style })), "For this browser. Phosphor shows the full signal, also short peaks. Lines needs less data and is better for a slow connection."),
+    row("Persistence", slider("scope-persistence", PERSISTENCE, options.persistence, persistenceText, (persistence) => change({ persistence })), "Time until the brightness is 37%. Infinite keeps all points until you click Clear. It has no effect on Lines in the screen Scope."),
+    phosphorOnly,
+    element("div", { className: "actions" }, button("Clear", () => app.screen.clearScopes?.()),
+      button("Standard values", () => { store.set("phosphor", {}); changeView({ scope_resolution: "normal" }); dialog.remove(); change({}); showScopeOptions(); }),
+      button("Close", () => dialog.remove())));
+  dialog.onclose = () => dialog.remove();
+  document.body.append(dialog);
+  update();
+  dialog.show();
 }
 
 /** Time of all oscilloscopes. */
@@ -818,6 +871,9 @@ function monitor() {
   let audioCurves = [];
   audioSpectrum.formatX = (x) => String(Math.round(2 ** x));
   const scopes = { [STREAMS.scope]: new Afterglow(), [STREAMS.quadrature]: new Afterglow() };
+  /** Oscilloscope of each phosphor stream. */
+  const screens = { [STREAMS.phosphor]: scopes[STREAMS.scope], [STREAMS.phosphor2]: scopes[STREAMS.quadrature] };
+  for (const scope of Object.values(scopes)) scope.beam = new Phosphor();
   const traces = { rf: new Trace(), multiplex: new Trace() };
   const names = { spectrum: element("span"), scope: element("span", { className: "toolbar" }), quadrature: element("span"), audio: element("span") };
   const panel = (graph, position, title) => {
@@ -848,9 +904,25 @@ function monitor() {
     panel(scopes[STREAMS.scope], "top left", names.scope),
     panel(scopes[STREAMS.quadrature], "top left", names.quadrature));
 
+  const applyOptions = (options) => {
+    for (const scope of Object.values(scopes)) {
+      scope.beam.set(options);
+      scope.phosphor = options.style === "phosphor" ? scope.beam : null;
+      scope.fading = fadingOf(options.persistence);
+      scope.draw();
+    }
+  };
+  const clearScopes = () => {
+    for (const scope of Object.values(scopes)) { scope.beam.clear(); scope.clear(); }
+  };
+  applyOptions(scopeOptions());
   return {
-    streams: ["rf", "spectrum", "scope", "quadrature", "vector", "audio"],
+    get streams() {
+      return ["rf", "spectrum", "vector", "audio", ...(scopeOptions().style === "phosphor" ? ["phosphor", "phosphor2"] : ["scope", "quadrature"])];
+    },
     node,
+    scopeOptions: applyOptions,
+    clearScopes,
     state({ settings, view }, changed) {
       if (changed) Object.values(traces).forEach((trace) => trace.reset());
       const khz = settings.deviation_bandwidth_khz;
@@ -858,7 +930,7 @@ function monitor() {
       station.frequency.textContent = number(settings.frequency_mhz, 2).replace(/0$/, "");
       multiplex.isMpx = view.spectrum_signal === "mpx";
       names.spectrum.replaceChildren(select("Spectrum", SIGNALS, view.spectrum_signal, (spectrum_signal) => { traces.multiplex.reset(); changeView({ spectrum_signal }); }));
-      names.scope.replaceChildren(select("Oscilloscope", SIGNALS, view.scope_signal, (scope_signal) => changeView({ scope_signal })), scopeTime(view, ""));
+      names.scope.replaceChildren(select("Oscilloscope", SIGNALS, view.scope_signal, (scope_signal) => changeView({ scope_signal })), scopeTime(view, ""), button("⚙", showScopeOptions, "Options of the oscilloscope display"));
       names.quadrature.replaceChildren(select("Oscilloscope 2", SIGNALS, view.second_scope_signal, (second_scope_signal) => changeView({ second_scope_signal })));
       audioCurves = AUDIO_CURVES[view.audio_channels];
       names.audio.replaceChildren(select("Audio", AUDIO_CHANNELS, view.audio_channels, (audio_channels) => changeView({ audio_channels })),
@@ -867,6 +939,8 @@ function monitor() {
       for (const [stream, signal] of [["scope", view.scope_signal], ["quadrature", view.second_scope_signal]]) {
         const scope = scopes[STREAMS[stream]];
         scope.range = signal === "rds" ? unit().small : unit().large;
+        scope.rangeKhz = (scope.range * unit().hertz) / 1e3;
+        scope.beam.clear();
         scope.limits = signal === "rds" ? [] : deviationLimits();
         scope.clear();
       }
@@ -938,6 +1012,9 @@ function monitor() {
         multiplex.x.max = (count * step) / 1e3;
         traces.multiplex.add(first.slice(0, count), second.slice(0, count), 3);
         multiplex.show([{ name: "Level", color: "series-1", x0: 0, dx: step / 1e3, y: traces.multiplex.decibels, fill: true, thin: true }]);
+      } else if (screens[stream]) {
+        screens[stream].beam.add(values);
+        screens[stream].draw();
       } else if (scopes[stream]) {
         const { low, high } = scopeCurves(values);
         scopes[stream].add(low, high);
@@ -1041,22 +1118,41 @@ function scope() {
     envelope = null;
     hold.textContent = useEnvelope ? "Do not keep extremes" : "Keep extremes";
   }, "Shows the lowest and highest value of each point");
+  const beam = new Phosphor();
+  const applyOptions = (options) => {
+    const isPhosphor = options.style === "phosphor";
+    beam.set(options);
+    plot.phosphor = isPhosphor ? beam : null;
+    hold.hidden = readout.hidden = isPhosphor;
+    plot.show([]);
+  };
+  applyOptions(scopeOptions());
   return {
-    streams: ["scope"],
+    get streams() { return [plot.phosphor ? "phosphor" : "scope"]; },
+    scopeOptions: applyOptions,
+    clearScopes() { envelope = null; beam.clear(); plot.draw(); },
     node: element("div", { className: "screen fill" }, tools, card("Oscilloscope", plot.node)),
     state({ view }) {
       envelope = null;
       const range = view.scope_signal === "rds" ? unit().small : unit().large;
       Object.assign(plot.y, { min: -range, max: range });
+      plot.rangeKhz = (range * unit().hertz) / 1e3;
+      beam.clear();
       plot.lines = view.scope_signal === "mpx" ? deviationLimits() : [];
       tools.replaceChildren(
         select("Signal", SIGNALS, view.scope_signal, (scope_signal) => changeView({ scope_signal })),
         scopeTime(view, "Time"),
         select("Trigger", [[null, "Off"], ...[0, 10, 30, 60].map((khz) => [khz, `${limitText(khz * 1e3)}, up`])], view.scope_trigger, (scope_trigger) => changeView({ scope_trigger })),
-        freeze, hold, readout);
+        freeze, hold, button("Display options", showScopeOptions), readout);
     },
     frame(stream, values) {
-      if (stream !== STREAMS.scope || frozen) return;
+      if (frozen) return;
+      if (stream === STREAMS.phosphor && plot.phosphor) {
+        beam.add(values);
+        plot.x.max = beam.step * beam.columns;
+        plot.draw();
+      }
+      if (stream !== STREAMS.scope || plot.phosphor) return;
       const { step, count, low, high } = scopeCurves(values);
       const curve = { x0: 0, dx: step };
       plot.x.max = step * count;
@@ -2711,6 +2807,7 @@ const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scop
 
 function openScreen(name) {
   app.screenName = SCREENS[name] ? name : "Monitor";
+  document.querySelector("dialog")?.remove();
   document.body.dataset.screen = app.screenName;
   if (store.get("screen") !== app.screenName) store.set("screen", app.screenName);
   app.screen = SCREENS[app.screenName]();

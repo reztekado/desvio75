@@ -2,6 +2,7 @@
 //!
 //! Each message is a series of 32-bit values. The first one is the number of the stream.
 
+use crate::phosphor::{Phosphor, Resolution, Sweep};
 use mpx_dsp::Kernels;
 use mpx_dsp::frontend::{INPUT_RATE, MPX_RATE};
 use mpx_dsp::spectrum::{PowerSpectrum, ShortSpectrum};
@@ -35,6 +36,9 @@ pub enum Stream {
     Listen = 9,
     /// Measurement of a test signal: see [`mpx_meter::TestToneMeter`]. The results are not a frame.
     Tone = 10,
+    /// Pictures of the scope and of the second scope: see [`Phosphor`].
+    Phosphor = 11,
+    Phosphor2 = 12,
 }
 
 /// Signal for the spectrum and the scope.
@@ -86,6 +90,8 @@ pub struct View {
     pub audio_channels: MonitorChannels,
     /// Duration of the scope display in ms.
     pub scope_ms: f64,
+    /// Points of the phosphor display.
+    pub scope_resolution: Resolution,
     /// Starts the scope display when the signal goes up through this value in kHz.
     pub scope_trigger: Option<f64>,
 }
@@ -98,12 +104,23 @@ impl Default for View {
             second_scope_signal: Signal::Quadrature,
             audio_channels: MonitorChannels::Stereo,
             scope_ms: 5.0,
+            scope_resolution: Resolution::default(),
             scope_trigger: Some(0.0),
         }
     }
 }
 
 impl View {
+    fn sweep(&self, signal: Signal) -> Sweep {
+        Sweep {
+            time: self.scope_ms / 1e3,
+            trigger: self.scope_trigger.map(|khz| khz * 1e3),
+            // The full scale of the web page.
+            range: if signal == Signal::Rds { 10e3 } else { 100e3 },
+            resolution: self.scope_resolution,
+        }
+    }
+
     /// Checks the values, because they can come from a file or from the web page.
     pub fn check(&self) -> Result<(), Error> {
         if !(0.1..=100.0).contains(&self.scope_ms) {
@@ -141,6 +158,7 @@ pub struct Display {
     spectrum: PowerSpectrum,
     spectrum_rate: f64,
     scopes: [Scope; 2],
+    phosphors: [Phosphor; 2],
     /// One spectrum for each different channel.
     audio: Vec<AudioSpectrum>,
     deemphasis: Deemphasis,
@@ -174,6 +192,8 @@ impl Display {
             spectrum: PowerSpectrum::new(SPECTRUM_LEN),
             spectrum_rate: MPX_RATE,
             scopes: [Stream::Scope, Stream::Quadrature].map(Scope::new),
+            phosphors: [Stream::Phosphor, Stream::Phosphor2]
+                .map(|stream| Phosphor::new(kernels, stream)),
             audio: Vec::new(),
             deemphasis,
             vector: Vec::new(),
@@ -191,6 +211,7 @@ impl Display {
         for scope in &mut self.scopes {
             scope.samples.clear();
         }
+        self.phosphors.iter_mut().for_each(Phosphor::clear);
         self.view = view;
     }
 
@@ -233,6 +254,14 @@ impl Display {
                 scope.add(signal.select(&signals), &self.view);
             }
         }
+        for (phosphor, signal) in self.phosphors.iter_mut().zip(scope_signals) {
+            if streams.contains(&phosphor.stream) {
+                let (samples, rate) = signal.select(&signals);
+                phosphor.add(samples, rate, self.view.sweep(signal));
+            } else {
+                phosphor.clear();
+            }
+        }
         if streams.contains(&Stream::Audio) {
             let [left, right, sum, difference] = signals.channels;
             let channels = match self.view.audio_channels {
@@ -270,6 +299,8 @@ impl Display {
                 frames.extend(scope.frame(&self.view));
             }
         }
+        let phosphors = self.phosphors.iter_mut();
+        frames.extend(phosphors.filter_map(Phosphor::take_frame));
         frames.extend(self.audio_frame());
         if !self.vector.is_empty() {
             let start = self.vector.len().saturating_sub(2 * VECTOR_POINTS);

@@ -219,6 +219,13 @@ form.settings .field .toolbar input { width: 72px; }
 .rules input[type="number"] { width: 90px; }
 .rules .unit { white-space: nowrap; width: 170px; }
 textarea { width: 100%; font-family: ui-monospace, "Cascadia Mono", monospace; font-size: 13px; }
+dialog.options { position: fixed; inset: auto 16px 40px auto; margin: 0; width: min(420px, calc(100vw - 32px)); max-height: 80vh; overflow: auto; z-index: 10; color: var(--text); box-shadow: 0 8px 30px rgb(0 0 0 / .4); }
+.option { display: grid; grid-template-columns: 110px 1fr; align-items: center; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--grid); }
+.option small { grid-column: 1 / -1; }
+.slider { display: flex; align-items: center; gap: 10px; }
+.slider input { flex: 1; width: auto; }
+.slider output { min-width: 56px; text-align: right; font-variant-numeric: tabular-nums; }
+.panel h2 button { padding: 0 6px; font-size: 12px; background: var(--surface); }
 .wide-table { overflow-x: auto; }
 .changes { list-style: none; padding: 0; }
 .single { display: grid; grid-template-columns: 1fr; }

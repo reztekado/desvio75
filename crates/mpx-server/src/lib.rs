@@ -11,6 +11,7 @@ mod inspection;
 mod log;
 mod monitoring;
 mod pdf;
+mod phosphor;
 mod receiver;
 mod recorder;
 mod remote;

@@ -201,3 +201,33 @@ No other program can use this input during the measurement.
   The number is green from 8.0 dB and yellow below it.
 - **MPX power:** the limit of 0 dBr is a part of ITU-R BS.412. Not all countries use it. You can change
   the limit in *Settings*. This has no effect on the measured value.
+
+## Oscilloscope display
+
+The button *Display options* (screen *Scope*) or the gear (screen *Monitor*) opens a window with the options
+of the oscilloscopes. Each change has an effect immediately.
+
+| Option | Values |
+|---|---|
+| Style | *Phosphor* shows all sweeps. *Lines* shows one sweep in each picture |
+| Persistence | 0.05 to 10 s, or infinite. After this time, the brightness is 37%. No effect on *Lines* in the screen *Scope* |
+| Colors | Color of the theme, green, amber, cyan, blue, white, red, or a color scale |
+| Brightness | × 0.25 to × 6 |
+| Glow | Light around the beam, or off |
+| Points | 320 × 112, 640 × 224 or 960 × 336 |
+
+The style is for each browser. The standard is *Phosphor* on the computer with the program and *Lines* for
+remote access, because *Phosphor* needs 0.4 to 3.2 MB/s for each oscilloscope. The other options are the
+same in all browsers.
+
+*Phosphor* simulates the screen of an analog oscilloscope:
+
+- The program draws all samples, also between two pictures. Thus one single short peak is visible.
+- The energy of a point is the time that the beam stays there. Fast parts of the signal are dark.
+- The energy decreases exponentially with the time, independent of the number of pictures.
+- The glow decreases almost exponentially with the distance from the beam.
+- With a short *Time*, the program calculates the points between the samples.
+
+With infinite persistence, the display keeps all peaks until you click *Clear*. The article
+[Algorithm for simulating Phosphor Persistence of Analog Oscilloscopes](https://richardandersson.net/?p=350)
+by Richard Andersson describes the same physical model.
