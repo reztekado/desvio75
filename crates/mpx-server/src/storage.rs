@@ -1,6 +1,5 @@
 //! The file with all settings. It is in the directory of the program, thus the program and its
-//! settings can be together on a USB flash drive. Only a program from a Linux package uses the
-//! directory of the user.
+//! settings can be together on a USB flash drive.
 
 use crate::display::View;
 use crate::inspection::Plan;
@@ -16,7 +15,6 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -91,17 +89,9 @@ struct Writer {
 }
 
 impl Storage {
-    /// The settings file in the directory of the program, or in the directory of the user if a
-    /// Linux package installed the program.
+    /// The settings file in the directory of the program.
     pub fn default_path() -> Result<PathBuf, Error> {
-        let program = std::env::current_exe()?;
-        if !is_from_package(&program) {
-            return Ok(program.with_file_name(FILE_NAME));
-        }
-        let directory = data_directory().ok_or("The variable HOME is missing. Use --settings")?;
-        fs::create_dir_all(&directory)
-            .map_err(|error| format!("{}: {error}", directory.display()))?;
-        Ok(directory.join(FILE_NAME))
+        Ok(std::env::current_exe()?.with_file_name(FILE_NAME))
     }
 
     /// Finds errors in a file without a change. A file that does not exist is not an error.
@@ -259,26 +249,9 @@ fn parse(text: &str) -> Result<Contents, Error> {
     Ok(contents)
 }
 
-/// Users cannot write into the directories of the packages. `/usr/local` is not one of them.
-fn is_from_package(program: &Path) -> bool {
-    cfg!(unix) && program.starts_with("/usr") && !program.starts_with("/usr/local")
-}
-
-/// A variable of the system that has a value.
-fn variable(name: &str) -> Option<OsString> {
-    std::env::var_os(name).filter(|value| !value.is_empty())
-}
-
-/// Directory of the user for the data of an installed program.
-fn data_directory() -> Option<PathBuf> {
-    let base = variable("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| variable("HOME").map(|home| PathBuf::from(home).join(".local/share")));
-    Some(base?.join("desvio75"))
-}
-
 /// Directory where earlier versions stored the settings.
 fn old_directory() -> Option<PathBuf> {
+    let variable = |name| std::env::var_os(name).filter(|value| !value.is_empty());
     let base = if cfg!(windows) {
         variable("APPDATA").map(PathBuf::from)
     } else {
@@ -393,15 +366,6 @@ mod tests {
             assert!(Storage::open(path.clone()).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn only_an_installed_program_uses_the_directory_of_the_user() {
-        let is_installed = |path: &str| is_from_package(Path::new(path));
-        assert!(is_installed("/usr/bin/desvio75"));
-        assert!(!is_installed("/usr/local/bin/desvio75"));
-        assert!(!is_installed("/home/user/desvio75/desvio75"));
     }
 
     #[test]

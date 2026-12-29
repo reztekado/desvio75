@@ -1,7 +1,7 @@
 # User guide
 
 Desvio75 measures FM broadcast stations with an RTL-SDR dongle. The program operates in a terminal window, and
-a web page on your computer shows all results. This guide goes from the installation to the first
+a web page on your computer shows all results. This guide goes from the zip file to the first
 report. The other documents explain each function in detail.
 
 ## 1. What you need
@@ -13,34 +13,43 @@ report. The other documents explain each function in detail.
 
 You can try the program without a dongle: see step 4.
 
-## 2. Install the program
+## 2. Prepare the program
+
+An installation is not necessary. Extract the zip file into a directory where you can write, for example in your home
+directory or on a USB flash drive. The program keeps all its data in this directory.
 
 ### Windows
 
-1. Start `desvio75-windows-setup.exe`. It needs no administrator rights. The installer has no digital signature,
-   thus Windows can show a warning. Compare the SHA-256 value of the file with `SHA256SUMS` before you continue.
+1. Extract `desvio75-windows.zip`. The program has no digital signature, thus Windows can show a warning at the first
+   start. Compare the SHA-256 value of the zip file with `SHA256SUMS` before you continue.
 2. Connect the dongle.
 3. Install the WinUSB driver with [Zadig](https://zadig.akeo.ie): select *Options > List All Devices*, then
    *Bulk-In, Interface (Interface 0)* and *WinUSB*, and press the button to install. You do this one time.
 
 ### Fedora
 
-1. Install the package for your Fedora version, for example `fc43` for Fedora 43:
+1. Extract the zip file for your Fedora version, for example `desvio75-fedora-43.zip`.
+2. Open a terminal in the new directory, and permit the access to the dongle. You do this one time:
 
    ```bash
-   sudo dnf install ./desvio75-*.rpm
+   sudo cp 60-desvio75.rules /etc/udev/rules.d/
    ```
 
-2. Connect the dongle. If it was connected before, disconnect it and connect it again.
+   ```bash
+   sudo udevadm control --reload-rules
+   ```
 
-### Without an installation
-
-You can also extract `desvio75-windows.zip` or `desvio75-fedora-….tar.gz` into a directory, for example on a USB
-flash drive. The README file shows how to prepare the dongle on Linux.
+3. Connect the dongle. If it was connected before, disconnect it and connect it again.
 
 ## 3. Start the program
 
-Start *Desvio75* from the menu, or type `desvio75` in a terminal. A window shows the address of the web page:
+On Windows, double-click `desvio75.exe`. On Fedora, type this in a terminal in the directory of the program:
+
+```bash
+./desvio75
+```
+
+The window shows the address of the web page:
 
     Open this address in your browser: http://127.0.0.1:8073/
 
@@ -107,43 +116,32 @@ reception was not good enough. See [Report](report.md).
 
 ## 8. Your data
 
-All settings and calibrations are in the file `desvio75-settings.json`. The reports, logs and recordings are in
-directories near it. The screen *Settings* shows the location:
+All settings and calibrations are in the file `desvio75-settings.json` in the directory of the program. The reports,
+logs and recordings are in the directories `desvio75-reports`, `desvio75-logs` and `desvio75-recordings` beside it.
 
-| Installation | Directory |
-|---|---|
-| Windows installer | `%LOCALAPPDATA%\Programs\Desvio75` |
-| Fedora package | `~/.local/share/desvio75` |
-| Without an installation | The directory of the program |
-
-To make a backup, stop the program and copy this directory. To change from a version without an installation to the
-Fedora package, copy the settings file and the directories `desvio75-reports`, `desvio75-logs` and
-`desvio75-recordings` to the new location before the first start.
+To make a backup, stop the program and copy these files and directories.
 
 ## 9. Update and remove
 
-| Installation | Update | Remove |
-|---|---|---|
-| Windows installer | Stop the program and start the new installer, or use the screen *Remote* | *Settings > Apps* of Windows |
-| Fedora package | `sudo dnf install ./desvio75-*.rpm` with the new file | `sudo dnf remove desvio75` |
-| Without an installation | Replace the program file, or use the screen *Remote* | Delete the directory |
-
-Your data stay after an update and also after you remove the program. Delete them yourself if you do not need them.
+- **Update:** stop the program, and replace the program file and the documents with those of the new zip file. Your data
+  stay. You can also use the screen *Remote*. See [Remote access and update](remote.md).
+- **Remove:** delete the directory. This also deletes your data. On Fedora, delete also
+  `/etc/udev/rules.d/60-desvio75.rules`.
 
 ## 10. Problems
 
 | Problem | Solution |
 |---|---|
-| *There is no RTL-SDR dongle* | Connect the dongle again, and use a different USB port. On Windows, install the driver with Zadig. On Fedora, connect the dongle after the installation |
+| *There is no RTL-SDR dongle* | Connect the dongle again, and use a different USB port. On Windows, install the driver with Zadig. On Fedora, copy the file `60-desvio75.rules` first (step 2) |
 | The dongle is there, but it does not open | Close other programs that use the dongle, for example SDR++ |
-| *Port 8073: …* at the start | The program operates already, or a different program uses the port. Use `desvio75 --port 8080` |
+| *Port 8073: …* at the start | The program operates already, or a different program uses the port. Start it with the option `--port 8080` |
 | The page does not open | Look at the address in the window. It starts with `http`, not `https`. The window must stay open |
 | The frequency is red or yellow | The signal is weak. Use a better antenna or a different place |
 | The peak deviation is much too high | Look at the C/N, the reflections and the converter level in *Receiver*. Noise and overload increase the peaks |
 | Lost samples | Connect the dongle directly to the computer, without a hub. Close programs that need much processor time |
 | No sound | Look at the selection beside *Listen*: *Speaker* is the computer with the program, and the others are this browser |
-| *The program cannot write into its directory* at an update | A Fedora package installed the program. Use `dnf` for the update |
+| The program cannot write its settings | Move the directory of the program to a place where you can write |
 
-To test the program itself, type `desvio75 selftest`. All lines with a result must show *PASS*.
+To test the program itself, type `./desvio75 selftest` in a terminal. All lines with a result must show *PASS*.
 
 The results are indicative. They do not replace a measurement with a calibrated instrument.

@@ -20,8 +20,7 @@ browser and updates, see [remote.md](remote.md).
 ## Settings file
 
 All settings, calibrations, stored frequencies and selections for the graphs are in the file
-`desvio75-settings.json` in the directory of the program, or in `~/.local/share/desvio75` if the Fedora package
-installed the program. The screen *Settings* shows its location. If the
+`desvio75-settings.json` in the directory of the program. The screen *Settings* shows its location. If the
 program cannot write the file, a message appears.
 The program had the name *mpx* before. If there is only a file `mpx-settings.json` in the directory, the program copies
 its settings and calibrations. If there is no file, it copies the settings of the first versions from the directory of the user

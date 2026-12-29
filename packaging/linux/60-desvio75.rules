@@ -1,4 +1,4 @@
-# Gives the user who is logged in access to RTL-SDR dongles. The Fedora package installs this file.
-# Without the package, copy it to /etc/udev/rules.d/. Then connect the dongle again.
+# Gives the user who is logged in access to RTL-SDR dongles.
+# Copy this file to /etc/udev/rules.d/ and connect the dongle again.
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="2832", TAG+="uaccess"
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="2838", TAG+="uaccess"

@@ -5,8 +5,7 @@ different computer, also over the internet.
 
 ## Switch on the access
 
-1. Stop the program. On the computer with the dongle, type the command below. After an installation, use
-   *Desvio75 remote access* in the Windows menu, or `desvio75 remote` on Fedora.
+1. Stop the program. On the computer with the dongle, type:
 
    ```bash
    ./desvio75 remote
@@ -85,8 +84,6 @@ Change the number in the screen *Remote*. If the connection is too slow, the pro
 the audio continues.
 
 ## Update of the program
-
-If the Fedora package installed the program, use `dnf` for an update. The function below cannot replace its file.
 
 In the screen *Remote*, select the new program file (`desvio75` or `desvio75.exe`, not the archive), type the password and click
 *Check and install*. The program does these steps:
