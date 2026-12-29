@@ -3,7 +3,7 @@
 **FM modulation monitor.** Software for measurements on FM broadcast signals with an RTL-SDR Blog V3 receiver.
 The main goals are accuracy first, then speed. The targets are all supported Fedora versions and Windows 10/11.
 
-**Status: phase 4 of 6.** The graphical display and all measurements operate with an RTL-SDR dongle, a
+**Status: phase 5 of 6.** The graphical display and all measurements operate with an RTL-SDR dongle, a
 sound card, a file or a simulated station. The measurements were tested with an RTL-SDR Blog V3. The
 level calibration was tested only with a simulated dongle.
 
@@ -13,7 +13,8 @@ level calibration was tested only with a simulated dongle.
 | 2 | Deviation statistics, pilot, MPX power, stereo, RDS, RDS2, SCA, reflections | Done |
 | 3 | RTL-SDR driver, file and sound card input, dBµV calibration | Done |
 | 4 | Web page with all measurements, settings and calibration | Done |
-| 5 | Band scan, logger, alarms, reports, recording, server mode | - |
+| 5 | Remote access and inspection reports | Done |
+| | Band scan, logger, alarms, recording | In progress |
 | 6 | Fedora and Windows packages, user guide | - |
 
 ## Use
@@ -108,7 +109,8 @@ and 30 to 40 dB of attenuation between the transmitter and the receiver.
 ## Accuracy
 
 See [docs/accuracy.md](docs/accuracy.md) for the measured results of the software, and
-[docs/measurements.md](docs/measurements.md) for the method and the limits of each measurement.
+[docs/measurements.md](docs/measurements.md) for the method and the limits of each measurement. The
+inspection of a station with a PDF report is in [docs/report.md](docs/report.md).
 
 Results are indicative. They do not replace a measurement with a calibrated instrument.
 

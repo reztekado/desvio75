@@ -6,6 +6,8 @@
 mod analyzer;
 mod carrier;
 mod deviation;
+mod emission;
+mod inspection;
 mod loudness;
 mod mask;
 mod monitor;
@@ -21,6 +23,11 @@ pub use analyzer::{Analyzer, AnalyzerConfig, BlockSignals, Report};
 pub use deviation::{
     DeviationConfig, DeviationReport, DeviationStatistics, PeakResponse, SM1268_LIMIT,
     SM1268_MAX_FRACTION,
+};
+pub use emission::{EMISSION_LIMITS, EmissionReport};
+pub use inspection::{
+    Assessment, Check, Conditions, INSPECTION_SECONDS, Inspection, Point, Range, Results, Standard,
+    Status, Verdict, assess,
 };
 pub use loudness::LoudnessReport;
 pub use mask::{MASK, MASK_SECONDS, MaskDetector, MaskMeter, MaskReport, mask_level};

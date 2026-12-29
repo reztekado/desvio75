@@ -348,6 +348,8 @@ fn other_computers_need_the_password() {
     let clock = report["clock"].as_f64().unwrap();
     assert!((clock - time).abs() < 0.3, "{clock} {time}");
 
+    has_status(&request("GET /reports/no.pdf", &headers, ""), 404);
+    has_status(&request("GET /reports/no.pdf", "", ""), 401);
     has_status(&request("POST /logout", &headers, ""), 200);
     has_status(&request("GET /instance", &headers, ""), 401);
 }

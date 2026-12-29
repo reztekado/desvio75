@@ -2,6 +2,7 @@
 //! settings can be together on a USB flash drive.
 
 use crate::display::View;
+use crate::inspection::Plan;
 use crate::remote::Remote;
 use crate::settings::Settings;
 use mpx_input::{Error, Profile};
@@ -32,6 +33,8 @@ pub struct Contents {
     /// Data of the web page, for example the stored frequencies. Only the web page uses them.
     pub preferences: Map<String, Value>,
     pub remote: Remote,
+    /// Data of the last inspection, for the next one.
+    pub inspection: Plan,
 }
 
 /// Reads the file at the start and writes it after each change.
@@ -198,6 +201,7 @@ fn parse(text: &str) -> Result<Contents, Error> {
     let contents: Contents = serde_json::from_str(text)?;
     contents.settings.check()?;
     contents.view.check()?;
+    contents.inspection.check()?;
     for (name, profile) in &contents.receivers {
         profile
             .check()

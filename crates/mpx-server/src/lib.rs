@@ -7,6 +7,8 @@ mod audio;
 mod display;
 mod engine;
 mod flac;
+mod inspection;
+mod pdf;
 mod receiver;
 mod remote;
 mod settings;

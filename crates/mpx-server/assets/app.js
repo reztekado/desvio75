@@ -143,13 +143,15 @@ function receive(message) {
         timeline.clear();
         player.clear();
       }
+      const isCancelled = app.report?.inspection && app.state.session !== message.session;
       app.state = message;
       app.requested = null;
       player.setVolume(message.settings.audio.volume);
       if (!message.running && !message.is_finished) app.report = null;
       if (isFirst) startScreen();
       if (old?.frequency_mhz !== message.settings.frequency_mhz) showFrequency();
-      showMessage(message.error ?? (message.settings_error && `The program cannot store the settings. ${message.settings_error}`));
+      showMessage(message.error ?? (message.settings_error && `The program cannot store the settings. ${message.settings_error}`)
+        ?? (isCancelled ? "The inspection stopped, because the measurements started again." : null));
       showHeader();
       app.screen?.state?.(message, JSON.stringify(old) !== JSON.stringify(message.settings));
       break;
@@ -269,6 +271,7 @@ function showHeader() {
     { rtl_sdr: "RTL-SDR", simulator: "Simulator", sound_card: "Sound card", file: "File" }[state.settings.source],
     state.settings.source === "rtl_sdr" && `Dongle tuned to ${number(state.settings.frequency_mhz - state.settings.offset_khz / 1e3, 3)} MHz`,
     report && `Time ${duration(report.time)}`,
+    report?.inspection && `Inspection ${duration(report.inspection.seconds)} of ${duration(report.inspection.total)}`,
     state.is_finished && "End of the file",
     report?.input.gain != null && `Gain ${number(report.input.gain)} dB (${state.settings.gain === null ? "automatic" : "manual"})`,
     report?.reflection && `Converter peak ${number(report.input.converter_peak_dbfs)} dBFS`,
@@ -1794,7 +1797,123 @@ function remote() {
   };
 }
 
-const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, RDS: rds, Audio: audio, Receiver: receiver, Dongle: dongle, Calibration: calibration, Remote: remote, Settings: settings };
+const CHECK_RESULTS = {
+  pass: ["good", "Pass"], fail: ["critical", "Fail"], not_sure: ["warning", "Not sure"], not_valid: ["critical", "Not valid"],
+  not_measured: ["", "No signal"], information: ["", "Information"],
+};
+const checkResult = (result, tag = "td") => element(tag, { className: `status ${CHECK_RESULTS[result][0]}`, textContent: CHECK_RESULTS[result][1] });
+
+/** Inspection of the station during a fixed time, and the stored reports. */
+function inspection() {
+  const standard = element("select", { id: "inspection-standard" },
+    element("option", { value: "anatel", textContent: "Brazil: ANATEL Ato 8.104/2022" }),
+    element("option", { value: "itu", textContent: "ITU-R and IEC 62106" }));
+  const minutes = element("input", { id: "inspection-minutes", type: "number", min: 1, max: 60, step: "any", required: true });
+  const text = (name) => element("input", { id: `inspection-${name}`, maxLength: 500 });
+  const [station, place, operator, notes] = ["station", "place", "operator", "notes"].map(text);
+  const begin = element("button", { className: "primary", textContent: "Start the inspection" });
+  const form = element("form", { className: "settings" },
+    card("New inspection",
+      field("Limits", standard, "The report compares each measured value with these limits, and shows the part of the document."),
+      field("Time (minutes)", minutes, "ITU-R SM.1268 needs 15 minutes or more. A shorter inspection is only for a quick check. During the inspection, do not change the station or the settings of the receiver."),
+      field("Station", station, "Optional. Empty: the list of reports shows the RDS name."),
+      field("Measurement location", place, "Optional. For example the address, the antenna and its height."),
+      field("Operator", operator, "Optional. The person who measures."),
+      field("Notes", notes, "Optional. This text is also in the PDF."),
+      element("div", { className: "actions" }, begin)));
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    showMessage(null);
+    send({ command: "start_inspection", plan: {
+      standard: standard.value, minutes: Number(minutes.value), station: station.value.trim(),
+      place: place.value.trim(), operator: operator.value.trim(), notes: notes.value.trim(),
+    } });
+  };
+
+  const bar = element("progress", { max: 1, value: 0 });
+  const time = element("p", { className: "big" });
+  const end = button("End now", () => send({ command: "end_inspection" }), "Makes the report with the results until now. It needs one minute or more.");
+  const active = card("The inspection operates", time, bar,
+    element("p", { className: "muted", textContent: "You can use the other screens. The report comes at the end." }),
+    element("div", { className: "actions" }, end, button("Cancel", () => send({ command: "cancel_inspection" }))));
+  active.hidden = true;
+
+  const list = element("tbody");
+  const directory = element("p", { className: "muted path" });
+  const detail = element("div", { className: "screen", hidden: true });
+  let shown = null;
+  let newest;
+  const reportName = (id) => app.state.reports.find((entry) => entry.id === id)?.station || "Report";
+
+  const download = (id, kind) => element("a", { href: `/reports/${id}.${kind}`, download: `desvio75_${id}.${kind}`, textContent: kind.toUpperCase() });
+  const checks = (title, entries) => card(title, element("table", { className: "limits" },
+    element("thead", {}, element("tr", {}, ...["Check", "Measured", "Limit", "Result", "Source"].map((name) => element("th", { textContent: name })))),
+    element("tbody", {}, ...entries.map((c) => element("tr", {},
+      element("td", { className: "text" }, element("strong", { textContent: c.name }), element("small", { className: "muted", textContent: c.note })),
+      element("td", { className: "text", textContent: c.value }),
+      element("td", { className: "text", textContent: c.limit }),
+      checkResult(c.status),
+      element("td", { className: "text muted", textContent: c.source }))))));
+
+  async function show(id) {
+    shown = id;
+    const answer = await fetch(`/reports/${id}.json`);
+    if (!answer.ok) { showMessage("The program cannot read this report."); return; }
+    const report = await answer.json();
+    if (shown !== id) return;
+    const { assessment, conditions, plan } = report;
+    detail.replaceChildren(
+      card([`${reportName(id)}, ${conditions.frequency_mhz} MHz `, element("small", { textContent: [report.started, plan.place].filter(Boolean).join(", ") })],
+        element("div", { className: "toolbar" }, checkResult(assessment.verdict, "strong"), download(id, "pdf"), download(id, "json"),
+          button("Close", () => { shown = null; detail.hidden = true; }))),
+      checks("Quality of the reception", assessment.reception),
+      checks("Station", assessment.station));
+    detail.firstChild.querySelector(".status").classList.add("big");
+    detail.hidden = false;
+    detail.scrollIntoView({ block: "start" });
+  }
+
+  function remove({ id, frequency_mhz: mhz, started }) {
+    if (!confirm(`Delete the report of ${mhz} MHz, ${started}?`)) return;
+    if (shown === id) detail.hidden = true;
+    send({ command: "delete_report", id });
+  }
+
+  return {
+    node: element("div", { className: "screen" }, active, form, detail,
+      card("Reports", element("table", { className: "limits files" },
+        element("thead", {}, element("tr", {}, ...["Start", "Frequency", "Station", "Limits", "Result", "Files", ""].map((name) => element("th", { textContent: name })))),
+        list), directory)),
+    state({ plan, reports, reports_directory: path }) {
+      if (!form.contains(document.activeElement)) {
+        Object.entries({ standard, minutes, station, place, operator, notes }).forEach(([name, input]) => { input.value = plan[name]; });
+      }
+      directory.textContent = `${reports.length ? "" : "There are no reports. "}Directory: ${path}`;
+      list.replaceChildren(...reports.map((entry) => element("tr", {},
+        element("td", { className: "text", textContent: entry.started }),
+        element("td", { className: "text", textContent: `${entry.frequency_mhz} MHz` }),
+        element("td", { className: "text", textContent: entry.station || "–" }),
+        element("td", { className: "text", textContent: entry.standard }),
+        checkResult(entry.verdict),
+        element("td", { className: "text links" }, download(entry.id, "pdf"), download(entry.id, "json")),
+        element("td", { className: "text links" }, button("Show", () => show(entry.id)), button("Delete", () => remove(entry))))));
+      // Show a report that comes while this screen is open.
+      const id = reports[0]?.id ?? "";
+      if (newest !== undefined && id > newest) show(id);
+      newest = id;
+    },
+    report({ inspection: progress }) {
+      active.hidden = !progress;
+      form.hidden = Boolean(progress);
+      if (!progress) return;
+      bar.value = progress.seconds / progress.total;
+      time.textContent = `${duration(progress.seconds)} of ${duration(progress.total)}`;
+      end.disabled = progress.seconds < 60;
+    },
+  };
+}
+
+const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, Report: inspection, RDS: rds, Audio: audio, Receiver: receiver, Dongle: dongle, Calibration: calibration, Remote: remote, Settings: settings };
 
 function openScreen(name) {
   app.screenName = SCREENS[name] ? name : "Monitor";

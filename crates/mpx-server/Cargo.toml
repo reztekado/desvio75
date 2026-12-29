@@ -27,6 +27,8 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 socket2 = { version = "0.6", features = ["all"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 libflac-sys = "0.3"
+pdf-writer = "0.16"
+jiff = "1"
 
 [dev-dependencies]
 claxon = "0.4"

@@ -5,13 +5,14 @@
 
 use crate::display::{Frame, Stream};
 use crate::engine::{Command, Engine, Message, Needs, Subscriptions};
+use crate::inspection::ReportFiles;
 use crate::remote::{Access, Certificate, Peer, Refusal, Remote, TlsListener, bind};
 use crate::storage::Storage;
 use crate::update::Program;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{self, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -122,6 +123,7 @@ struct Shared {
     fingerprint: Option<String>,
     program: Program,
     settings: PathBuf,
+    reports: ReportFiles,
     /// Location of the old version after an update.
     previous: Mutex<Option<PathBuf>>,
     restart: Notify,
@@ -207,6 +209,7 @@ impl Server {
                 .map(|r| r.certificate.fingerprint.clone()),
             program: Program::current()?,
             settings: std::path::absolute(storage.path())?,
+            reports: ReportFiles::new(storage.path()),
             previous: Mutex::default(),
             restart: Notify::new(),
         });
@@ -285,6 +288,7 @@ fn router(site: Site) -> Router {
         .route("/login", post(log_in))
         .route("/logout", post(log_out))
         .route("/restart", post(restart))
+        .route("/reports/{name}", get(report))
         .route("/update/permit", post(permit_update))
         .route("/update", put(update));
     for (path, content_type, content) in FILES {
@@ -372,6 +376,23 @@ fn is_local(headers: &HeaderMap, hosts: &[String]) -> bool {
 
 async fn instance(State(site): State<Site>) -> String {
     site.shared.instance.clone()
+}
+
+/// The PDF or JSON file of a report.
+async fn report(State(site): State<Site>, UrlPath(name): UrlPath<String>) -> Response {
+    let Some((content_type, data)) = site.shared.reports.file(&name) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let headers = [
+        (header::CONTENT_TYPE, content_type.to_owned()),
+        (header::CACHE_CONTROL, "no-store".to_owned()),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+        (
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{name}\""),
+        ),
+    ];
+    (headers, data).into_response()
 }
 
 fn refuse(refusal: Refusal) -> Response {

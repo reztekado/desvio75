@@ -172,6 +172,8 @@ pub struct DeviationStatistics {
     pub maximum: f64,
     /// Blocks of 50 ms with a true peak above 75 kHz.
     pub overshoots: u64,
+    /// Blocks of 50 ms with a true peak above [`SM1268_LIMIT`].
+    pub sure_overshoots: u64,
     /// Number of samples in each interval of 0.5 kHz. The last one also has all higher values.
     pub sample_histogram: Vec<u64>,
     /// Number of 50 ms peaks in each interval of 1 kHz.
@@ -291,6 +293,7 @@ impl DeviationMeter {
         statistics.seconds += samples.len() as f64 / MPX_RATE;
         statistics.maximum = statistics.maximum.max(instant);
         statistics.overshoots += u64::from(instant > FULL_DEVIATION);
+        statistics.sure_overshoots += u64::from(instant > SM1268_LIMIT);
         let last = statistics.peak_histogram.len() - 1;
         statistics.peak_histogram[((instant / PEAK_BIN) as usize).min(last)] += 1;
     }

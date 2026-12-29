@@ -2,6 +2,7 @@
 
 use crate::audio::{AudioFormat, AudioPacket, AudioStatus, AudioStreamer};
 use crate::display::{Display, Frame, Stream, View};
+use crate::inspection::{ActiveInspection, Entry, Plan, Progress, ReportFiles};
 use crate::receiver::{ReceiverMeter, ReceiverReport, ReceiverTest, TestKind, TestResults};
 use crate::remote::{RemoteSettings, RemoteStatus};
 use crate::settings::Settings;
@@ -22,7 +23,7 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 /// Time between two updates of the display in seconds of the signal.
@@ -85,6 +86,16 @@ pub enum Command {
     Remote {
         settings: RemoteSettings,
     },
+    /// Starts an inspection of the station. It starts all statistics again.
+    StartInspection {
+        plan: Plan,
+    },
+    /// Makes the report before the end of the time.
+    EndInspection,
+    CancelInspection,
+    DeleteReport {
+        id: String,
+    },
     /// Looks for dongles and sound cards.
     FindDevices,
 }
@@ -120,6 +131,9 @@ struct State {
     tests: TestResults,
     test_progress: Option<f64>,
     mask_seconds: f64,
+    /// Reports of the inspections, with the newest one first.
+    reports: Vec<Entry>,
+    reports_directory: String,
     simd: Vec<(&'static str, String)>,
 }
 
@@ -156,6 +170,7 @@ enum Text<'a> {
         /// Calibration of the last receiver.
         profile: Option<&'a Profile>,
         remote: RemoteStatus<'a>,
+        plan: &'a Plan,
     },
     Report {
         time: f64,
@@ -167,6 +182,7 @@ enum Text<'a> {
         audio: Option<AudioStatus>,
         /// Clock error in ppm, if the frequency of the station is exact.
         clock_error: Option<f64>,
+        inspection: Option<Progress>,
         /// `None` if no display needs it.
         receiver: Option<&'a ReceiverReport>,
         #[serde(flatten)]
@@ -204,6 +220,7 @@ pub struct Engine {
     messages: broadcast::Sender<Message>,
     subscriptions: Subscriptions,
     storage: Storage,
+    reports: ReportFiles,
     state: State,
     active: Option<Active>,
     /// The source belongs to the calibration while it operates.
@@ -236,6 +253,7 @@ struct Active {
     next_history: f64,
     /// Offsets of the carrier in the last seconds.
     carrier_offsets: VecDeque<f64>,
+    inspection: Option<ActiveInspection>,
 }
 
 impl Active {
@@ -263,6 +281,7 @@ impl Active {
             next_update: 0.0,
             next_history: 1.0,
             carrier_offsets: VecDeque::with_capacity(CLOCK_VALUES),
+            inspection: None,
         }
     }
 
@@ -283,6 +302,9 @@ impl Active {
         if let Samples::Receiver(bytes) = &samples {
             self.adc.add(bytes);
             display.add_receiver(bytes, streams);
+            if let Some(inspection) = &mut self.inspection {
+                inspection.meter().add_samples(bytes);
+            }
             if streams.contains(&Stream::Receiver) {
                 self.receiver.add(bytes);
             }
@@ -367,6 +389,7 @@ impl Engine {
         subscriptions: Subscriptions,
     ) -> Self {
         let levels = kernels.levels().into_iter();
+        let reports = ReportFiles::new(storage.path());
         Self {
             kernels,
             commands,
@@ -387,11 +410,14 @@ impl Engine {
                 tests: TestResults::default(),
                 test_progress: None,
                 mask_seconds: MASK_SECONDS,
+                reports: reports.list(),
+                reports_directory: reports.directory().display().to_string(),
                 simd: levels
                     .map(|(name, level)| (name, level.to_string()))
                     .collect(),
             },
             storage,
+            reports,
             active: None,
             calibration: None,
             test: None,
@@ -449,6 +475,7 @@ impl Engine {
                         self.update(&streams);
                     }
                     Ok(false) => {
+                        self.finish_inspection();
                         self.active = None;
                         self.state.running = false;
                         self.state.is_finished = true;
@@ -519,6 +546,7 @@ impl Engine {
             preferences: &contents.preferences,
             profile: name.and_then(|name| contents.receivers.get(name)),
             remote: contents.remote.status(),
+            plan: &contents.inspection,
         });
     }
 
@@ -613,6 +641,9 @@ impl Engine {
             },
             Command::Start => self.start(),
             Command::Stop => self.stop(None),
+            Command::Reset | Command::ResetMask if self.has_inspection() => {
+                self.reject(&"First, cancel the inspection.".into());
+            }
             Command::Reset => {
                 if let Some(active) = &mut self.active {
                     active.analyzer.reset_statistics();
@@ -675,7 +706,67 @@ impl Engine {
                 }
                 Err(error) => self.reject(&error),
             },
+            Command::StartInspection { plan } => match self.start_inspection(plan) {
+                Ok(()) => self.send_state(),
+                Err(error) => self.reject(&error),
+            },
+            Command::EndInspection => self.finish_inspection(),
+            Command::CancelInspection => {
+                if let Some(active) = &mut self.active {
+                    active.inspection = None;
+                }
+            }
+            Command::DeleteReport { id } => {
+                let result = self.reports.delete(&id);
+                self.state.reports = self.reports.list();
+                match result {
+                    Ok(()) => self.send_state(),
+                    Err(error) => self.reject(&error),
+                }
+            }
             Command::FindDevices => self.send_devices(),
+        }
+    }
+
+    fn has_inspection(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| a.inspection.is_some())
+    }
+
+    fn start_inspection(&mut self, plan: Plan) -> Result<(), Error> {
+        plan.check()?;
+        let Some(active) = &mut self.active else {
+            return Err("Start a receiver first.".into());
+        };
+        active.analyzer.reset_statistics();
+        active.display.reset_mask();
+        let station = active.source.carrier_offset();
+        active.inspection = Some(ActiveInspection::new(plan.clone(), station));
+        self.storage.contents.inspection = plan;
+        self.save();
+        Ok(())
+    }
+
+    /// Makes and stores the report of the active inspection.
+    fn finish_inspection(&mut self) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        let Some(inspection) = active.inspection.take() else {
+            return;
+        };
+        let is_calibrated =
+            matches!(&active.source, Source::Tuner(tuner) if tuner.profile.ppm.is_some());
+        let document = inspection.finish(
+            &active.analyzer.report(),
+            &active.display.mask_report(),
+            &self.storage.contents.settings,
+            is_calibrated,
+        );
+        let result = document.and_then(|document| self.reports.save(&document));
+        self.state.reports = self.reports.list();
+        match result {
+            Ok(()) => self.send_state(),
+            Err(error) => self.reject(&error),
         }
     }
 
@@ -933,6 +1024,13 @@ impl Engine {
         let input = active.input_status(&report, settings);
         let clock_error = active.clock_error(&report, settings);
         let mask = active.display.mask_report();
+        let mut is_complete = false;
+        let inspection = active.inspection.as_mut().map(|inspection| {
+            let meter = inspection.meter();
+            meter.update(&report, input.clipped_percent, input.lost_seconds);
+            is_complete = inspection.is_complete(&report);
+            inspection.progress(&report)
+        });
         let carrier_offset = active.source.carrier_offset();
         let mut frames = active.display.frames(carrier_offset, streams);
         let link = match &active.source {
@@ -973,9 +1071,13 @@ impl Engine {
             mask: &mask,
             audio,
             clock_error,
+            inspection,
             receiver,
             report: &report,
         });
+        if is_complete {
+            self.finish_inspection();
+        }
         if audio_failed {
             self.listen(false);
             let message = "The audio output does not operate any more.".to_owned();
@@ -994,12 +1096,7 @@ impl Engine {
     }
 }
 
-/// Date in UTC.
+/// Local date.
 fn today() -> String {
-    const DAY: u64 = 86_400;
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |time| time.as_secs());
-    let (year, month, day) = mpx_meter::rds::date_of_unix_day((seconds / DAY) as i64);
-    format!("{year:04}-{month:02}-{day:02}")
+    jiff::ZonedDateTime::now().date().to_string()
 }

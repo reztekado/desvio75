@@ -202,6 +202,18 @@ table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nu
 th, td { padding: 3px 8px 3px 0; text-align: left; border-bottom: 1px solid var(--grid); vertical-align: top; }
 th { font-weight: 400; color: var(--muted); }
 td:not(.text) { text-align: right; }
+.limits td.status { font-weight: 600; text-align: left; white-space: nowrap; }
+.limits small { display: block; max-width: 62ch; }
+.limits td { padding-right: 16px; }
+.limits:not(.files) { table-layout: fixed; }
+.limits:not(.files) th:first-child { width: 42%; }
+.limits:not(.files) th:nth-child(4) { width: 120px; }
+.links > * + * { margin-left: 10px; }
+a { color: var(--accent); }
+progress { width: 100%; height: 14px; appearance: none; border: 0; border-radius: 4px; overflow: hidden; background: var(--track); }
+progress::-webkit-progress-bar { background: var(--track); }
+progress::-webkit-progress-value { background: var(--accent); }
+progress::-moz-progress-bar { background: var(--accent); }
 table.numbers th { text-align: right; }
 .path { overflow-wrap: anywhere; }
 td.text { text-align: left; overflow-wrap: anywhere; }
@@ -330,8 +342,9 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 @media (max-width: 800px) {
   .checks .status { min-width: 0; }
   .diagrams { grid-template-columns: 1fr; }
-  .checks tr { display: grid; border-bottom: 1px solid var(--grid); padding: 6px 0; }
-  .checks :is(th, td) { border: 0; white-space: normal; }
+  :is(.checks, .limits) tr { display: grid; border-bottom: 1px solid var(--grid); padding: 6px 0; }
+  :is(.checks, .limits) :is(th, td) { border: 0; white-space: normal; }
+  .limits thead { display: none; }
   form.settings .field { grid-template-columns: 1fr; }
   .monitor { height: auto; grid-template: 230px 230px repeat(6, 240px) / 1fr; }
   .monitor .panel { grid-column: 1; }
