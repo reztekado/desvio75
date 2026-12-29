@@ -95,6 +95,7 @@ jobs:
     env:
       # The program must not need the Visual C++ runtime package.
       RUSTFLAGS: -C target-feature=+crt-static
+      CMAKE_TOOLCHAIN_FILE: ${{ github.workspace }}/.github/static-runtime.cmake
     steps:
       - uses: actions/checkout@v7
         with:

@@ -1,0 +1,31 @@
+name: Dependencies
+
+# GitHub sends an email if a crate has a known security problem, because the run then fails.
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  push:
+    branches: [main]
+    paths: [Cargo.lock, .github/workflows/audit.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - run: |
+          {
+            echo "### Newer versions of the crates"
+            echo '```'
+            cargo +stable update --dry-run --verbose 2>&1
+            echo '```'
+          } | tee "$GITHUB_STEP_SUMMARY"
+      - run: cargo +stable install cargo-audit --locked
+      - run: cargo audit
