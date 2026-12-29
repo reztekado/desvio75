@@ -11,8 +11,8 @@ date and time and the frequency.
 | MPX signal | WAV, 300 kHz, 16 bits. The full range is 150 kHz deviation | 36 MB in one minute |
 | Receiver samples | `.cu8`: I and Q with 8 bits, 2.4 MS/s | 288 MB in one minute |
 
-**Audio.** This recording is permanent and continues after a start of the program. It always has left and
-right, to 15 kHz, with the de-emphasis. The files start at full times, for example at each hour. A new
+**Audio.** This recording is permanent. After a start of the program, it continues when you press *▶ Start* on
+the page. It always has left and right, to 15 kHz, with the de-emphasis. The files start at full times, for example at each hour. A new
 station or new settings also start a new file. The program deletes audio files that are older than the
 selected number of days.
 

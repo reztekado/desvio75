@@ -1,8 +1,8 @@
 # Permanent monitoring: log and alarms
 
 The screens *Logger* and *Alarms* let the program operate without a user. If the receiver stops because
-of an error, the program tries to start it again each 10 s. After a start of the program, the log and the
-alarms continue with the same settings.
+of an error, the program tries to start it again each 10 s. After a start of the program,
+press *▶ Start* on the page. The log and the alarms then continue with the same settings.
 
 ## Log
 

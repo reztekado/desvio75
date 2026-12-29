@@ -161,10 +161,12 @@ fn display_receives_measurements_and_curves() {
     });
 }
 
-/// Without a permanent function, the program waits for the user.
+/// The program waits for the user, also with a permanent function.
 #[test]
 fn measurements_start_with_a_command() {
-    let server = TestServer::start("stopped");
+    let server = TestServer::start_with("stopped", |storage| {
+        storage.contents.recorder.audio = true;
+    });
     let mut socket = open(&server.url, server.url.trim_end_matches('/')).unwrap();
     let state = wait(&mut socket, |m| json(m, "state"));
     assert_eq!(state["running"], false);
@@ -180,13 +182,6 @@ fn measurements_start_with_a_command() {
         });
     }
     socket.send(Message::text(START)).unwrap();
-    wait(&mut socket, |m| json(m, "report"));
-    drop(server);
-
-    let server = TestServer::start_with("permanent", |storage| {
-        storage.contents.recorder.audio = true;
-    });
-    let mut socket = open(&server.url, server.url.trim_end_matches('/')).unwrap();
     wait(&mut socket, |m| json(m, "report"));
 }
 

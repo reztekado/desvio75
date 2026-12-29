@@ -9,8 +9,7 @@ address yourself. The measurements operate in the program, and the web page only
 close and open the page at any time.
 
 After the start of the program, the measurements are stopped. Press *▶ Start* on the page. A change of the frequency
-or of the settings of the measurement also starts them. If the logger, the alarms or the permanent audio recording
-are on, the measurements start automatically, because these functions must also continue without a user.
+or of the settings of the measurement also starts them.
 
 Press Q in the terminal to stop the program. Ctrl+C also stops it.
 
