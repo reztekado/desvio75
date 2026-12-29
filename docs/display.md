@@ -43,7 +43,7 @@ frequency.
 | Mask | Spectrum mask of ITU-R SM.1268-5, Annex 1 |
 | Statistics | Deviation statistics of ITU-R SM.1268-5, Annex 2, and graphs of up to one hour |
 | RDS | All RDS data, group types and raw groups |
-| Audio | Loudness (BS.1770-4), PSR, levels, correlation and stereo image |
+| Audio | Loudness (EBU R 128), PSR, levels, correlation and stereo image |
 | Receiver | Load of the converter, quality of the measurement location, and processor |
 | Dongle | Tests of the dongle, its USB connection and its signal |
 | Calibration | Clock error (ppm) and input level in dBµV. See [calibration.md](calibration.md) |
@@ -210,8 +210,12 @@ No other program can use this input during the measurement.
   starts at 74 kHz.
 - **C/N:** this is an estimate from the noise in the RDS band. In the simulation, its error is less
   than 1.5 dB.
-- **Loudness:** the values are the mean of 0.4 s, 3 s and 10 s, without a gate. 0 LUFS refers to a 1 kHz sine
-  wave with 75 kHz deviation in both channels after the de-emphasis. This is not the loudness in the studio.
+- **Loudness:** the program measures as EBU R 128 and ITU-R BS.1770 specify. LUFS-M (momentary) is the mean value of
+  0.4 s and LUFS-S (short-term) of 3 s. The standard has no gate for these two values. LUFS-I (integrated) is the
+  mean value since the last reset, with the two gates of the standard: parts below −70 LUFS, and parts more than
+  10 LU below the mean value, have no effect. The integrated value passes the cases 3, 4 and 5 of EBU Tech 3341.
+  0 LUFS refers to a 1 kHz sine wave with 75 kHz deviation in both channels after the de-emphasis. This is not the
+  loudness in the studio, thus the target of −23 LUFS in EBU R 128 is not a limit for these values.
 - **PSR:** the peak to short-term loudness ratio of AES Convention e-Brief 373. This is the sample peak of
   the two channels, with an instant rise and a decay of 0.5 dB/s, minus the short-term loudness (3 s).
   Negative values are 0. The program measures it after the de-emphasis.

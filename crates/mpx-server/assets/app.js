@@ -867,7 +867,7 @@ function monitor() {
     channels: tile("L  R", unit().name, "wide", "Peaks of the left and right channel without de-emphasis"),
   };
   const levels = ["left", "right"].map((key) => ({ key, rms: null, bar: new ColorBar({ name: key === "left" ? "L" : "R", min: -40, max: 6 }) }));
-  const loudness = tile("LUFS", "3 s", "", "Short-term loudness");
+  const loudness = tile("LUFS-S", "", "", "Short-term loudness of EBU R 128: 3 s, without a gate");
   const psr = tile("PSR", "dB", "", "Peak to short-term loudness ratio");
   const scale = element("div", { className: "bar-scale" }, ...[-36, -30, -24, -18, -12, -6, 0].map((db) => {
     const mark = element("span", { textContent: number(db, 0) });
@@ -1440,7 +1440,7 @@ function audio() {
     const value = element("div", { className: "value", textContent: "–" });
     return { value, node: element("div", { className: "tile" }, element("div", { className: "muted", textContent: name }), value) };
   };
-  const tiles = { momentary: tile("Momentary (0.4 s)"), short_term: tile("Short-term (3 s)"), ten_seconds: tile("Long (10 s)"), psr: tile("PSR (dB)") };
+  const tiles = { momentary: tile("LUFS-M (0.4 s)"), short_term: tile("LUFS-S (3 s)"), integrated: tile("LUFS-I (gated)"), psr: tile("PSR (dB)") };
   const meters = ["left", "right"].map((key) => ({
     key,
     meter: new Meter({ name: key === "left" ? "Left, peak" : "Right, peak", unit: unit().name, min: 0, max: unit().large, limit: inUnit(FULL_DEVIATION) }),
@@ -1456,14 +1456,14 @@ function audio() {
     streams: ["vector"],
     node: element("div", { className: "screen" },
       element("div", { className: "toolbar" },
-        button("Reset", () => send({ command: "reset" }), "Starts the held peak of the PSR and all statistics again"),
+        button("Reset", () => send({ command: "reset" }), "Starts LUFS-I, the held peak of the PSR and all statistics again"),
         select("Vector gain", [[1, "× 1"], [2, "× 2"], [5, "× 5"], [10, "× 10"]], 1, (gain) => { vector.gain = gain; }),
         element("span", { className: "muted", textContent: "0 LUFS refers to 75 kHz deviation after the de-emphasis" })),
       element("div", { className: "columns" },
         element("div", { className: "screen" },
-          card(["Loudness in LUFS, and PSR ", element("small", { textContent: "BS.1770-4, AES e-Brief 373" })],
+          card(["Loudness in LUFS, and PSR ", element("small", { textContent: "EBU R 128, AES e-Brief 373" })],
             element("div", { className: "tiles" }, ...Object.values(tiles).map((t) => t.node)),
-            element("p", { className: "muted", textContent: "PSR: sample peak (decay 0.5 dB/s) minus the short-term loudness. A low value shows strong compression." })),
+            element("p", { className: "muted", textContent: "LUFS-I: mean value since the last reset, without the quiet parts. PSR: sample peak (decay 0.5 dB/s) minus the short-term loudness. A low value shows strong compression." })),
           card("Levels", ...meters.map(({ meter }) => meter.node), correlation.node),
           card("Audio output", output.node, element("div", { className: "actions" },
             button("Set 0 dB to the highest deviation", () => app.report && fit(), "Uses the highest deviation since the last reset")))),
