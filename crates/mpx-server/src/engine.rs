@@ -549,10 +549,9 @@ impl Engine {
         }
     }
 
-    /// Operates until the web server stops.
+    /// Operates until the web server stops. The user starts the measurements.
     pub fn run(mut self) {
         self.uecp.start(&self.storage.contents.uecp);
-        self.start();
         loop {
             self.check_storage();
             let recorder = &self.storage.contents.recorder;

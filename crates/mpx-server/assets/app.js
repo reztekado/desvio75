@@ -329,6 +329,8 @@ function showHeader() {
   byId("lamps").replaceChildren(...lamps.map(([name, on, alarm]) =>
     element("li", { className: `lamp ${alarm ? "fault" : ""} ${on ? (alarm ? `alarm ${alarm}` : "on") : ""}`, textContent: name })));
   byId("run").textContent = state?.running ? "■ Stop" : "▶ Start";
+  const isStopped = Boolean(state) && !state.running && !state.is_finished && !state.calibration && state.test_progress === null;
+  byId("run").classList.toggle("primary", isStopped);
   const isListening = audioOutput() === "speaker" ? Boolean(state?.listening) : player.isOn;
   byId("play").textContent = isListening ? "■ Mute" : "▶ Listen";
   byId("play").setAttribute("aria-pressed", String(isListening));
@@ -341,6 +343,7 @@ function showHeader() {
     if (!byId("volume").matches(":active")) byId("volume").value = state.settings.audio.volume;
   }
   byId("footer").textContent = !state ? "" : [
+    isStopped && "Stopped",
     player.isOn && bufferText(),
     { rtl_sdr: "RTL-SDR", simulator: "Simulator", sound_card: "Sound card", file: "File" }[state.settings.source],
     state.settings.source === "rtl_sdr" && `Dongle tuned to ${number(state.settings.frequency_mhz - state.settings.offset_khz / 1e3, 3)} MHz`,
@@ -2339,7 +2342,7 @@ function logger() {
 
   const form = element("form", { className: "settings" },
     card("Log",
-      field("Write a log", logs, "The program writes one line into a CSV file after each interval. It also continues after an error of the receiver, and starts again with the program."),
+      field("Write a log", logs, "The program writes one line into a CSV file after each interval. It also continues after an error of the receiver. After a start of the program, it continues when you press Start."),
       field("Interval (s)", seconds, "Time of each line, and time at each station of the list. For the MPX power of 60 s, use 70 s or more."),
       field("Change between the stations of the list", rotates, "The receiver goes from one station to the next one. You cannot listen to one station without interruptions during this time."),
       field("Stations", element("div", {}, list, element("div", { className: "actions" }, addFavorites, addScan)), "One station in each line, 50 or less: the frequency in MHz, and optionally a name and the PI. The PI is necessary only for the alarm \"Wrong station\"."),
@@ -2573,7 +2576,7 @@ function recorder() {
   const days = element("input", { id: "rec-days", type: "number", min: 1, max: 3650, step: 1, required: true });
   const form = element("form", { className: "settings" },
     card("Audio",
-      field("Record the audio", audio, "Permanent recording, which also continues after a start of the program. Your selections for listening have no effect: the recording always has left and right, to 15 kHz, with the de-emphasis. The value of \"0 dB =\" in the page header is also the level of the recording."),
+      field("Record the audio", audio, "Permanent recording. After a start of the program, it continues when you press Start. Your selections for listening have no effect: the recording always has left and right, to 15 kHz, with the de-emphasis. The value of \"0 dB =\" in the page header is also the level of the recording."),
       field("Format", format, "FLAC has no loss. Opus 64 is sufficient to document the program."),
       field("Length of each file", minutes, "The files start at full times, for example at each hour. A change of the station also starts a new file."),
       field("Keep the files (days)", days, "The program deletes older audio files. It never deletes the recordings of the MPX signal and of the receiver."),

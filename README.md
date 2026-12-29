@@ -81,7 +81,7 @@ The program stops the television driver of Linux automatically.
 ```
 
 The program shows the address of its web page, usually `http://127.0.0.1:8073/`. It does not open a
-browser. Open the address yourself. Press **Q** in the terminal to stop the program.
+browser. Open the address yourself, and press *▶ Start* on the page. Press **Q** in the terminal to stop the program.
 
 All settings, the calibration and the selection of the source are on the web page. See
 [docs/display.md](docs/display.md) and [docs/calibration.md](docs/calibration.md). To try the program without

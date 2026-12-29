@@ -18,6 +18,7 @@ use tungstenite::client::IntoClientRequest;
 use tungstenite::{Message, WebSocket};
 
 const LIMIT: Duration = Duration::from_secs(20);
+const START: &str = r#"{"command": "start"}"#;
 
 /// A server that stops when this value is dropped.
 struct TestServer {
@@ -35,10 +36,10 @@ fn settings_file(name: &str) -> PathBuf {
 impl TestServer {
     /// Each test has its own settings file.
     fn start(name: &str) -> Self {
-        Self::start_with(name, Remote::default())
+        Self::start_with(name, |_| {})
     }
 
-    fn start_with(name: &str, remote: Remote) -> Self {
+    fn start_with(name: &str, change: impl FnOnce(&mut Storage)) -> Self {
         let path = settings_file(name);
         let _ = std::fs::remove_file(&path);
         let mut storage = Storage::open(path).unwrap();
@@ -47,7 +48,7 @@ impl TestServer {
             frequency_mhz: 104.5,
             ..Default::default()
         };
-        storage.contents.remote = remote;
+        change(&mut storage);
         let server = Server::bind(0, &storage.contents.remote).unwrap();
         let url = server.url();
         let remote_port = server.remote().map(|(port, _)| port);
@@ -77,8 +78,14 @@ impl Drop for TestServer {
     }
 }
 
-/// Connects a display. `None` if the server does not accept it.
+/// Connects a display and starts the measurements. `None` if the server does not accept it.
 fn connect(url: &str, origin: &str) -> Option<WebSocket<TcpStream>> {
+    let mut socket = open(url, origin)?;
+    socket.send(Message::text(START)).unwrap();
+    Some(socket)
+}
+
+fn open(url: &str, origin: &str) -> Option<WebSocket<TcpStream>> {
     let address = url.trim_start_matches("http://").trim_end_matches('/');
     let mut request = format!("ws://{address}/ws").into_client_request().unwrap();
     let headers = request.headers_mut();
@@ -152,6 +159,30 @@ fn display_receives_measurements_and_curves() {
     wait(&mut socket, |m| {
         json(m, "state").filter(|s| s["running"] == false)
     });
+}
+
+/// The program waits for the user, also with a permanent function.
+#[test]
+fn measurements_start_with_a_command() {
+    let server = TestServer::start_with("stopped", |storage| {
+        storage.contents.recorder.audio = true;
+    });
+    let mut socket = open(&server.url, server.url.trim_end_matches('/')).unwrap();
+    let state = wait(&mut socket, |m| json(m, "state"));
+    assert_eq!(state["running"], false);
+    // The answer comes after a short time, in which a source would start.
+    thread::sleep(Duration::from_secs(1));
+    let refresh = r#"{"command": "refresh"}"#;
+    socket.send(Message::text(refresh)).unwrap();
+    for _ in 0..2 {
+        // The connection and the command give one state each.
+        wait(&mut socket, |m| {
+            assert!(json(m, "report").is_none());
+            json(m, "history")
+        });
+    }
+    socket.send(Message::text(START)).unwrap();
+    wait(&mut socket, |m| json(m, "report"));
 }
 
 #[test]
@@ -310,7 +341,9 @@ fn other_computers_need_the_password() {
     remote.set_password(PASSWORD).unwrap();
     remote.settings.enabled = true;
     remote.settings.port = 0;
-    let server = TestServer::start_with("remote", remote.clone());
+    let server = TestServer::start_with("remote", |storage| {
+        storage.contents.remote = remote.clone();
+    });
     let port = server.remote_port.unwrap();
     let origin = format!("https://localhost:{port}");
     let request = |line: &str, headers: &str, body: &str| {
@@ -370,6 +403,7 @@ fn other_computers_need_the_password() {
     let state = wait(&mut socket, |m| json(m, "state"));
     assert_eq!(state["remote"]["has_password"], true);
     assert!(!state.to_string().contains("PRIVATE"));
+    socket.send(Message::text(START)).unwrap();
     socket
         .send(Message::text(r#"{"subscribe": {"audio": "flac"}}"#))
         .unwrap();

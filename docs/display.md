@@ -6,7 +6,12 @@
 
 The program shows an address, usually `http://127.0.0.1:8073/`. It does not open a browser. Open the
 address yourself. The measurements operate in the program, and the web page only shows the results. You can
-close and open the page at any time. Press Q in the terminal to stop the program. Ctrl+C also stops it.
+close and open the page at any time.
+
+After the start of the program, the measurements are stopped. Press *▶ Start* on the page. A change of the frequency
+or of the settings of the measurement also starts them.
+
+Press Q in the terminal to stop the program. Ctrl+C also stops it.
 
 Without a different setting, only this computer has access to the display: the web server uses the address
 127.0.0.1 and rejects requests from web pages of the internet. For access from other computers, audio in the
