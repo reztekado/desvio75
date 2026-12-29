@@ -1,13 +1,16 @@
 //! Safe interface to the RTL-SDR Blog driver.
 
 mod ffi;
+mod link;
 mod tuning;
 
+pub use link::LinkReport;
 pub use tuning::SAMPLE_RATE;
 
 // The C library calls libusb. This line links it.
 use libusb1_sys as _;
 
+use link::LinkMonitor;
 use std::error::Error;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fmt;
@@ -16,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Bytes in one block of samples: 13.7 ms at 2.4 MS/s.
 pub const BLOCK_LEN: usize = 65_536;
@@ -132,9 +135,18 @@ impl Drop for Handle {
     }
 }
 
+/// Samples from the driver.
+struct Block {
+    index: u64,
+    arrival: Instant,
+    bytes: Vec<u8>,
+}
+
 /// Data for the callback of the reading thread.
 struct Queue {
-    sender: SyncSender<Vec<u8>>,
+    sender: SyncSender<Block>,
+    /// Number of blocks from the driver.
+    blocks: Arc<AtomicU64>,
     lost_blocks: Arc<AtomicU64>,
 }
 
@@ -148,7 +160,12 @@ unsafe extern "C" fn receive(buffer: *mut u8, len: u32, context: *mut c_void) {
         )
     };
     // This function must not wait, because the driver would then lose samples.
-    if let Err(TrySendError::Full(_)) = queue.sender.try_send(data.to_vec()) {
+    let block = Block {
+        index: queue.blocks.fetch_add(1, Ordering::Relaxed),
+        arrival: Instant::now(),
+        bytes: data.to_vec(),
+    };
+    if let Err(TrySendError::Full(_)) = queue.sender.try_send(block) {
         queue.lost_blocks.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -159,8 +176,13 @@ pub struct Device {
     handle: Arc<Handle>,
     /// Gains in units of 0.1 dB.
     gains: Vec<c_int>,
-    blocks: Receiver<Vec<u8>>,
+    blocks: Receiver<Block>,
+    /// Number of blocks from the driver.
+    block_count: Arc<AtomicU64>,
     lost_blocks: Arc<AtomicU64>,
+    link: LinkMonitor,
+    /// Lost blocks before the start of `link`.
+    lost_before: u64,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -196,9 +218,11 @@ impl Device {
         }
 
         let (sender, blocks) = sync_channel(QUEUE_BLOCKS);
+        let block_count = Arc::new(AtomicU64::new(0));
         let lost_blocks = Arc::new(AtomicU64::new(0));
         let queue = Queue {
             sender,
+            blocks: Arc::clone(&block_count),
             lost_blocks: Arc::clone(&lost_blocks),
         };
         let thread_handle = Arc::clone(&handle);
@@ -219,7 +243,10 @@ impl Device {
             handle,
             gains,
             blocks,
+            block_count,
             lost_blocks,
+            link: LinkMonitor::default(),
+            lost_before: 0,
             thread: Some(thread),
         })
     }
@@ -266,14 +293,44 @@ impl Device {
     /// Waits for the next block of interleaved 8-bit I/Q samples.
     pub fn read(&mut self) -> Result<Vec<u8>, DeviceError> {
         const TIMEOUT: Duration = Duration::from_secs(3);
-        self.blocks
+        let block = self
+            .blocks
             .recv_timeout(TIMEOUT)
-            .map_err(|_| DeviceError::Disconnected)
+            .map_err(|_| DeviceError::Disconnected)?;
+        Ok(self.accept(block))
+    }
+
+    fn accept(&mut self, block: Block) -> Vec<u8> {
+        let newest = self.block_count.load(Ordering::Relaxed);
+        let waiting = newest.saturating_sub(block.index + 1);
+        self.link.add(block.index, block.arrival, waiting);
+        block.bytes
     }
 
     /// Removes all blocks that wait in the queue.
     pub fn discard_waiting(&mut self) {
-        while self.blocks.try_recv().is_ok() {}
+        while let Ok(block) = self.blocks.try_recv() {
+            self.accept(block);
+        }
+    }
+
+    /// Sends a counter instead of the signal, to find lost samples: each byte is higher by one than
+    /// the byte before it.
+    pub fn set_test_mode(&mut self, on: bool) -> Result<(), DeviceError> {
+        // SAFETY: the device is valid.
+        let code = unsafe { ffi::rtlsdr_set_testmode(self.handle.0, c_int::from(on)) };
+        check("test mode", code)
+    }
+
+    /// Quality of the USB connection since the start or the last call of [`Self::reset_link`].
+    pub fn link(&self) -> LinkReport {
+        let lost = self.lost_blocks() - self.lost_before;
+        self.link.report(QUEUE_BLOCKS as u64, lost)
+    }
+
+    pub fn reset_link(&mut self) {
+        self.link = LinkMonitor::default();
+        self.lost_before = self.lost_blocks();
     }
 
     /// Number of blocks that were lost, because the program was too slow.

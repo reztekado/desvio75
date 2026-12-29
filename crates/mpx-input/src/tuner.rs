@@ -3,7 +3,7 @@
 use crate::Error;
 use crate::level::AdcMeter;
 use mpx_dsp::frontend::INPUT_RATE;
-use mpx_rtlsdr::{BLOCK_LEN, Device, DeviceInfo};
+use mpx_rtlsdr::{BLOCK_LEN, Device, DeviceInfo, LinkReport};
 
 /// A receiver with a sample rate of 2.4 MS/s.
 pub trait Tuner {
@@ -31,6 +31,19 @@ pub trait Tuner {
     fn lost_seconds(&self) -> f64 {
         0.0
     }
+
+    /// Sends a counter instead of the signal. [`crate::ConnectionTest`] uses it.
+    fn set_test_mode(&mut self, _on: bool) -> Result<(), Error> {
+        Err("this receiver has no test mode".into())
+    }
+
+    /// Quality of the USB connection. `None` for a simulated receiver.
+    fn link(&self) -> Option<LinkReport> {
+        None
+    }
+
+    /// Starts the measurement of the USB connection again.
+    fn reset_link(&mut self) {}
 
     /// Tells a simulated receiver which signal the user must connect during a calibration. This
     /// has no effect on a real receiver.
@@ -107,16 +120,29 @@ impl Tuner for RtlSdr {
         self.ppm = ppm;
     }
 
+    fn set_test_mode(&mut self, on: bool) -> Result<(), Error> {
+        Ok(self.device.set_test_mode(on)?)
+    }
+
+    fn link(&self) -> Option<LinkReport> {
+        Some(self.device.link())
+    }
+
+    fn reset_link(&mut self) {
+        self.device.reset_link();
+    }
+
     fn lost_seconds(&self) -> f64 {
         (self.device.lost_blocks() * BLOCK_LEN as u64 / 2) as f64 / INPUT_RATE
     }
 }
 
+/// Highest converter peak in dBFS that keeps a distance to the limit.
+pub const HIGHEST_PEAK: f64 = -3.0;
+
 /// Finds the best gain: the highest one that keeps a distance to the limit of the converter.
 /// Gives the index of the gain. The tuner uses this gain after the call.
 pub fn select_gain(tuner: &mut dyn Tuner) -> Result<usize, Error> {
-    /// Correct range of the converter peak in dBFS.
-    const HIGHEST_PEAK: f64 = -3.0;
     const TARGET_PEAK: f64 = -5.0;
     const MEASURE_BLOCKS: usize = 8;
     const MAX_STEPS: usize = 12;

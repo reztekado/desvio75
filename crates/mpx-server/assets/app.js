@@ -1,13 +1,15 @@
 // Display of the MPX analyzer.
 
-import { Afterglow, Plot, VectorScope, Waterfall, element } from "/charts.js";
+import { Afterglow, Plot, IqScope, VectorScope, Waterfall, element } from "/charts.js";
 
 const FULL_DEVIATION = 75e3;
 /** Full deviation and the measurement uncertainty of 2 kHz in ITU-R SM.1268. */
 const SURE_EXCESS = 77e3;
 /** Highest frequency in kHz that the deviation can include. At this value, there is no filter. */
 const FULL_BANDWIDTH_KHZ = 100;
-const STREAMS = { rf: 1, spectrum: 2, scope: 3, vector: 4, mask: 5, quadrature: 6, audio: 7 };
+const STREAMS = { rf: 1, spectrum: 2, scope: 3, vector: 4, mask: 5, quadrature: 6, audio: 7, receiver: 8 };
+/** Duration of a USB block. */
+const BLOCK_SECONDS = 32768 / 2.4e6;
 const PROGRAM_TYPES = [
   "", "News", "Current affairs", "Information", "Sport", "Education", "Drama", "Culture",
   "Science", "Varied", "Pop music", "Rock music", "Easy listening", "Light classical",
@@ -1227,6 +1229,144 @@ function receiver() {
   };
 }
 
+/** Tests of the dongle, its USB connection and its signal. */
+function dongle() {
+  const MIN_REJECTION = 30;
+  /** The noise of the measurement hides smaller images. */
+  const MAX_REJECTION = 50;
+  const delays = new Plot({ x: { min: -10, max: 0, label: "Time (s)" }, y: { min: -5, max: 5, label: "Delay (ms)" }, unit: "ms", xUnit: "s" });
+  const histogram = new Plot({ x: { min: 0, max: 255, label: "Value of the converter", ticks: [0, 32, 64, 96, 128, 160, 192, 224, 255] }, y: { min: 0, max: 1, label: "Samples (%)" }, unit: "%" });
+  const gains = new Plot({ x: { min: 0, max: 50, label: "Gain (dB)" }, y: { min: -90, max: 0, label: "Level (dBFS)" }, unit: "dBFS", xUnit: "dB" });
+  const iq = new IqScope();
+
+  const start = (test) => () => send({ command: "test_receiver", test });
+  const connectionButton = button("Test the connection (10 s)", start("connection"));
+  const gainButton = button("Test all gains (5 s)", start("gains"));
+  const cancel = button("Cancel", () => send({ command: "cancel_test" }));
+  const progress = element("span", { className: "readout" });
+  const reset = button("Start again", () => send({ command: "reset_link" }), "Starts the measurement of the connection again");
+  const useGain = button("Use this gain", () => changeSettings({ gain: app.state.tests.gains.best }));
+  const gainText = element("p", { className: "muted" });
+  const connectionText = element("p", { className: "muted" });
+
+  const percent = (part, all) => (100 * part) / all;
+  const link = (read) => (r) => r.receiver?.link && read(r.receiver.link);
+  const signal = (read) => (r) => r.receiver && read(r.receiver);
+  /** Each check gives the state and the result, or null without a result. */
+  const checks = [
+    ["Lost samples", "Each lost sample disturbs all measurements. Use a different USB connector or cable, or connect the dongle without a USB hub.", link((x) => {
+      const test = app.state.tests.connection;
+      const lost = x.lost_blocks > 0 || (test && (test.errors > 0 || test.lost_seconds > 0));
+      return [lost ? "critical" : "good", lost ? "Samples were lost" : test ? "None, also in the connection test" : "None found. Do the connection test to be sure"];
+    })],
+    ["USB delay", "The driver can wait for approximately 0.2 s. After a longer delay, samples are lost. A different program or a power saving mode can cause delays.", link((x) => {
+      const part = percent(x.largest_delay_ms, x.permitted_delay_ms);
+      return [part < 50 ? "good" : part < 100 ? "warning" : "critical", `Longest ${number(x.largest_delay_ms)} ms`];
+    })],
+    ["Processor", "Time for the calculations. Above 100%, the computer is too slow and samples are lost.", signal((x) =>
+      [x.load_percent < 60 ? "good" : x.load_percent < 90 ? "warning" : "critical", `${number(x.load_percent, 0)}% of the available time`])],
+    ["Sample clock", "Compared with the clock of your computer, which can also have an error. The value must agree with the clock error in Calibration.", link((x) => {
+      if (x.clock_ppm === null) return null;
+      const difference = Math.abs(x.clock_ppm - (app.state.profile?.ppm ?? 0));
+      return [difference < 20 ? "good" : "warning", `${signed(x.clock_ppm, 1)} ppm (± ${number(x.clock_uncertainty_ppm)})`];
+    })],
+    ["Converter level", "Best: peak from −12 to −2 dBFS. A level that is too high makes distortion, and a level that is too low adds noise.", signal(({ converter: x }) =>
+      [x.clipped_percent > 0 ? "critical" : x.peak_dbfs >= -12 && x.peak_dbfs <= -2 ? "good" : "warning", `Peak ${number(x.peak_dbfs)} dBFS, ${number(x.used_bits)} of 8 bits`])],
+    ["Converter values", "A value that never occurs shows a defective converter or errors in the data.", signal(({ converter: x }) =>
+      [x.missing_values ? "critical" : "good", x.missing_values ? `${x.missing_values} values are missing` : "All values occur"])],
+    ["I/Q balance", "If I and Q are not equal, each station has an image on the other side of the center.", signal(({ iq: x }) =>
+      [x.image_rejection_db >= MIN_REJECTION ? "good" : "warning", `Images ${x.image_rejection_db > MAX_REJECTION ? `more than ${MAX_REJECTION}` : number(x.image_rejection_db, 0)} dB below the stations`])],
+    ["Carrier to noise", "Below 40 dB, the noise increases the peak deviation. Below 20 dB, do not use the measurements.", (r) =>
+      r.receiver && r.carrier_to_noise !== null && [noiseState(r.carrier_to_noise), `${number(r.carrier_to_noise)} dB`]],
+  ];
+  const rows = checks.map(([name, help, read]) => {
+    const status = element("td", { className: "status", textContent: "–" });
+    return { read, status, node: element("tr", {}, element("th", { textContent: name }), status, element("td", { className: "muted text", textContent: help })) };
+  });
+
+  const connection = new Values([
+    ["Time of this measurement", link((x) => duration(x.seconds))],
+    ["Lost blocks", link((x) => String(x.lost_blocks))],
+    ["Irregularity of the arrival times", link((x) => `${number(x.jitter_ms, 2)} ms`)],
+    ["Longest delay", link((x) => `${number(x.largest_delay_ms)} ms of ${number(x.permitted_delay_ms, 0)} ms`)],
+    ["Most blocks that waited for the program", link((x) => `${x.most_waiting} of ${x.space}`)],
+  ]);
+  const converter = new Values([
+    ["Peak", signal(({ converter: x }) => `${number(x.peak_dbfs)} dBFS`)],
+    ["Samples at the limit", signal(({ converter: x }) => `${number(x.clipped_percent, 4)}%`)],
+  ]);
+  const balance = new Values([
+    ["DC error of I and Q", signal(({ iq: x }) => `${x.dc_percent.map((dc) => `${signed(dc, 2)}%`).join(", ")}`)],
+    ["DC level", signal(({ iq: x }) => `${number(x.dc_dbfs)} dBFS`)],
+    ["Level of I relative to Q", signal(({ iq: x }) => `${signed(x.gain_error_db, 3)} dB`)],
+    ["Phase error", signal(({ iq: x }) => `${signed(x.phase_error, 2)}°`)],
+  ]);
+  const channel = new Values([
+    ["Station in 200 kHz", signal(({ channel: x }) => `${number(x.level_dbfs)} dBFS`)],
+    ["Lowest noise in 200 kHz", signal(({ channel: x }) => `${number(x.noise_dbfs)} dBFS`)],
+    ["Occupied bandwidth (99%)", signal(({ channel: x }) => `${number(x.occupied_bandwidth / 1e3, 0)} kHz`)],
+    ...[-400, -200, 200, 400].map((khz, n) => [`Channel at ${signed(khz, 0)} kHz`, signal(({ channel: x }) => x.adjacent_db[n] !== null && `${signed(x.adjacent_db[n], 1)} dB`)]),
+  ]);
+
+  const gainCard = card("Gain and noise", legend(["Station", "series-1"], ["Noise", "series-2"]), gains.node, gainText, element("div", { className: "actions" }, useGain));
+  gainCard.classList.add("wide");
+
+  function showTests({ tests, test_progress: part, running }) {
+    const isActive = part !== null;
+    connectionButton.disabled = gainButton.disabled = isActive || !running;
+    cancel.hidden = !isActive;
+    progress.textContent = isActive ? `Test: ${number(100 * part, 0)}%. The measurements are interrupted.` : "The tests interrupt the measurements.";
+    const { connection: c, gains: g } = tests;
+    connectionText.textContent = !c ? "In the connection test, the dongle sends a counter instead of the signal. Thus the program finds each lost sample."
+      : `Connection test of ${number(c.seconds, 0)} s: ${c.errors} errors in the counter, ${number(c.lost_seconds, 2)} s lost by the program.`;
+    useGain.hidden = !g?.best;
+    gainText.textContent = !g ? "This test measures the station and the noise with each gain, and finds the best one."
+      : [g.best === null ? "All gains are too high for the converter. Use an attenuator." : `Best gain: ${number(g.best)} dB. A higher gain does not make the reception better, or is too high for the converter.`,
+        g.noise_limit !== null && `From ${number(g.noise_limit)} dB, the noise from the antenna and the tuner is stronger than that of the converter.`].filter(Boolean).join(" ");
+    const series = (name, tone, read) => ({ name, color: tone, xs: g.points.map((p) => p.gain), dx: 1, y: g.points.map(read) });
+    if (g) {
+      gains.show([series("Noise", "series-2", (p) => p.noise_dbfs), series("Station", "series-1", (p) => p.level_dbfs)],
+        { lines: g.best === null ? [] : [{ x: g.best, name: "Best" }] });
+    }
+  }
+
+  return {
+    streams: ["receiver"],
+    node: element("div", { className: "screen" },
+      element("div", { className: "toolbar" }, connectionButton, gainButton, cancel, progress),
+      card("Results", element("table", { className: "checks" }, element("tbody", {}, ...rows.map((row) => row.node)))),
+      element("div", { className: "columns diagrams" },
+        card("USB connection", delays.node, connection.node, connectionText, element("div", { className: "actions" }, reset)),
+        card("Converter", histogram.node, converter.node),
+        card("I/Q diagram", iq.node, balance.node),
+        gainCard,
+        card("Signal", channel.node))),
+    state: showTests,
+    report(r) {
+      for (const { read, status } of rows) {
+        const [state, text] = read(r) || ["", r.receiver?.link === null ? "Only with a dongle" : "The measurement starts…"];
+        status.className = `status ${state}`;
+        status.textContent = text;
+      }
+      for (const values of [connection, converter, balance, channel]) values.show(r);
+    },
+    frame(stream, values) {
+      if (stream !== STREAMS.receiver) return;
+      const [counts, count] = [Array.from(values.subarray(0, 256), (x) => 100 * x), values[256]];
+      histogram.y.max = Math.max(...counts) * 1.1;
+      histogram.show([{ name: "Samples", color: "series-1", x0: 0, dx: 1, y: counts, fill: true, thin: true }]);
+      const times = Array.from(values.subarray(257, 257 + count));
+      if (count) {
+        const range = Math.max(5, ...times.map(Math.abs)) * 1.1;
+        Object.assign(delays.y, { min: -range, max: range });
+        const dx = BLOCK_SECONDS;
+        delays.show([{ name: "Delay", color: "series-1", x0: -dx * (count - 1), dx, y: times, thin: true }]);
+      }
+      iq.show(values.slice(257 + count));
+    },
+  };
+}
+
 /** Field of a form with an optional explanation. */
 /** `name` is a text or a list of texts and nodes. */
 const field = (name, input, help) => element("div", { className: "field" },
@@ -1454,7 +1594,7 @@ function settings() {
   };
 }
 
-const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, RDS: rds, Audio: audio, Receiver: receiver, Calibration: calibration, Settings: settings };
+const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, RDS: rds, Audio: audio, Receiver: receiver, Dongle: dongle, Calibration: calibration, Settings: settings };
 
 function openScreen(name) {
   app.screenName = SCREENS[name] ? name : "Monitor";

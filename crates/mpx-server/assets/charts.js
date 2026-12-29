@@ -496,6 +496,53 @@ export class Afterglow extends Surface {
   }
 }
 
+/** I and Q as a cloud of points. A station is a ring. */
+export class IqScope extends Surface {
+  constructor() {
+    super();
+    this.points = [];
+    this.node.classList.add("square");
+  }
+
+  show(points) {
+    this.points = points;
+    this.draw();
+  }
+
+  draw() {
+    if (!this.width) return;
+    const c = this.context;
+    c.clearRect(0, 0, this.width, this.height);
+    const [x0, y0, radius] = [this.width / 2, this.height / 2, Math.min(this.width, this.height) / 2 - 8];
+    // The outer ring is the full range of the converter, or 6, 12, 18… dB below it for a weak signal.
+    const peak = this.points.reduce((max, x) => Math.max(max, Math.abs(x)), 0);
+    const zoom = 2 ** Math.max(0, Math.min(6, Math.floor(-Math.log2(peak || 1))));
+    c.strokeStyle = color("grid");
+    c.lineWidth = 1;
+    c.beginPath();
+    c.moveTo(x0 - radius, y0);
+    c.lineTo(x0 + radius, y0);
+    c.moveTo(x0, y0 - radius);
+    c.lineTo(x0, y0 + radius);
+    for (const part of [1, 0.5, 0.25]) {
+      c.moveTo(x0 + part * radius, y0);
+      c.arc(x0, y0, part * radius, 0, 2 * Math.PI);
+    }
+    c.stroke();
+    c.fillStyle = color("series-1");
+    c.globalAlpha = 0.6;
+    for (let n = 0; n < this.points.length; n += 2) {
+      c.fillRect(x0 + this.points[n] * zoom * radius - 0.75, y0 - this.points[n + 1] * zoom * radius - 0.75, 1.5, 1.5);
+    }
+    c.globalAlpha = 1;
+    c.fillStyle = color("muted");
+    c.font = FONT;
+    c.textAlign = "left";
+    c.textBaseline = "top";
+    c.fillText(`Outer ring: ${Math.round(-20 * Math.log10(zoom))} dBFS`, 4, 4);
+  }
+}
+
 /** L and R as a cloud of points. A mono signal is a vertical line. */
 export class VectorScope extends Surface {
   constructor() {

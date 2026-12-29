@@ -137,6 +137,12 @@ footer {
 
 .screen { display: grid; gap: 12px; min-height: 100%; grid-auto-rows: min-content; }
 .columns { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+.diagrams { grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); }
+.diagrams .plot { flex: none; height: 240px; margin-bottom: 8px; }
+.diagrams .plot.square { aspect-ratio: auto; }
+.checks th { white-space: nowrap; }
+.checks .status { font-weight: 600; min-width: 330px; text-align: left; }
+@media (min-width: 1250px) { .diagrams .wide { grid-column: span 2; } }
 .fill { grid-template-rows: auto minmax(240px, 1fr); }
 .fill-2 { grid-template-rows: auto minmax(200px, 1fr) auto auto minmax(200px, 1fr); }
 .card {
@@ -322,6 +328,10 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 [data-screen="Monitor"] #lamps { order: 0; flex: 1 1 240px; width: auto; }
 
 @media (max-width: 800px) {
+  .checks .status { min-width: 0; }
+  .diagrams { grid-template-columns: 1fr; }
+  .checks tr { display: grid; border-bottom: 1px solid var(--grid); padding: 6px 0; }
+  .checks :is(th, td) { border: 0; white-space: normal; }
   form.settings .field { grid-template-columns: 1fr; }
   .monitor { height: auto; grid-template: 230px 230px repeat(6, 240px) / 1fr; }
   .monitor .panel { grid-column: 1; }

@@ -28,6 +28,7 @@ unsafe extern "C" {
     pub fn rtlsdr_set_tuner_gain_mode(device: *mut RtlSdrDev, manual: c_int) -> c_int;
     pub fn rtlsdr_set_sample_rate(device: *mut RtlSdrDev, rate: u32) -> c_int;
     pub fn rtlsdr_set_agc_mode(device: *mut RtlSdrDev, on: c_int) -> c_int;
+    pub fn rtlsdr_set_testmode(device: *mut RtlSdrDev, on: c_int) -> c_int;
     pub fn rtlsdr_set_bias_tee(device: *mut RtlSdrDev, on: c_int) -> c_int;
     pub fn rtlsdr_reset_buffer(device: *mut RtlSdrDev) -> c_int;
     pub fn rtlsdr_read_async(

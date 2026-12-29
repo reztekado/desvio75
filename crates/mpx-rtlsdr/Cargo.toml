@@ -10,6 +10,7 @@ links = "rtlsdr"
 
 [dependencies]
 libusb1-sys = { version = "0.7", features = ["vendored"] }
+serde.workspace = true
 
 [build-dependencies]
 cc = "1"

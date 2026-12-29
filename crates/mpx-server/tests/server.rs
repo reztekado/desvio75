@@ -193,6 +193,40 @@ fn calibration_is_possible_on_the_web_page() {
     assert!(profile.level.is_some());
 }
 
+/// The tests interrupt the measurements, which then continue.
+#[test]
+fn receiver_can_be_tested_on_the_web_page() {
+    let server = TestServer::start("receiver");
+    let mut socket = connect(&server.url, server.url.trim_end_matches('/')).unwrap();
+    socket
+        .send(Message::text(r#"{"subscribe": ["receiver"]}"#))
+        .unwrap();
+    let report = wait(&mut socket, |m| {
+        json(m, "report").filter(|r| r["receiver"].is_object())
+    });
+    let receiver = &report["receiver"];
+    assert!(receiver["iq"]["image_rejection_db"].as_f64().unwrap() > 40.0);
+    assert!(receiver["link"].is_null(), "the simulator has no USB");
+    wait(&mut socket, |m| match m {
+        Message::Binary(bytes) => (bytes.len() > 4 * 1000).then_some(()),
+        _ => None,
+    });
+
+    for (test, value) in [("connection", "errors"), ("gains", "best")] {
+        let request = serde_json::json!({"command": "test_receiver", "test": test});
+        socket.send(Message::text(request.to_string())).unwrap();
+        wait(&mut socket, |m| {
+            json(m, "state").filter(|s| s["test_progress"].is_number())
+        });
+        let state = wait(&mut socket, |m| {
+            json(m, "state").filter(|s| s["running"] == true)
+        });
+        assert!(state["test_progress"].is_null());
+        assert!(state["tests"][test][value].is_number(), "{state}");
+    }
+    wait(&mut socket, |m| json(m, "report"));
+}
+
 /// A file comes to its end, and the last results stay.
 #[test]
 fn files_are_measured() {

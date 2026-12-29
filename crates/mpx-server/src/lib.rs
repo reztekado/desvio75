@@ -5,6 +5,7 @@
 
 mod display;
 mod engine;
+mod receiver;
 mod settings;
 mod source;
 mod speaker;

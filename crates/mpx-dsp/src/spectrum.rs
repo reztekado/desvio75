@@ -73,10 +73,15 @@ impl PowerSpectrum {
         let mean_scale = scale / f64::from(self.count);
         let mean = self.power.iter().map(|p| p * mean_scale).collect();
         let highest = self.highest.iter().map(|&p| f64::from(p) * scale).collect();
+        self.reset();
+        Some((mean, highest))
+    }
+
+    /// Removes all complete blocks.
+    pub fn reset(&mut self) {
         self.power.fill(0.0);
         self.highest.fill(0.0);
         self.count = 0;
-        Some((mean, highest))
     }
 }
 

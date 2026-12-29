@@ -29,6 +29,8 @@ pub enum Stream {
     Quadrature = 6,
     /// Mean spectrum of the audio.
     Audio = 7,
+    /// Test of the receiver: see [`crate::receiver::ReceiverMeter`].
+    Receiver = 8,
 }
 
 /// Signal for the spectrum and the scope.
@@ -117,7 +119,7 @@ pub struct Frame {
 }
 
 impl Frame {
-    fn new(stream: Stream, values: impl IntoIterator<Item = f32>) -> Self {
+    pub fn new(stream: Stream, values: impl IntoIterator<Item = f32>) -> Self {
         let first = stream as u8 as f32;
         let values = std::iter::once(first).chain(values);
         Self {

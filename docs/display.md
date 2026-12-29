@@ -43,6 +43,7 @@ frequency.
 | RDS | All RDS data, group types and raw groups |
 | Audio | Loudness (BS.1770-4), PSR, levels, correlation and stereo image |
 | Receiver | Load of the converter, quality of the measurement location, and processor |
+| Dongle | Tests of the dongle, its USB connection and its signal |
 | Calibration | Clock error (ppm) and input level in dBµV. See [calibration.md](calibration.md) |
 | Settings | Source, receiver, measurement, audio output, sound card and file, with an explanation of each setting |
 
@@ -90,6 +91,36 @@ the SCA subcarriers stay in kHz.
 - **Oscilloscope 2:** a second signal with the same *Time*. The default is *Quadrature*, the 38 kHz signal with a
   phase error of 90°. If the phase of the station is correct, this is a horizontal line.
 - **⛶** shows only this screen on the full display. Esc closes it.
+
+## Screen Dongle
+
+This screen shows if the dongle, its USB connection and the computer operate correctly. *Results* has one
+line for each check, and tells what you can do. The program measures these values only while the screen is
+open. Two tests interrupt the measurements:
+
+- **Test the connection:** the dongle sends a counter instead of the signal for 10 seconds. Thus the
+  program finds lost samples. It cannot find a loss of exactly 256 bytes, or a multiple of it. This also
+  shows as a delay in the diagram, or as an error of the sample clock.
+- **Test all gains:** the program measures the station and the noise with each gain. *Best gain* is the
+  lowest gain with a distance between them that is not more than 0.5 dB below the best one. The converter
+  peak must be below -3 dBFS. *Use this gain* selects it, and *Automatic* in *Settings* removes the selection.
+
+Other values:
+
+- **Delay:** additional time between two USB blocks. The normal time is 13.7 ms.
+- **Sample clock:** the program compares the sample rate with the clock of the computer. The value needs 10 s
+  and becomes more accurate with time. The ± value includes only the irregular arrival times, and not the
+  error of the computer clock. On Windows, that error can be some ppm or more.
+- **I/Q diagram:** a station is a ring around the center. An ellipse shows an error between I and Q. A flat
+  edge shows a converter level that is too high.
+- **I/Q balance:** the program calculates the level of the images from the samples. An RTL-SDR makes I and Q
+  digitally, thus the errors must be very small.
+- **DC level:** the error at the center of the receiver. It is not in the channel with a frequency offset
+  above 200 kHz.
+- **Lowest noise:** the noise in the quiet parts of the receiver range, calculated for 200 kHz. If there are
+  stations on all channels, the real value is lower.
+- **Occupied bandwidth:** the range with 99% of the power (ITU-R SM.328). It changes with the program of the
+  station, and is usually less than 200 kHz.
 
 ## Frequency offset
 

@@ -5,7 +5,9 @@ pub mod level;
 pub mod level_calibration;
 pub mod mpx_file;
 pub mod profile;
+pub mod receiver_test;
 pub mod sample_file;
+pub mod signal_meter;
 pub mod simulator;
 pub mod sound_card;
 pub mod tuner;
@@ -14,6 +16,8 @@ pub use calibration::{CalibrationError, GainTableBuilder, clock_error};
 pub use level::{AdcMeter, ToneReading, measure_tone};
 pub use level_calibration::{CalibrationProgress, LevelCalibrator, LevelPlan};
 pub use profile::{InputLevel, InputStatus, LevelStatus, Profile};
+pub use receiver_test::{ConnectionResult, ConnectionTest, GainResult, GainTest};
+pub use signal_meter::{SignalMeter, SignalReport};
 pub use simulator::SimulatedTuner;
 pub use tuner::{RtlSdr, Tuner, select_gain};
 

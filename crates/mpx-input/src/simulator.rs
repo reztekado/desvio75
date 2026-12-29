@@ -30,6 +30,8 @@ pub struct SimulatedTuner {
     ppm: f64,
     gain: usize,
     seed: u64,
+    /// Next value of the counter in the test mode.
+    counter: Option<u8>,
     /// `None` after a change of the settings.
     generator: Option<FmGenerator>,
 }
@@ -46,6 +48,7 @@ impl SimulatedTuner {
             ppm: 0.0,
             gain: 0,
             seed: 0,
+            counter: None,
             generator: None,
         }
     }
@@ -122,7 +125,20 @@ impl Tuner for SimulatedTuner {
         Ok(())
     }
 
+    fn set_test_mode(&mut self, on: bool) -> Result<(), Error> {
+        self.counter = on.then_some(0);
+        Ok(())
+    }
+
     fn read(&mut self) -> Result<Vec<u8>, Error> {
+        if let Some(counter) = &mut self.counter {
+            let next = || {
+                let value = *counter;
+                *counter = value.wrapping_add(1);
+                value
+            };
+            return Ok(std::iter::repeat_with(next).take(BLOCK_LEN).collect());
+        }
         let mut generator = match self.generator.take() {
             Some(generator) => generator,
             None => self.start_generator(),

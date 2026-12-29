@@ -1,6 +1,7 @@
 //! The thread that receives and measures the signal.
 
 use crate::display::{Display, Frame, Stream, View};
+use crate::receiver::{ReceiverMeter, ReceiverReport, ReceiverTest, TestKind, TestResults};
 use crate::settings::Settings;
 use crate::source::{Samples, Source, TunerSource, duration};
 use crate::speaker::{self, AudioStatus, Speaker};
@@ -19,7 +20,7 @@ use serde_json::{Map, Value};
 use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 
 /// Time between two updates of the display in seconds of the signal.
@@ -70,6 +71,13 @@ pub enum Command {
         level_dbm: f64,
     },
     CancelCalibration,
+    /// Interrupts the measurements to test the receiver.
+    TestReceiver {
+        test: TestKind,
+    },
+    CancelTest,
+    /// Starts the measurement of the USB connection again.
+    ResetLink,
     DeleteLevelCalibration,
     /// Looks for dongles and sound cards.
     FindDevices,
@@ -98,6 +106,9 @@ struct State {
     /// Name of the profile of the last receiver.
     receiver: Option<String>,
     calibration: Option<CalibrationProgress>,
+    /// Results of the last tests of the receiver, and the progress of the active one from 0 to 1.
+    tests: TestResults,
+    test_progress: Option<f64>,
     mask_seconds: f64,
     simd: Vec<(&'static str, String)>,
 }
@@ -143,6 +154,8 @@ enum Text<'a> {
         audio: Option<AudioStatus>,
         /// Clock error in ppm, if the frequency of the station is exact.
         clock_error: Option<f64>,
+        /// `None` if no display needs it.
+        receiver: Option<&'a ReceiverReport>,
         #[serde(flatten)]
         report: &'a Report,
     },
@@ -174,6 +187,8 @@ pub struct Engine {
     active: Option<Active>,
     /// The source belongs to the calibration while it operates.
     calibration: Option<Calibration>,
+    /// The source belongs to the test while it operates.
+    test: Option<(TunerSource, ReceiverTest)>,
     speaker: Option<Speaker>,
     history: VecDeque<HistoryPoint>,
 }
@@ -190,6 +205,7 @@ struct Active {
     display: Display,
     monitor: Monitor,
     adc: AdcMeter,
+    receiver: ReceiverMeter,
     time: f64,
     next_update: f64,
     next_history: f64,
@@ -217,6 +233,7 @@ impl Active {
             display: Display::new(kernels, view, settings.mask_detector, settings.deemphasis),
             monitor: Monitor::new(kernels, settings.monitor()),
             adc: AdcMeter::default(),
+            receiver: ReceiverMeter::new(kernels),
             time: 0.0,
             next_update: 0.0,
             next_history: 1.0,
@@ -233,11 +250,16 @@ impl Active {
         let Some(samples) = self.source.read()? else {
             return Ok(false);
         };
-        self.time += duration(&samples);
+        let start = Instant::now();
+        let signal_time = duration(&samples);
+        self.time += signal_time;
         let (display, monitor) = (&mut self.display, &mut self.monitor);
         if let Samples::Receiver(bytes) = &samples {
             self.adc.add(bytes);
             display.add_receiver(bytes, streams);
+            if streams.contains(&Stream::Receiver) {
+                self.receiver.add(bytes);
+            }
         }
         let observe = |signals: BlockSignals| {
             display.add_block(signals, streams);
@@ -253,6 +275,7 @@ impl Active {
             }
             Samples::Mpx(mpx) => self.analyzer.process_mpx_with(mpx, observe),
         }
+        self.receiver.add_time(start.elapsed(), signal_time);
         Ok(true)
     }
 
@@ -326,6 +349,8 @@ impl Engine {
                 gains: Vec::new(),
                 receiver: None,
                 calibration: None,
+                tests: TestResults::default(),
+                test_progress: None,
                 mask_seconds: MASK_SECONDS,
                 simd: levels
                     .map(|(name, level)| (name, level.to_string()))
@@ -334,6 +359,7 @@ impl Engine {
             storage,
             active: None,
             calibration: None,
+            test: None,
             speaker: None,
             history: VecDeque::with_capacity(HISTORY_LEN),
         }
@@ -349,7 +375,8 @@ impl Engine {
                 .calibration
                 .as_ref()
                 .is_some_and(|c| c.is_measuring);
-            let command = if self.active.is_some() || is_measuring {
+            let is_busy = self.active.is_some() || self.test.is_some() || is_measuring;
+            let command = if is_busy {
                 match self.commands.try_recv() {
                     Ok(command) => Some(command),
                     Err(TryRecvError::Empty) => None,
@@ -368,6 +395,10 @@ impl Engine {
             }
             if is_measuring {
                 self.continue_calibration();
+                continue;
+            }
+            if self.test.is_some() {
+                self.continue_test();
                 continue;
             }
             let streams = self.streams();
@@ -441,6 +472,7 @@ impl Engine {
         // A dongle must be closed before it can be opened again.
         self.active = None;
         self.end_calibration();
+        self.end_test();
         self.state.error = None;
         let contents = &self.storage.contents;
         match Source::open(&contents.settings, &contents.receivers) {
@@ -470,6 +502,7 @@ impl Engine {
     fn stop(&mut self, error: Option<String>) {
         self.active = None;
         self.end_calibration();
+        self.end_test();
         self.state.running = false;
         self.state.is_finished = false;
         self.state.error = error;
@@ -536,6 +569,21 @@ impl Engine {
             Command::CancelCalibration => {
                 if self.calibration.is_some() {
                     self.start();
+                }
+            }
+            Command::TestReceiver { test } => {
+                if let Err(error) = self.start_test(test) {
+                    self.reject(&error);
+                }
+            }
+            Command::CancelTest => {
+                if self.test.is_some() {
+                    self.start();
+                }
+            }
+            Command::ResetLink => {
+                if let Some(Source::Tuner(source)) = self.active.as_mut().map(|a| &mut a.source) {
+                    source.tuner.reset_link();
                 }
             }
             Command::DeleteLevelCalibration => self.change_profile(|profile| profile.level = None),
@@ -665,6 +713,57 @@ impl Engine {
         }
     }
 
+    /// Interrupts the measurements, and uses the receiver for the test.
+    fn start_test(&mut self, kind: TestKind) -> Result<(), Error> {
+        let source = match self.active.take() {
+            Some(active) => match active.source {
+                Source::Tuner(source) => source,
+                other => {
+                    self.activate(other);
+                    return Err("This test is only possible with a dongle or the simulator.".into());
+                }
+            },
+            None => return Err("Start a receiver first.".into()),
+        };
+        let test = ReceiverTest::new(kind, self.kernels, source.carrier_offset);
+        self.test = Some((source, test));
+        self.state.running = false;
+        self.state.test_progress = Some(0.0);
+        self.send_state();
+        Ok(())
+    }
+
+    fn end_test(&mut self) {
+        self.test = None;
+        self.state.test_progress = None;
+    }
+
+    /// Does one part of the test, thus the program can react to commands between the parts.
+    fn continue_test(&mut self) {
+        /// The display does not need each small step.
+        const PROGRESS_STEP: f64 = 0.03;
+        let Some((source, test)) = &mut self.test else {
+            return;
+        };
+        match test.advance(source.tuner.as_mut(), &mut self.state.tests) {
+            Ok(false) => {
+                let progress = test.progress();
+                if progress >= self.state.test_progress.unwrap_or(0.0) + PROGRESS_STEP {
+                    self.state.test_progress = Some(progress);
+                    self.send_state();
+                }
+            }
+            Ok(true) => {
+                let source = self.test.take().map(|(source, _)| source);
+                self.end_test();
+                if let Some(source) = source {
+                    self.tune(source);
+                }
+            }
+            Err(error) => self.stop(Some(error.to_string())),
+        }
+    }
+
     fn apply_settings(&mut self, old: &Settings) {
         let new = &self.storage.contents.settings;
         if let Some(speaker) = &mut self.speaker {
@@ -739,9 +838,15 @@ impl Engine {
         let input = active.input_status(&report, settings);
         let clock_error = active.clock_error(&report, settings);
         let mask = active.display.mask_report();
-        let frames = active
-            .display
-            .frames(active.source.carrier_offset(), streams);
+        let carrier_offset = active.source.carrier_offset();
+        let mut frames = active.display.frames(carrier_offset, streams);
+        let link = match &active.source {
+            Source::Tuner(source) => source.tuner.link(),
+            _ => None,
+        };
+        if streams.contains(&Stream::Receiver) {
+            frames.extend(active.receiver.update(carrier_offset, link));
+        }
         let time = active.time;
 
         let point = (time >= active.next_history && report.carrier_offset.is_some()).then(|| {
@@ -761,12 +866,18 @@ impl Engine {
         for frame in frames {
             let _ = self.messages.send(Message::Frame(Arc::new(frame)));
         }
+        let receiver = self
+            .active
+            .as_ref()
+            .filter(|_| streams.contains(&Stream::Receiver))
+            .and_then(|active| active.receiver.report());
         self.send(&Text::Report {
             time,
             input: &input,
             mask: &mask,
             audio,
             clock_error,
+            receiver,
             report: &report,
         });
         if audio_failed {
