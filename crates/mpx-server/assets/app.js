@@ -825,6 +825,35 @@ class ColorBar {
   }
 }
 
+/** Range of the level bars in dB. Each zone has its lower end and its color. */
+const AUDIO_LEVELS = { min: -40, max: 3, lines: [-36, -30, -24, -18, -12, -8, -4, 0], zones: [[-40, "good"], [-12, "warning"], [-8, "critical"]] };
+const levelPosition = (db) => `${(100 * (db - AUDIO_LEVELS.min)) / (AUDIO_LEVELS.max - AUDIO_LEVELS.min)}%`;
+
+/** Marks at some levels, as children of a scale or a bar. */
+const levelMarks = (levels, className, text = () => "") => levels.map((db) => {
+  const mark = element("span", { className, textContent: text(db) });
+  mark.style.left = levelPosition(db);
+  return mark;
+});
+
+/** A horizontal bar with color zones. The part above the level is dark, and lines divide the bar. */
+function levelBar(name) {
+  const { min, max, lines, zones } = AUDIO_LEVELS;
+  const bar = new ColorBar({ name, min, max });
+  const colors = zones.map(([start, color], n) => `var(--${color}) ${levelPosition(start)} ${levelPosition(zones[n + 1]?.[0] ?? max)}`);
+  bar.node.style.setProperty("--zones", `linear-gradient(to right, ${colors.join(", ")})`);
+  bar.amount.after(...levelMarks(lines, "line"));
+  return bar;
+}
+
+/** The numbers and the marks above the bars, with a mark for each 1 dB in the upper part. */
+function levelScale() {
+  const { min, max, lines } = AUDIO_LEVELS;
+  const small = [...steps(min, -12, 2), ...steps(-11, max, 1)].filter((db) => !lines.includes(db));
+  return element("div", { className: "bar-scale" },
+    ...levelMarks(lines, "number", (db) => number(db, 0)), ...levelMarks(lines, "tick large"), ...levelMarks(small, "tick"));
+}
+
 /** All important data on one page without scrolling. */
 function monitor() {
   const cell = (className, title = "") => element("div", { className: `cell ${className}`, title, textContent: "–" });
@@ -866,14 +895,9 @@ function monitor() {
     rds: tile("RDS", unit().name, "", "Deviation of the RDS subcarrier"),
     channels: tile("De-mod", unit().name, "wide", "Peaks of the left and right channel without de-emphasis"),
   };
-  const levels = ["left", "right"].map((key) => ({ key, bar: new ColorBar({ name: key === "left" ? "L" : "R", min: -40, max: 6 }) }));
+  const levels = ["left", "right"].map((key) => ({ key, bar: levelBar(key === "left" ? "L" : "R") }));
   const loudness = tile("LUFS-S", "", "", "Short-term loudness of EBU R 128: 3 s, without a gate");
   const psr = tile("PSR", "dB", "", "Peak to short-term loudness ratio");
-  const scale = element("div", { className: "bar-scale" }, ...[-36, -30, -24, -18, -12, -6, 0].map((db) => {
-    const mark = element("span", { textContent: number(db, 0) });
-    mark.style.left = `${(100 * (db + 40)) / 46}%`;
-    return mark;
-  }));
 
   const margin = { left: 4, right: 32, top: 20, bottom: 4 };
   const decibels = () => ({ min: -90, max: 0, ticks: steps(-84, 0, 12), opposite: true });
@@ -926,8 +950,8 @@ function monitor() {
     element("section", { className: "panel numbers" },
       element("div", { className: "readings" }, ...Object.values(tiles).map((t) => t.node)),
       element("div", { className: "loudness" },
-        element("div", { className: "levels", title: "Audio after the de-emphasis. Bar: RMS level of 600 ms. Line: peak. 0 dB is 75 kHz (100%)." },
-          scale, ...levels.map(({ bar }) => bar.node)),
+        element("div", { className: "levels", title: "Audio after the de-emphasis. Bar: RMS level of 600 ms. Line: peak. 0 dB is 75 kHz (100%). Green to −12 dB, yellow to −8 dB, red above." },
+          levelScale(), ...levels.map(({ bar }) => bar.node)),
         loudness.node, psr.node)),
     panel(loudnessGraph, "bottom right", "Short-term loudness"),
     panel(rf, "bottom left", "RF spectrum"),

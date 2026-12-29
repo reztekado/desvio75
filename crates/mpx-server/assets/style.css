@@ -338,7 +338,9 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 
 .color-bar { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .color-bar .track { position: relative; flex: 1; align-self: stretch; background: var(--surface); border: 1px solid var(--border); }
-.color-bar .amount { position: absolute; inset: 0; clip-path: inset(0 100% 0 0); background: linear-gradient(to right, #1020c0, #2080c0 35%, #20c040 60%, #d0e020 80%, #f0a020 87%, #e03030); }
+.color-bar .amount { position: absolute; inset: 0; clip-path: inset(0 100% 0 0); background: var(--zones); }
+.color-bar:not(.vertical) .track::before { content: ""; position: absolute; inset: 0; background: var(--zones); opacity: .18; }
+.color-bar .line { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--surface); }
 .color-bar .mark { position: absolute; top: 0; bottom: 0; width: 3px; background: var(--text); }
 .color-bar.vertical { flex-direction: column; gap: 2px; width: 38px; }
 .color-bar.vertical .track { width: 26px; align-self: center; }
@@ -361,9 +363,13 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .loudness { flex: 1; display: flex; gap: 6px; min-height: 0; }
 .loudness .levels { flex: 4; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .loudness .color-bar { flex: 1; min-height: 0; flex-direction: row-reverse; }
+.loudness .color-bar > span { width: 10px; }
 .loudness .reading .value { font-size: clamp(14px, min(15cqh, 4.6cqw), 44px); }
-.bar-scale { position: relative; height: 14px; margin-left: 16px; font-size: 11px; color: var(--muted); }
+.bar-scale { position: relative; height: 24px; margin: 0 1px 0 17px; }
 .bar-scale span { position: absolute; transform: translateX(-50%); }
+.bar-scale .number { top: 0; font-size: 12px; line-height: 14px; font-variant-numeric: tabular-nums; }
+.bar-scale .tick { bottom: 0; width: 1px; height: 4px; background: var(--muted); }
+.bar-scale .tick.large { height: 8px; background: var(--text); }
 
 /* The page has the data of the station, thus the header shows only the warnings. They always have a
    place, because the size of the page must not change with a warning. */
