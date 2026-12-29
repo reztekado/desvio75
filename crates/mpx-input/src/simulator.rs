@@ -15,9 +15,11 @@ pub const FULL_SCALE_DBUV: f64 = 92.0;
 /// Nominal and real gains of an RTL-SDR Blog V3 in dB, relative to the lowest one.
 ///
 /// The gains, the input level for the full range and the noise come from measurements of J. Ackermann
-/// at 144.2 MHz (<https://blog.febo.com/?p=267>).
-const REAL_GAINS: [(f64, f64); 6] = [
+/// at 144.2 MHz (<https://blog.febo.com/?p=267>). The large step at the lowest gains comes from figures
+/// 2.17 and 2.18 of "Evaluation of SDR Boards and Toolchains" (A. Csete, S. Christiansen, 2020).
+const REAL_GAINS: [(f64, f64); 7] = [
     (0.0, 0.0),
+    (3.7, 10.0),
     (12.5, 18.0),
     (22.9, 29.0),
     (32.8, 37.0),

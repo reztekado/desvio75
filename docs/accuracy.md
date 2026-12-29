@@ -94,6 +94,15 @@ give the highest possible C/N, if the converter peak is at -5 dBFS as with the a
 | 42 dB | 43 dB |
 | 50 dB | 40 dB |
 
+A separate laboratory test of this dongle at 145 MHz (*Evaluation of SDR Boards and Toolchains*, A. Csete and
+S. Christiansen, SDR Makerspace, 2020) agrees: its dynamic range of 70 to 74 dB in 500 Hz is 44 to 48 dB in
+200 kHz.
+
+This test also shows that the noise can increase before the converter is at its limit. The input levels for
+3 dB more noise are 4 to 8 dB lower than the levels for the converter limit in the first test. The two tests
+used different dongles, thus this is not sure. *Test all gains* in the screen *Dongle* shows the best gain for
+your dongle and station.
+
 Thus a real measurement has always some noise: with a strong station and this dongle, the peak deviation is
 approximately 1 kHz too high at 100 kHz bandwidth. Other strong stations in the range of the receiver need a
 part of the converter range, and the C/N is then lower. The simulated dongle of the program uses these
