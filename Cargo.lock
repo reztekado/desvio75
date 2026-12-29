@@ -1383,7 +1383,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-alarm"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "jiff",
  "lettre",
@@ -1396,7 +1396,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-cli"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "crossterm",
@@ -1414,14 +1414,14 @@ dependencies = [
 
 [[package]]
 name = "mpx-dsp"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "rustfft",
 ]
 
 [[package]]
 name = "mpx-input"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "cpal",
  "hound",
@@ -1436,7 +1436,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-meter"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "mpx-dsp",
  "mpx-sim",
@@ -1445,7 +1445,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-rtlsdr"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "cc",
  "libusb1-sys",
@@ -1454,7 +1454,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-scan"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "mpx-dsp",
  "mpx-input",
@@ -1466,7 +1466,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-server"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -1499,7 +1499,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-sim"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "mpx-dsp",
  "rustfft",
@@ -1507,7 +1507,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-sound"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "cpal",
  "libc",
