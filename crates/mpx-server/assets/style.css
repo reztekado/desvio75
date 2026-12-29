@@ -219,10 +219,12 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
   height: 100%;
   min-height: 560px;
   gap: 6px;
-  grid-template: minmax(190px, 1fr) minmax(170px, .95fr) minmax(170px, 1fr) / 1fr 1fr;
+  grid-template: repeat(3, minmax(180px, 1fr)) / repeat(6, 1fr);
 }
 .monitor:fullscreen { background: var(--page); padding: 8px; }
 .panel {
+  position: relative;
+  grid-column: span 2;
   container-type: size;
   display: flex;
   flex-direction: column;
@@ -232,9 +234,18 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
   border: 1px solid var(--border);
   border-radius: 4px;
 }
-.panel h2 { font-size: 12px; font-weight: 600; color: var(--muted); padding: 0 4px 3px; }
-.panel h2 label { display: flex; align-items: center; gap: 8px; }
-.panel h2 select { font-size: 12px; padding: 0 4px; }
+/* The titles are above the free parts of the graphs. */
+.panel h2 { position: absolute; padding: 1px 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.panel h2.top { top: 7px; }
+.panel h2.inside { top: 28px; }
+.panel h2.bottom { bottom: 9px; }
+.panel h2.left { left: 8px; }
+.panel h2.axis { left: 40px; }
+.panel h2 .legend { gap: 0 8px; margin: 2px 0 0; font-weight: 400; }
+.panel h2.right { right: 10px; }
+.panel h2.center { left: 50%; transform: translateX(-50%); }
+.panel h2 label { display: flex; align-items: center; gap: 6px; }
+.panel h2 select { font-size: 12px; padding: 0 2px; background: var(--surface); }
 .panel .plot { min-height: 0; background: var(--surface); border: 1px solid var(--border); }
 .cell {
   display: flex;
@@ -248,8 +259,9 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
   border-radius: 3px;
   padding: 0 8px;
 }
+.panel.numbers { grid-column: span 3; }
 .panel.station {
-  grid-column: 1 / -1;
+  grid-column: span 3;
   display: grid;
   gap: 6px;
   grid-template: 1.1fr 1fr 1fr .75fr / auto 1fr;
@@ -305,7 +317,8 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 [data-screen="Monitor"] #lamps { order: 0; flex: 1 1 240px; width: auto; }
 
 @media (max-width: 800px) {
-  .monitor { height: auto; grid-template: 230px 230px repeat(3, 240px) / 1fr; }
+  .monitor { height: auto; grid-template: 230px 230px repeat(6, 240px) / 1fr; }
+  .monitor .panel { grid-column: 1; }
   .monitor .cell { padding: 0 2px; }
   .station .bars { padding: 2px 0; gap: 2px; }
   .station .text { white-space: normal; text-align: center; font-size: 13px; line-height: 1.2; }

@@ -7,7 +7,7 @@ const FULL_DEVIATION = 75e3;
 const SURE_EXCESS = 77e3;
 /** Highest frequency in kHz that the deviation can include. At this value, there is no filter. */
 const FULL_BANDWIDTH_KHZ = 100;
-const STREAMS = { rf: 1, spectrum: 2, scope: 3, vector: 4, mask: 5 };
+const STREAMS = { rf: 1, spectrum: 2, scope: 3, vector: 4, mask: 5, quadrature: 6, audio: 7 };
 const PROGRAM_TYPES = [
   "", "News", "Current affairs", "Information", "Sport", "Education", "Drama", "Culture",
   "Science", "Varied", "Pop music", "Rock music", "Easy listening", "Light classical",
@@ -564,7 +564,20 @@ class Trace {
   get decibels() { return this.mean.map((power) => 10 * Math.log10(power)); }
 }
 
-const SIGNALS = [["mpx", "MPX"], ["left", "Left"], ["right", "Right"], ["sum", "(L+R)/2"], ["difference", "(L−R)/2"], ["rds", "RDS data"]];
+const SIGNALS = [["mpx", "MPX"], ["left", "Left"], ["right", "Right"], ["sum", "(L+R)/2"], ["difference", "(L−R)/2"], ["quadrature", "Quadrature"], ["rds", "RDS data"]];
+/** Parts of the audio range with their upper edge in Hz. The first one starts at 20 Hz. */
+const AUDIO_PARTS = [["Sub", 80], ["Low", 300], ["Low-Mid", 600], ["Mid", 2e3], ["Hi-Mid", 6e3], ["High", 12e3], ["Air", 20e3]];
+/** Slope of the audio spectrum around 1 kHz in dB per octave. Music is then approximately a horizontal line. */
+const AUDIO_SLOPE = 4.5;
+/** Curves for each selection of AUDIO_CHANNELS. The first one is in front. */
+const AUDIO_CURVES = {
+  stereo: ["Left", "Right"], swapped: ["Right", "Left"], sum: ["(L+R)/2"], difference: ["(L−R)/2"],
+  phase_test: ["38 kHz phase test"], left: ["Left"], right: ["Right"],
+};
+const curveColor = (name) => (name === "Right" ? "series-2" : "series-1");
+/** Distance between two FM channels in MHz. */
+const CHANNEL = 0.2;
+const steps = (first, last, step) => Array.from({ length: Math.max(0, Math.floor((last - first) / step + 1e-6) + 1) }, (_, n) => first + n * step);
 
 const deviationLimits = () => [["+", 1], ["−", -1]].map(([sign, factor]) => (
   { y: factor * inUnit(FULL_DEVIATION), name: sign + limitText(FULL_DEVIATION) }));
@@ -648,17 +661,37 @@ function monitor() {
     return mark;
   }));
 
-  const margin = { left: 38, right: 10, top: 8, bottom: 20 };
+  const margin = { left: 4, right: 32, top: 20, bottom: 4 };
+  const decibels = () => ({ min: -90, max: 0, ticks: steps(-84, 0, 12), opposite: true });
   const rf = new Plot({
-    x: { min: 0, max: 1, format: (mhz) => (Number.isInteger(Math.round(mhz * 100) / 10) ? mhz.toFixed(1) : mhz.toFixed(2)) }, y: { min: -90, max: 0 }, unit: "dBFS", xUnit: "MHz", margin,
+    x: { min: 0, max: 1, ticks: [], opposite: true, format: (mhz) => mhz.toFixed(Number.isInteger(Math.round(mhz * 100) / 10) ? 1 : 2) }, y: decibels(), unit: "dBFS", xUnit: "MHz", margin,
     onPick: (mhz) => rf.series.length && tune(Math.round(mhz * 10) / 10),
   });
   rf.canvas.title = "Click: tune to this frequency";
-  const multiplex = new Plot({ x: { min: 0, max: 80 }, y: { min: -90, max: 5 }, unit: "dB", xUnit: "kHz", margin });
-  const scope = new Afterglow();
+  const multiplex = new Plot({
+    x: { min: 0, max: 63, opposite: true, format: (khz) => `${khz}${multiplex.plotWidth > 560 ? "k" : ""}` }, y: decibels(), unit: "dB", xUnit: "kHz", margin,
+  });
+  const loudnessGraph = new Plot({
+    x: { min: -10, max: 0, opposite: true, format: (minutes) => new Date(Date.now() + minutes * 60e3).toTimeString().slice(0, 5) },
+    y: { min: -12, max: -4, format: (lufs) => `${number(lufs, 0)} LUFS` }, unit: "LUFS", xUnit: "min", margin: { ...margin, left: 66, right: 4, bottom: 10 },
+  });
+  // The axis has the logarithm of the frequency.
+  const log = Math.log2;
+  const audioSpectrum = new Plot({
+    x: {
+      min: log(10), max: log(22e3), format: (x) => { const hz = Math.round(2 ** x); return hz < 1000 ? String(hz) : `${hz / 1000}k`; },
+      ticks: [10, 20, 40, 80, 120, 200, 500, 1e3, 2e3, 5e3, 10e3, 20e3].map(log),
+      grid: [10, 100, 1e3, 10e3].flatMap((decade) => steps(1, 9, 1).map((n) => n * decade)).filter((hz) => hz < 22e3).map(log),
+      sections: AUDIO_PARTS.map(([name, end], n) => ({ name, start: log(AUDIO_PARTS[n - 1]?.[1] ?? 20), end: log(end) })),
+    },
+    y: { min: -60, max: -10, ticks: steps(-60, -10, 10) }, unit: "dB", xUnit: "Hz", margin: { left: 32, right: 8, top: 20, bottom: 20 },
+  });
+  let audioCurves = [];
+  audioSpectrum.formatX = (x) => String(Math.round(2 ** x));
+  const scopes = { [STREAMS.scope]: new Afterglow(), [STREAMS.quadrature]: new Afterglow() };
   const traces = { rf: new Trace(), multiplex: new Trace() };
-  const names = { spectrum: element("span"), scope: element("span") };
-  const panel = (className, title, ...children) => element("section", { className: `panel ${className}` }, element("h2", {}, title), ...children);
+  const names = { spectrum: element("span"), scope: element("span"), quadrature: element("span"), audio: element("span") };
+  const panel = (graph, position, title) => element("section", { className: "panel" }, graph.node, element("h2", { className: position }, title));
   const full = button("⛶", () => (document.fullscreenElement ? document.exitFullscreen() : node.requestFullscreen()), "Full screen");
   full.className = "full-screen";
   full.ariaLabel = "Full screen";
@@ -676,26 +709,35 @@ function monitor() {
         element("div", { className: "levels", title: "Audio level after the de-emphasis. The line is the peak without de-emphasis. 0 dB is 75 kHz (100%)." },
           scale, ...levels.map(({ bar }) => bar.node)),
         loudness.node, psr.node)),
-    panel("", "RF spectrum", rf.node),
-    panel("", names.scope, scope.node),
-    panel("", names.spectrum, multiplex.node));
+    panel(loudnessGraph, "bottom right", "Short-term loudness"),
+    panel(rf, "bottom left", "RF spectrum"),
+    panel(multiplex, "inside center", names.spectrum),
+    panel(audioSpectrum, "inside axis", names.audio),
+    panel(scopes[STREAMS.scope], "top left", names.scope),
+    panel(scopes[STREAMS.quadrature], "top left", names.quadrature));
 
   return {
-    streams: ["rf", "spectrum", "scope", "vector"],
+    streams: ["rf", "spectrum", "scope", "quadrature", "vector", "audio"],
     node,
     state({ settings, view }, changed) {
       if (changed) Object.values(traces).forEach((trace) => trace.reset());
       const khz = settings.deviation_bandwidth_khz;
       tiles.modulation.note.textContent = khz < FULL_BANDWIDTH_KHZ ? `up to ${khz} kHz` : "";
       station.frequency.textContent = number(settings.frequency_mhz, 2).replace(/0$/, "");
-      const isMpx = { spectrum: view.spectrum_signal === "mpx", scope: view.scope_signal === "mpx" };
+      multiplex.isMpx = view.spectrum_signal === "mpx";
       names.spectrum.replaceChildren(select("Spectrum", SIGNALS, view.spectrum_signal, (spectrum_signal) => { traces.multiplex.reset(); changeView({ spectrum_signal }); }));
       names.scope.replaceChildren(select("Oscilloscope", SIGNALS, view.scope_signal, (scope_signal) => changeView({ scope_signal })));
-      multiplex.x.ticks = isMpx.spectrum ? [5, 10, 15, 19, 23, 30, 38, 46, 53, 57, 61, 67, 76] : undefined;
-      multiplex.isMpx = isMpx.spectrum;
-      scope.range = view.scope_signal === "rds" ? unit().small : unit().large;
-      scope.limits = isMpx.scope ? deviationLimits() : [];
-      scope.clear();
+      names.quadrature.replaceChildren(select("Oscilloscope 2", SIGNALS, view.second_scope_signal, (second_scope_signal) => changeView({ second_scope_signal })));
+      audioCurves = AUDIO_CURVES[view.audio_channels];
+      names.audio.replaceChildren(select("Audio", AUDIO_CHANNELS, view.audio_channels, (audio_channels) => changeView({ audio_channels })),
+        legend(...audioCurves.map((name) => [name, curveColor(name)])));
+      multiplex.x.ticks = multiplex.isMpx ? [3.5, 10, 16, 18, 20, 22, 38, 54, 57, 60] : undefined;
+      for (const [stream, signal] of [["scope", view.scope_signal], ["quadrature", view.second_scope_signal]]) {
+        const scope = scopes[STREAMS[stream]];
+        scope.range = signal === "rds" ? unit().small : unit().large;
+        scope.limits = signal === "rds" ? [] : deviationLimits();
+        scope.clear();
+      }
     },
     report(r) {
       const { deviation: dev, pilot, rds, power, stereo, input } = r;
@@ -729,6 +771,20 @@ function monitor() {
       psr.show(number(r.loudness.psr), psrState(r.loudness.psr));
       for (const { key, rms, bar } of levels) bar.show(rms, 20 * Math.log10(stereo[key].peak / FULL_DEVIATION));
     },
+    history(points) {
+      const minutes = -loudnessGraph.x.min;
+      const values = points.slice(-60 * minutes).map((point) => point.loudness).filter((x) => x !== null && x > -40);
+      if (values.length) {
+        // The scale has steps of 1 LUFS if possible, and a range of 6 LUFS or more.
+        const max = Math.ceil(Math.max(...values) + 0.5);
+        const min = Math.min(max - 6, Math.floor(Math.min(...values) - 0.5));
+        Object.assign(loudnessGraph.y, { min, max, ticks: max - min <= 10 ? steps(min, max, 1) : undefined });
+      }
+      const now = new Date();
+      const passed = now.getSeconds() / 60 + now.getMilliseconds() / 60e3;
+      loudnessGraph.x.ticks = steps(-passed - minutes + 1, 0, 1);
+      showHistory(loudnessGraph, points, 60 * minutes, [["Short-term", "series-1", "loudness"]]);
+    },
     frame(stream, values) {
       if (stream === STREAMS.rf) {
         const { start, step, first, second } = curves(values);
@@ -738,17 +794,31 @@ function monitor() {
         traces.rf.add(first.slice(known, end), second.slice(known, end), 3);
         const center = app.state.settings.frequency_mhz;
         const [x0, dx] = [center + (start + known * step) / 1e6, step / 1e6];
-        Object.assign(rf.x, { min: x0, max: x0 + (end - known) * dx });
+        const x1 = x0 + (end - known) * dx;
+        // Each field of the grid is one channel, and the tuned one is in the middle of its field.
+        const first_channel = center - CHANNEL * Math.floor((center - x0) / CHANNEL);
+        Object.assign(rf.x, { min: x0, max: x1, ticks: steps(first_channel, x1, CHANNEL), grid: steps(first_channel - CHANNEL / 2, x1, CHANNEL).filter((x) => x > x0) });
         rf.show([{ name: "Level", color: "series-1", x0, dx, y: traces.rf.decibels, fill: true, bright: [center - 0.1, center + 0.1], thin: true }]);
       } else if (stream === STREAMS.spectrum) {
         const { step, first, second } = curves(values);
-        const count = multiplex.isMpx ? Math.ceil(80e3 / step) : first.length;
+        const count = multiplex.isMpx ? Math.ceil(63e3 / step) : first.length;
         multiplex.x.max = (count * step) / 1e3;
         traces.multiplex.add(first.slice(0, count), second.slice(0, count), 3);
         multiplex.show([{ name: "Level", color: "series-1", x0: 0, dx: step / 1e3, y: traces.multiplex.decibels, fill: true, thin: true }]);
-      } else if (stream === STREAMS.scope) {
+      } else if (scopes[stream]) {
         const { low, high } = scopeCurves(values);
-        scope.add(low, high);
+        scopes[stream].add(low, high);
+      } else if (stream === STREAMS.audio) {
+        const [start, points, count] = values;
+        // After a change of the selection, one frame can have the old curves.
+        if (count !== audioCurves.length) return;
+        const [x0, dx, length] = [log(start), 1 / points, (values.length - 3) / count];
+        const curve = (name, n) => {
+          const levels = Array.from(values.subarray(3 + n * length, 3 + (n + 1) * length));
+          // A band of a constant part of an octave already has a slope of 3 dB relative to the density.
+          return { name, color: curveColor(name), x0, dx, y: levels.map((level, k) => level + (AUDIO_SLOPE - 3) * (x0 + k * dx - log(1e3))) };
+        };
+        audioSpectrum.show(audioCurves.map(curve).reverse());
       } else if (stream === STREAMS.vector) {
         levels.forEach((level, side) => {
           let sum = 0;

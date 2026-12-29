@@ -1,6 +1,7 @@
 // Diagrams on a canvas: lines, ranges, columns, a waterfall and a vector display.
 
 const FONT = "12px system-ui, 'Segoe UI', sans-serif";
+const SMALL_FONT = FONT.replace("12px", "10px");
 const MARGIN = { left: 52, right: 14, top: 10, bottom: 34 };
 
 /** Value of a color from the style sheet. */
@@ -53,7 +54,9 @@ class Surface {
  * the values name, color, x0, dx and y, or low and high for a range. `columns` shows a histogram.
  * `fill` fills the area below the curve, and `bright` is a range of it with a stronger color.
  *
- * An axis can have its own `ticks`. A click calls `onPick` with the x value.
+ * An axis can have its own `ticks`, and its own `grid` if the lines are not at the ticks. The names
+ * are at the bottom and at the left side, or with `opposite` at the top or at the right side. A
+ * click calls `onPick` with the x value. The x axis can have `sections` with a name at the top.
  */
 export class Plot extends Surface {
   constructor({ x, y, unit = "", xUnit = "", markers = false, margin = MARGIN, onPick = null }) {
@@ -137,21 +140,41 @@ export class Plot extends Surface {
     c.lineWidth = 1;
     c.textAlign = "center";
     c.textBaseline = "top";
-    for (const value of this.x.ticks ?? ticks(this.x.min, this.x.max, Math.max(2, this.plotWidth / 90))) {
+    const xTicks = this.x.ticks ?? ticks(this.x.min, this.x.max, Math.max(2, this.plotWidth / 90));
+    const bottom = this.margin.top + this.plotHeight;
+    for (const value of this.x.grid ?? xTicks) {
       const x = Math.round(this.xOf(value)) + 0.5;
-      this.stroke(c, [[x, this.margin.top], [x, this.margin.top + this.plotHeight]]);
-      c.fillText(format(this.x, value), x, this.margin.top + this.plotHeight + 4);
+      this.stroke(c, [[x, this.margin.top], [x, bottom]]);
     }
-    c.textAlign = "right";
+    let end = this.y.opposite ? 0 : this.margin.left - 20;
+    if (this.x.opposite) c.font = SMALL_FONT;
+    for (const value of xTicks) {
+      const [x, name] = [this.xOf(value), format(this.x, value)];
+      const half = c.measureText(name).width / 2;
+      // There is not always sufficient space for all names.
+      if (x - half < end || x + half > this.width) continue;
+      end = x + half;
+      c.fillText(name, x, this.x.opposite ? this.margin.top - 15 : bottom + 4);
+    }
+    c.font = SMALL_FONT;
+    for (const { name, start, end: last } of this.x.sections ?? []) {
+      const [x0, x1] = [start, last].map((value) => Math.round(this.xOf(value)) + 0.5);
+      this.stroke(c, [[x1, 2], [x1, this.margin.top]]);
+      // The browser makes a name a little narrower if necessary.
+      if (0.7 * c.measureText(name).width < x1 - x0 - 4) c.fillText(name, (x0 + x1) / 2, this.margin.top - 15, x1 - x0 - 4);
+    }
+    c.font = FONT;
+    const right = this.margin.left + this.plotWidth;
+    c.textAlign = this.y.opposite ? "left" : "right";
     c.textBaseline = "middle";
-    const yTicks = this.y.log
+    const yTicks = this.y.ticks ? this.y.ticks : this.y.log
       ? ticks(Math.log10(this.y.min), Math.log10(this.y.max), 8)
           .filter(Number.isInteger).map((power) => 10 ** power)
       : ticks(this.y.min, this.y.max, Math.max(2, this.plotHeight / 45));
     for (const value of yTicks) {
       const y = Math.round(this.yOf(value)) + 0.5;
       this.stroke(c, [[this.margin.left, y], [this.margin.left + this.plotWidth, y]]);
-      c.fillText(format(this.y, value), this.margin.left - 6, y);
+      c.fillText(format(this.y, value), this.y.opposite ? right + 6 : this.margin.left - 6, y);
     }
     c.textAlign = "center";
     c.textBaseline = "bottom";

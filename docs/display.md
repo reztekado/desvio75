@@ -33,7 +33,7 @@ frequency.
 
 | Screen | Contents |
 |---|---|
-| Monitor | All important data on one page without scrolling: station, levels, RF spectrum, oscilloscope and spectrum |
+| Monitor | All important data on one page without scrolling: station, levels, loudness, three spectra and two oscilloscopes |
 | Overview | The most important values with their limits. **Expert view** shows all values |
 | Spectrum | RF spectrum, its changes over time, and the spectrum of the MPX or audio signals |
 | Scope | Oscilloscope with trigger, for the MPX, audio and RDS signals |
@@ -65,10 +65,20 @@ the SCA subcarriers stay in kHz.
   are red only above 77 kHz. If *Measure deviation up to* is below 100 kHz, its value is below the numbers.
 - **Level bars:** RMS of L and R after the de-emphasis. The line is the peak without de-emphasis. 0 dB is
   75 kHz deviation.
-- **RF spectrum:** the full range of the receiver. Click on a station to tune to it. The bright part is the
-  active station.
-- **Oscilloscope and spectrum:** select the signal in the title. They use the same signal as the screens
-  *Scope* and *Spectrum*.
+- **Short-term loudness:** the last 10 minutes, with the time of your computer.
+- **RF spectrum:** the full range of the receiver. Each field of the grid is one FM channel of 200 kHz, and
+  the active station is in the center of its field. Click on a station to tune to it. The bright part is
+  the active station.
+- **Spectrum:** select the signal in the title. The MPX spectrum shows 0 to 63 kHz. The screen *Spectrum*
+  shows more. The two screens use the same signal.
+- **Audio:** mean energy of the last 10 seconds, after the de-emphasis. Each value is the power in a band
+  of 1/12 octave, and 0 dB is a sine wave with 75 kHz deviation. The curve has an additional slope as in
+  other audio analyzers: a spectrum with −4.5 dB per octave is a horizontal line, and the level at 1 kHz
+  does not change. The channels are the same as those for listening (see below), but you can select them
+  independently. The program measures this curve before the audio low-pass filter. It stops near 15 kHz.
+- **Oscilloscope:** the same signal as the screen *Scope*.
+- **Oscilloscope 2:** a second signal at the same time. The default is *Quadrature*, the 38 kHz signal with a
+  phase error of 90°. If the phase of the station is correct, this is a horizontal line.
 - **⛶** shows only this screen on the full display. Esc closes it.
 
 ## Frequency offset

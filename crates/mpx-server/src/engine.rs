@@ -214,7 +214,7 @@ impl Active {
         Self {
             source,
             analyzer: Analyzer::new(kernels, &config),
-            display: Display::new(kernels, view, settings.mask_detector),
+            display: Display::new(kernels, view, settings.mask_detector, settings.deemphasis),
             monitor: Monitor::new(kernels, settings.monitor()),
             adc: AdcMeter::default(),
             time: 0.0,

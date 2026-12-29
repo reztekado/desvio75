@@ -4,10 +4,13 @@
 
 use mpx_dsp::Kernels;
 use mpx_dsp::frontend::{INPUT_RATE, MPX_RATE};
-use mpx_dsp::spectrum::PowerSpectrum;
-use mpx_meter::{BlockSignals, FULL_DEVIATION, MaskDetector, MaskMeter, MaskReport};
+use mpx_dsp::spectrum::{PowerSpectrum, ShortSpectrum};
+use mpx_meter::{
+    BlockSignals, Deemphasis, FULL_DEVIATION, MaskDetector, MaskMeter, MaskReport, MonitorChannels,
+};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
+use std::f64::consts::TAU;
 
 /// Data that the display can request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -21,6 +24,10 @@ pub enum Stream {
     /// Pairs of L and R.
     Vector = 4,
     Mask = 5,
+    /// Second scope, with its own signal.
+    Quadrature = 6,
+    /// Mean spectrum of the audio.
+    Audio = 7,
 }
 
 /// Signal for the spectrum and the scope.
@@ -33,6 +40,8 @@ pub enum Signal {
     Right,
     Sum,
     Difference,
+    /// The 38 kHz signal with a phase error of 90°.
+    Quadrature,
     Rds,
 }
 
@@ -44,6 +53,7 @@ impl Signal {
             Self::Right => (signals.channels[1], signals.audio_rate),
             Self::Sum => (signals.channels[2], signals.audio_rate),
             Self::Difference => (signals.channels[3], signals.audio_rate),
+            Self::Quadrature => (signals.quadrature, signals.audio_rate),
             Self::Rds => (signals.rds, signals.rds_rate),
         }
     }
@@ -64,6 +74,9 @@ impl Signal {
 pub struct View {
     pub spectrum_signal: Signal,
     pub scope_signal: Signal,
+    pub second_scope_signal: Signal,
+    /// Channels of the audio spectrum.
+    pub audio_channels: MonitorChannels,
     /// Duration of the scope display in ms.
     pub scope_ms: f64,
     /// Starts the scope display when the signal goes up through this value in kHz.
@@ -75,6 +88,8 @@ impl Default for View {
         Self {
             spectrum_signal: Signal::Mpx,
             scope_signal: Signal::Mpx,
+            second_scope_signal: Signal::Quadrature,
+            audio_channels: MonitorChannels::Stereo,
             scope_ms: 5.0,
             scope_trigger: Some(0.0),
         }
@@ -111,8 +126,10 @@ pub struct Display {
     rf: PowerSpectrum,
     spectrum: PowerSpectrum,
     spectrum_rate: f64,
-    scope: Vec<f32>,
-    scope_rate: f64,
+    scopes: [Scope; 2],
+    /// One spectrum for each different channel.
+    audio: Vec<AudioSpectrum>,
+    deemphasis: Deemphasis,
     vector: Vec<f32>,
     mask: MaskMeter,
 }
@@ -130,15 +147,21 @@ fn db(power: f64) -> f32 {
 }
 
 impl Display {
-    pub fn new(kernels: Kernels, view: View, detector: MaskDetector) -> Self {
+    pub fn new(
+        kernels: Kernels,
+        view: View,
+        detector: MaskDetector,
+        deemphasis: Deemphasis,
+    ) -> Self {
         Self {
             kernels,
             view,
             rf: PowerSpectrum::new(RF_LEN),
             spectrum: PowerSpectrum::new(SPECTRUM_LEN),
             spectrum_rate: MPX_RATE,
-            scope: Vec::new(),
-            scope_rate: MPX_RATE,
+            scopes: [Stream::Scope, Stream::Quadrature].map(Scope::new),
+            audio: Vec::new(),
+            deemphasis,
             vector: Vec::new(),
             mask: MaskMeter::new(detector),
         }
@@ -148,7 +171,12 @@ impl Display {
         if view.spectrum_signal != self.view.spectrum_signal {
             self.spectrum = PowerSpectrum::new(SPECTRUM_LEN);
         }
-        self.scope.clear();
+        if view.audio_channels != self.view.audio_channels {
+            self.audio.clear();
+        }
+        for scope in &mut self.scopes {
+            scope.samples.clear();
+        }
         self.view = view;
     }
 
@@ -185,14 +213,29 @@ impl Display {
                 self.spectrum.push(x, 0.0);
             }
         }
-        if streams.contains(&Stream::Scope) {
-            let (samples, rate) = self.view.scope_signal.select(&signals);
-            self.scope_rate = rate;
-            // Two display widths are sufficient to find the trigger.
-            let needed = (2.0 * self.view.scope_ms / 1e3 * rate) as usize + samples.len();
-            self.scope.extend_from_slice(samples);
-            let old = self.scope.len().saturating_sub(needed);
-            self.scope.drain(..old);
+        let scope_signals = [self.view.scope_signal, self.view.second_scope_signal];
+        for (scope, signal) in self.scopes.iter_mut().zip(scope_signals) {
+            if streams.contains(&scope.stream) {
+                scope.add(signal.select(&signals), &self.view);
+            }
+        }
+        if streams.contains(&Stream::Audio) {
+            let [left, right, sum, difference] = signals.channels;
+            let channels = match self.view.audio_channels {
+                MonitorChannels::Stereo => vec![left, right],
+                MonitorChannels::Swapped => vec![right, left],
+                MonitorChannels::Sum => vec![sum],
+                MonitorChannels::Difference => vec![difference],
+                MonitorChannels::PhaseTest => vec![signals.quadrature],
+                MonitorChannels::Left => vec![left],
+                MonitorChannels::Right => vec![right],
+            };
+            self.audio.resize_with(channels.len(), || {
+                AudioSpectrum::new(signals.audio_rate, self.deemphasis)
+            });
+            for (spectrum, samples) in self.audio.iter_mut().zip(channels) {
+                spectrum.add(samples);
+            }
         }
         if streams.contains(&Stream::Vector) {
             let [left, right] = signals.audio;
@@ -208,9 +251,12 @@ impl Display {
             frames.push(frame);
         }
         frames.extend(self.spectrum_frame());
-        if streams.contains(&Stream::Scope) {
-            frames.extend(self.scope_frame());
+        for scope in &self.scopes {
+            if streams.contains(&scope.stream) {
+                frames.extend(scope.frame(&self.view));
+            }
         }
+        frames.extend(self.audio_frame());
         if !self.vector.is_empty() {
             let start = self.vector.len().saturating_sub(2 * VECTOR_POINTS);
             let points = self.vector.drain(..).skip(start);
@@ -227,6 +273,21 @@ impl Display {
             }
         }
         frames
+    }
+
+    /// The first frequency, the number of values for each octave, the number of channels, and their
+    /// levels in dB.
+    fn audio_frame(&mut self) -> Option<Frame> {
+        // All channels have the same samples, thus they are new at the same time.
+        let is_new = self.audio.iter_mut().map(|a| std::mem::take(&mut a.is_new));
+        if !is_new.fold(false, |any, new| any | new) {
+            return None;
+        }
+        let axis = [AudioSpectrum::START, AudioSpectrum::POINTS].map(|x| x as f32);
+        let levels = self.audio.iter().flat_map(AudioSpectrum::mean).map(db);
+        let count = [self.audio.len() as f32];
+        let values = axis.into_iter().chain(count).chain(levels);
+        Some(Frame::new(Stream::Audio, values))
     }
 
     /// Mean and highest level in dBFS. Outside the range of the receiver, there is no value.
@@ -267,27 +328,53 @@ impl Display {
             axis.into_iter().chain(curve(mean)).chain(curve(highest)),
         ))
     }
+}
+
+/// Newest part of a signal for one scope display.
+struct Scope {
+    stream: Stream,
+    samples: Vec<f32>,
+    rate: f64,
+}
+
+impl Scope {
+    fn new(stream: Stream) -> Self {
+        Self {
+            stream,
+            samples: Vec::new(),
+            rate: MPX_RATE,
+        }
+    }
+
+    fn add(&mut self, (samples, rate): (&[f32], f64), view: &View) {
+        self.rate = rate;
+        // Two display widths are sufficient to find the trigger.
+        let needed = (2.0 * view.scope_ms / 1e3 * rate) as usize + samples.len();
+        self.samples.extend_from_slice(samples);
+        let old = self.samples.len().saturating_sub(needed);
+        self.samples.drain(..old);
+    }
 
     /// Lowest and highest value for each column of the display, in kHz.
-    fn scope_frame(&mut self) -> Option<Frame> {
-        let len = (self.view.scope_ms / 1e3 * self.scope_rate) as usize;
-        let last_start = self.scope.len().checked_sub(len)?;
-        let start = match self.view.scope_trigger {
+    fn frame(&self, view: &View) -> Option<Frame> {
+        let len = (view.scope_ms / 1e3 * self.rate) as usize;
+        let last_start = self.samples.len().checked_sub(len)?;
+        let start = match view.scope_trigger {
             Some(level) => {
                 let level = (level * 1e3) as f32;
                 let crossing = |w: &[f32]| w[0] < level && w[1] >= level;
                 // Without a trigger event, the display shows the newest signal.
-                self.scope[..=last_start.min(self.scope.len() - 1)]
+                self.samples[..=last_start.min(self.samples.len() - 1)]
                     .windows(2)
                     .rposition(crossing)
                     .unwrap_or(last_start)
             }
             None => last_start,
         };
-        let samples = &self.scope[start..start + len];
+        let samples = &self.samples[start..start + len];
         let per_column = len.div_ceil(SCOPE_COLUMNS).max(1);
         let columns = samples.chunks(per_column);
-        let step = per_column as f64 / self.scope_rate * 1e3;
+        let step = per_column as f64 / self.rate * 1e3;
         let axis = [step as f32, columns.len() as f32];
         let extreme = |choose: fn(f32, f32) -> f32| {
             samples
@@ -295,11 +382,131 @@ impl Display {
                 .map(move |c| c.iter().copied().reduce(choose).unwrap_or(0.0) / 1e3)
         };
         let frame = Frame::new(
-            Stream::Scope,
+            self.stream,
             axis.into_iter()
                 .chain(extreme(f32::min))
                 .chain(extreme(f32::max)),
         );
         Some(frame)
+    }
+}
+
+/// Energy of an audio channel in the last seconds on a logarithmic frequency axis.
+///
+/// Each value is the power in a band of 1/12 octave. Thus it does not change with the length of the
+/// spectrum. 1 is a sine wave with a deviation of 75 kHz.
+struct AudioSpectrum {
+    spectrum: ShortSpectrum,
+    /// Bands with their edges in steps of the spectrum, and with the gain of the de-emphasis.
+    bands: Vec<Band>,
+    /// Number of spectra in the mean value.
+    count: usize,
+    silence: Vec<f32>,
+    recent: VecDeque<Vec<f64>>,
+    is_new: bool,
+}
+
+struct Band {
+    low: f64,
+    high: f64,
+    /// Power gain.
+    gain: f64,
+}
+
+impl AudioSpectrum {
+    const START: f64 = 10.0;
+    const END: f64 = 22e3;
+    /// Values and bands for each octave.
+    const POINTS: f64 = 48.0;
+    const BANDS: f64 = 12.0;
+    /// Duration of the mean value in seconds.
+    const AVERAGE: f64 = 10.0;
+    const LEN: usize = 32768;
+    /// The window is as long as possible for this length of the spectrum.
+    const RESOLUTION: f64 = 1.91;
+
+    fn new(rate: f64, deemphasis: Deemphasis) -> Self {
+        let step = rate / Self::LEN as f64;
+        let spectrum = ShortSpectrum::new(Self::RESOLUTION * step, rate, Self::LEN);
+        let count = ((Self::END / Self::START).log2() * Self::POINTS) as usize;
+        let band = |n| {
+            let center = Self::START * 2f64.powf(n as f64 / Self::POINTS);
+            let edge = |side: f64| center * 2f64.powf(side / Self::BANDS) / step;
+            Band {
+                low: edge(-0.5),
+                high: edge(0.5),
+                gain: 1.0 / (1.0 + (TAU * center * deemphasis.time_constant()).powi(2)),
+            }
+        };
+        Self {
+            count: (Self::AVERAGE * rate / spectrum.hop() as f64) as usize,
+            spectrum,
+            bands: (0..count).map(band).collect(),
+            silence: Vec::new(),
+            recent: VecDeque::new(),
+            is_new: false,
+        }
+    }
+
+    fn add(&mut self, samples: &[f32]) {
+        self.silence.resize(samples.len(), 0.0);
+        // A real signal has only half of its power at the positive frequencies.
+        let scale = 4.0 / FULL_DEVIATION.powi(2) * self.spectrum.power_scale();
+        self.spectrum.process([samples, &self.silence], |part| {
+            let power = part.power();
+            // Integral of the straight lines between the values, from 0 to each value.
+            let mut sum = 0.0;
+            let sums: Vec<f64> = power
+                .windows(2)
+                .map(|pair| {
+                    let start = sum;
+                    sum += f64::from(pair[0] + pair[1]) / 2.0;
+                    start
+                })
+                .collect();
+            let integral = |x: f64| {
+                let (n, t) = (x as usize, x.fract());
+                let (first, second) = (f64::from(power[n]), f64::from(power[n + 1]));
+                sums[n] + t * first + t * t / 2.0 * (second - first)
+            };
+            let level = |b: &Band| (integral(b.high) - integral(b.low)) * b.gain * scale;
+            if self.recent.len() == self.count {
+                self.recent.pop_front();
+            }
+            self.recent
+                .push_back(self.bands.iter().map(level).collect());
+            self.is_new = true;
+        });
+    }
+
+    /// Mean power of each band.
+    fn mean(&self) -> impl Iterator<Item = f64> {
+        let count = self.recent.len() as f64;
+        (0..self.bands.len())
+            .map(move |n| self.recent.iter().map(|power| power[n]).sum::<f64>() / count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_spectrum_shows_the_level_of_a_tone() {
+        for frequency in [200.0, 1e3, 10e3] {
+            let mut audio = AudioSpectrum::new(75e3, Deemphasis::Us50);
+            let tone: Vec<f32> = (0..75_000)
+                .map(|n| (TAU * frequency * f64::from(n) / 75e3).sin())
+                .map(|x| (0.1 * FULL_DEVIATION * x) as f32)
+                .collect();
+            audio.add(&tone);
+            let point = (frequency / AudioSpectrum::START).log2() * AudioSpectrum::POINTS;
+            let mean: Vec<f64> = audio.mean().collect();
+            let level = |offset: i32| db(mean[(point.round() as i32 + offset) as usize]);
+            let deemphasis = 10.0 * (1.0 + (TAU * frequency * 50e-6).powi(2)).log10() as f32;
+            let error = level(0) + 20.0 + deemphasis;
+            assert!(error.abs() < 0.3, "{frequency}: {error}");
+            assert!(level(24) < -90.0, "{frequency}: {}", level(24));
+        }
     }
 }

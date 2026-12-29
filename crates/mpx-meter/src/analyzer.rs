@@ -46,6 +46,8 @@ pub struct BlockSignals<'a> {
     pub mpx: &'a [f32],
     /// L, R, (L+R)/2 and (L-R)/2 in Hz without de-emphasis.
     pub channels: [&'a [f32]; 4],
+    /// The 38 kHz signal in Hz with a phase error of 90°.
+    pub quadrature: &'a [f32],
     /// L and R in Hz with de-emphasis.
     pub audio: [&'a [f32]; 2],
     pub audio_rate: f64,
@@ -197,6 +199,7 @@ impl Analyzer {
                 pilot: self.pilot.model(),
                 mpx: &self.centered,
                 channels: self.stereo.channels(),
+                quadrature: self.stereo.quadrature(),
                 audio: self.stereo.audio(),
                 audio_rate: self.stereo.audio_rate(),
                 rds,

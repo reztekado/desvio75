@@ -127,6 +127,12 @@ impl ShortSpectrum {
         }
     }
 
+    /// Factor for [`ShortPart::power`]. The sum of all values is then the mean power of the part.
+    pub fn power_scale(&self) -> f64 {
+        let window_power: f64 = self.window.iter().map(|&w| f64::from(w).powi(2)).sum();
+        1.0 / (window_power * self.part.power.len() as f64)
+    }
+
     /// Distance between two parts in samples.
     pub fn hop(&self) -> usize {
         self.hop

@@ -198,6 +198,7 @@ impl StereoDecoder {
 pub struct StereoMeter {
     decoder: StereoDecoder,
     channels: [Channel; 4],
+    quadrature: Vec<f32>,
     blocks: Window<Block>,
 }
 
@@ -209,6 +210,7 @@ impl StereoMeter {
         Self {
             decoder,
             channels: std::array::from_fn(|_| Channel::new(kernels, &taps, rate)),
+            quadrature: Vec::new(),
             blocks: Window::new(BLOCKS_PER_SECOND),
         }
     }
@@ -217,12 +219,15 @@ impl StereoMeter {
         for channel in &mut self.channels {
             channel.samples.clear();
         }
+        self.quadrature.clear();
 
         let mut carrier = [0.0; 2];
         let mut carrier_square = [0.0; 2];
         let mut product = 0.0;
         let channels = &mut self.channels;
+        let samples = &mut self.quadrature;
         self.decoder.process(mpx, pilot, 0.0, |m, s, quadrature| {
+            samples.push(quadrature as f32);
             carrier[0] += s;
             carrier[1] += quadrature;
             carrier_square[0] += s * s - quadrature * quadrature;
@@ -252,6 +257,12 @@ impl StereoMeter {
     /// L, R, (L+R)/2 and (L-R)/2 of the last block without de-emphasis.
     pub fn channels(&self) -> [&[f32]; 4] {
         self.channels.each_ref().map(|channel| &channel.samples[..])
+    }
+
+    /// The 38 kHz signal of the last block with a phase error of 90°. It is zero if the phase of the
+    /// subcarrier is correct.
+    pub fn quadrature(&self) -> &[f32] {
+        &self.quadrature
     }
 
     /// Sample rate of the audio signals.
