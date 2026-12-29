@@ -43,7 +43,7 @@ frequency.
 | Audio | Loudness (BS.1770-4), PSR, levels, correlation and stereo image |
 | Receiver | Load of the converter, quality of the measurement location, and processor |
 | Calibration | Clock error (ppm) and input level in dBµV. See [calibration.md](calibration.md) |
-| Settings | Source, receiver, measurement, audio output, sound card and file |
+| Settings | Source, receiver, measurement, audio output, sound card and file, with an explanation of each setting |
 
 In the spectrum, scope and mask diagrams, a click sets a marker. Two markers show the difference. A
 double click removes them.

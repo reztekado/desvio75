@@ -205,12 +205,17 @@ td.text { text-align: left; overflow-wrap: anywhere; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; }
 .tile .value { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
-form.settings { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); align-items: start; }
 .field { display: grid; grid-template-columns: 1fr 170px; align-items: center; gap: 4px 12px; padding: 5px 0; }
 .field input:not([type="checkbox"]), .field select { width: 100%; }
 .field small { grid-column: 1 / -1; color: var(--muted); }
 .actions { display: flex; gap: 8px; margin: 8px 0; }
-form.settings .actions { grid-column: 1 / -1; }
+/* One list: each setting is one row with its name, control and explanation. */
+form.settings { display: grid; gap: 12px; }
+form.settings h2 { font-size: 15px; }
+form.settings .field { grid-template-columns: 310px 240px 1fr; gap: 4px 24px; padding: 8px 0; border-top: 1px solid var(--border); }
+form.settings .field label { font-weight: 600; }
+form.settings .field small { grid-column: auto; font-size: 13px; line-height: 1.4; }
+form.settings .actions { position: sticky; bottom: -12px; margin: 0; padding: 12px 0; background: var(--page); border-top: 1px solid var(--border); }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 
 /* All data on one page. The text size follows the size of the panels. */
@@ -317,6 +322,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 [data-screen="Monitor"] #lamps { order: 0; flex: 1 1 240px; width: auto; }
 
 @media (max-width: 800px) {
+  form.settings .field { grid-template-columns: 1fr; }
   .monitor { height: auto; grid-template: 230px 230px repeat(6, 240px) / 1fr; }
   .monitor .panel { grid-column: 1; }
   .monitor .cell { padding: 0 2px; }

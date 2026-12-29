@@ -48,7 +48,7 @@ sine wave with a deviation of 75 kHz.
 ## RDS and RDS2
 
 - **Level:** the program measures the RMS value without the noise, and multiplies it by the crest
-  factor. The default is the theoretical value 1.444. The value 1.51 (`--practical-rds`) comes from
+  factor. The default is the theoretical value 1.444. The value 1.51 (*RDS crest factor* in *Settings*) comes from
   the project [sdrpp-mpx-analyzer](https://github.com/mrwish7/sdrpp-mpx-analyzer), which compared
   real encoders with reference instruments.
 - **Phase:** relative to the third harmonic of the pilot. IEC 62106 permits 0° or 90°, with a
