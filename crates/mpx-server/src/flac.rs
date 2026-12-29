@@ -9,6 +9,7 @@ pub struct FlacEncoder {
     encoder: *mut ffi::FLAC__StreamEncoder,
     /// Data from the callback. Only this value and its encoder use the pointer.
     output: *mut Vec<u8>,
+    header: Vec<u8>,
 }
 
 // SAFETY: libFLAC uses no data of a specific thread, and each value has its own pointers.
@@ -24,9 +25,10 @@ impl FlacEncoder {
         if encoder.is_null() {
             return Err("FLAC encoder: there is not sufficient memory".into());
         }
-        let new = Self {
+        let mut new = Self {
             encoder,
             output: Box::into_raw(Box::default()),
+            header: Vec::new(),
         };
         // SAFETY: the encoder is valid and was not started. The output stays valid until the end of
         // the encoder.
@@ -48,8 +50,7 @@ impl FlacEncoder {
         if status != ffi::FLAC__STREAM_ENCODER_INIT_STATUS_OK {
             return Err(format!("FLAC encoder: error {status}").into());
         }
-        // The browser has its own copy of the file header.
-        new.take_output();
+        new.header = new.take_output();
         Ok(new)
     }
 
@@ -66,6 +67,20 @@ impl FlacEncoder {
         };
         if is_complete == 0 {
             return Err("FLAC encoder: the calculation failed".into());
+        }
+        Ok(self.take_output())
+    }
+
+    /// Start of a file. The browser has its own copy.
+    pub fn header(&self) -> &[u8] {
+        &self.header
+    }
+
+    /// Ends the signal, and gives the last frame.
+    pub fn finish(self) -> Result<Vec<u8>, Error> {
+        // SAFETY: the encoder operates.
+        if unsafe { ffi::FLAC__stream_encoder_finish(self.encoder) } == 0 {
+            return Err("FLAC encoder: the end of the file failed".into());
         }
         Ok(self.take_output())
     }

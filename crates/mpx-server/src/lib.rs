@@ -12,6 +12,7 @@ mod log;
 mod monitoring;
 mod pdf;
 mod receiver;
+mod recorder;
 mod remote;
 mod settings;
 mod source;

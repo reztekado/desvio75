@@ -16,7 +16,8 @@ level calibration was tested only with a simulated dongle.
 | 5 | Remote access and inspection reports | Done |
 | | Band scan with station names, search for harmonics | Done |
 | | Logger for 50 stations, alarms by email, SNMP and syslog | Done |
-| | Recording, comparison with a reference, UECP | In progress |
+| | Recording, condition of the signal, comparison, ERP estimate | Done |
+| | UECP | In progress |
 | 6 | Fedora and Windows packages, user guide | - |
 
 ## Use
@@ -114,7 +115,8 @@ See [docs/accuracy.md](docs/accuracy.md) for the measured results of the softwar
 [docs/measurements.md](docs/measurements.md) for the method and the limits of each measurement. The
 inspection of a station with a PDF report is in [docs/report.md](docs/report.md), and the scan of the band
 in [docs/scan.md](docs/scan.md). For permanent operation, see
-[docs/monitoring.md](docs/monitoring.md).
+[docs/monitoring.md](docs/monitoring.md), and for recordings and the condition of the signal,
+[docs/recording.md](docs/recording.md).
 
 Results are indicative. They do not replace a measurement with a calibrated instrument.
 

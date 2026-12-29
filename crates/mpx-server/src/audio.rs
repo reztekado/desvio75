@@ -5,13 +5,18 @@ use crate::flac::FlacEncoder;
 use mpx_dsp::resample::Resampler;
 use mpx_input::Error;
 use mpx_meter::MonitorConfig;
+use ogg::PacketWriter;
+use ogg::writing::PacketWriteEndInfo;
 use opusic_c::{Application, Bitrate, Channels, Encoder as OpusEncoder, SampleRate};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::File;
+use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::path::Path;
 
 /// Sample rate of the audio for the browsers.
-const STREAM_RATE: u32 = 48_000;
+pub const STREAM_RATE: u32 = 48_000;
 /// Frames in one packet: 40 ms.
 pub const PACKET_FRAMES: usize = 1920;
 
@@ -111,7 +116,7 @@ pub struct AudioPacket {
     pub bytes: Vec<u8>,
 }
 
-enum Codec {
+pub enum Codec {
     Opus(OpusEncoder),
     Flac(FlacEncoder),
 }
@@ -120,6 +125,10 @@ struct Encoder {
     codec: Codec,
     /// Times of the blocks that the codec did not give back until now.
     times: VecDeque<f64>,
+}
+
+fn sample_16(x: f32) -> i32 {
+    (x * 32767.0).round() as i32
 }
 
 impl Codec {
@@ -156,8 +165,7 @@ impl Codec {
                 Ok(output)
             }
             Self::Flac(encoder) => {
-                let sample = |x: f32| (x * 32767.0).round() as i32;
-                let samples: Vec<[i32; 2]> = block.iter().map(|f| f.map(sample)).collect();
+                let samples: Vec<[i32; 2]> = block.iter().map(|f| f.map(sample_16)).collect();
                 encoder.encode(&samples)
             }
         }
@@ -187,6 +195,143 @@ impl Encoder {
         message.extend(data);
         Ok(Some(message))
     }
+}
+
+/// Writes audio with 48 kHz into a file.
+pub enum FileEncoder {
+    Opus {
+        codec: Codec,
+        file: PacketWriter<'static, BufWriter<File>>,
+        /// The last packet waits, because it must have a mark at the end of the file.
+        waiting: Option<Vec<u8>>,
+        packets: u64,
+    },
+    Flac {
+        encoder: FlacEncoder,
+        file: BufWriter<File>,
+        frames: u64,
+    },
+}
+
+/// Number of the only signal in an Ogg file.
+const OGG_STREAM: u32 = 1;
+
+impl FileEncoder {
+    pub fn create(path: &Path, format: AudioFormat) -> Result<Self, Error> {
+        let file = BufWriter::new(File::create_new(path)?);
+        Ok(match Codec::new(format)? {
+            Codec::Flac(encoder) => {
+                let mut file = file;
+                file.write_all(encoder.header())?;
+                Self::Flac {
+                    encoder,
+                    file,
+                    frames: 0,
+                }
+            }
+            codec @ Codec::Opus(_) => {
+                let mut file = PacketWriter::new(file);
+                for packet in opus_headers() {
+                    file.write_packet(packet, OGG_STREAM, PacketWriteEndInfo::EndPage, 0)?;
+                }
+                Self::Opus {
+                    codec,
+                    file,
+                    waiting: None,
+                    packets: 0,
+                }
+            }
+        })
+    }
+
+    /// The number of frames must be a multiple of [`PACKET_FRAMES`].
+    pub fn write(&mut self, audio: &[[f32; 2]]) -> Result<(), Error> {
+        /// One page of the file has the audio of 1 s, thus little is lost after an error.
+        const PAGE: u64 = 25;
+        for block in audio.as_chunks::<PACKET_FRAMES>().0 {
+            match self {
+                Self::Opus {
+                    codec,
+                    file,
+                    waiting,
+                    packets,
+                } => {
+                    if let Some(packet) = waiting.replace(codec.encode(block)?) {
+                        *packets += 1;
+                        let end = if *packets % PAGE == 0 {
+                            PacketWriteEndInfo::EndPage
+                        } else {
+                            PacketWriteEndInfo::NormalPacket
+                        };
+                        let time = *packets * PACKET_FRAMES as u64;
+                        file.write_packet(packet, OGG_STREAM, end, time)?;
+                    }
+                }
+                Self::Flac {
+                    encoder,
+                    file,
+                    frames,
+                } => {
+                    let samples: Vec<[i32; 2]> = block.iter().map(|f| f.map(sample_16)).collect();
+                    file.write_all(&encoder.encode(&samples)?)?;
+                    *frames += block.len() as u64;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<(), Error> {
+        match self {
+            Self::Opus {
+                mut file,
+                waiting,
+                packets,
+                ..
+            } => {
+                if let Some(packet) = waiting {
+                    let time = (packets + 1) * PACKET_FRAMES as u64;
+                    file.write_packet(packet, OGG_STREAM, PacketWriteEndInfo::EndStream, time)?;
+                }
+                file.into_inner().flush()?;
+            }
+            Self::Flac {
+                encoder,
+                mut file,
+                frames,
+            } => {
+                // The number of samples is a value of 36 bits. The first 4 bits of the byte before
+                // the last 32 bits belong to a different value.
+                const LENGTH_POSITION: u64 = 21;
+                let mut length = (frames & 0xF_FFFF_FFFF).to_be_bytes();
+                length[3] |= encoder.header().get(21).copied().unwrap_or(0) & 0xF0;
+                file.write_all(&encoder.finish()?)?;
+                file.seek(SeekFrom::Start(LENGTH_POSITION))?;
+                file.write_all(&length[3..])?;
+                file.flush()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The two first packets of an Opus file (RFC 7845).
+fn opus_headers() -> [Vec<u8>; 2] {
+    /// Delay of the encoder in samples.
+    const PRE_SKIP: u16 = 312;
+    let mut head = b"OpusHead".to_vec();
+    // The version and the number of channels.
+    head.extend([1, 2]);
+    head.extend(PRE_SKIP.to_le_bytes());
+    head.extend(STREAM_RATE.to_le_bytes());
+    // No gain, and the usual order of the channels.
+    head.extend([0, 0, 0]);
+    let vendor = b"Desvio75";
+    let mut tags = b"OpusTags".to_vec();
+    tags.extend((vendor.len() as u32).to_le_bytes());
+    tags.extend(vendor);
+    tags.extend(0u32.to_le_bytes());
+    [head, tags]
 }
 
 /// Makes packets in all formats that the browsers need.

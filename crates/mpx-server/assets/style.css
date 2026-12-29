@@ -212,6 +212,8 @@ td:not(.text) { text-align: right; }
 .list :is(th, td) { padding-right: 16px; }
 .list :is(th, td.status) { text-align: left; }
 .list td:not(.text) { text-align: left; }
+form.settings .field .toolbar { gap: 8px; }
+form.settings .field .toolbar input { width: 72px; }
 .rules { margin: 8px 0; }
 .rules small { display: block; }
 .rules input[type="number"] { width: 90px; }

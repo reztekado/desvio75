@@ -5,18 +5,22 @@ use crate::display::{Display, Frame, Stream, View};
 use crate::inspection::{ActiveInspection, Entry, Plan, Progress, ReportFiles};
 use crate::monitoring::{Monitoring, MonitoringSettings, MonitoringStatus, Update};
 use crate::receiver::{ReceiverMeter, ReceiverReport, ReceiverTest, TestKind, TestResults};
+use crate::recorder::{
+    self, Progress as RecordingProgress, Recorder, RecorderSettings, RecorderStatus, Signal,
+};
 use crate::remote::{RemoteSettings, RemoteStatus};
-use crate::settings::Settings;
+use crate::settings::{Settings, SourceKind};
 use crate::source::{Samples, Source, TunerSource, duration};
 use crate::speaker::{self, Speaker};
-use crate::storage::{Reference, Storage};
+use crate::storage::{Reading, Reference, Storage, StoredReading};
 use mpx_dsp::{FrontEndConfig, Kernels};
 use mpx_input::{
     AdcMeter, CalibrationProgress, Error, InputStatus, LevelCalibrator, LevelPlan, Profile,
     clock_error, sound_card,
 };
 use mpx_meter::{
-    Analyzer, AnalyzerConfig, BlockSignals, MASK_SECONDS, MaskReport, Monitor, Report,
+    Analyzer, AnalyzerConfig, BlockSignals, ConditionMeter, Finding, IntervalMeter, MASK_SECONDS,
+    MaskReport, Monitor, Report, Surroundings,
 };
 use mpx_rtlsdr::devices;
 use mpx_scan::{Change, KnownStation, compare};
@@ -109,6 +113,27 @@ pub enum Command {
         settings: Box<MonitoringSettings>,
         email_password: Option<String>,
     },
+    /// Settings of the permanent audio recording.
+    Recorder {
+        settings: RecorderSettings,
+    },
+    StartRecording {
+        signal: Signal,
+        seconds: f64,
+    },
+    StopRecording {
+        signal: Signal,
+    },
+    DeleteRecording {
+        name: String,
+    },
+    /// Stores the last results for a comparison.
+    StoreReading {
+        name: String,
+    },
+    DeleteReading {
+        index: usize,
+    },
     /// Sends a test message by email, SNMP and syslog.
     TestAlarm,
     /// Looks for dongles and sound cards.
@@ -187,6 +212,8 @@ enum Text<'a> {
         remote: RemoteStatus<'a>,
         plan: &'a Plan,
         monitoring: MonitoringStatus<'a>,
+        recorder: RecorderStatus<'a>,
+        readings: &'a [StoredReading],
         /// Date of the reference for the scan, and the changes since then.
         reference_date: Option<&'a str>,
         changes: Vec<Change>,
@@ -202,6 +229,7 @@ enum Text<'a> {
         /// Clock error in ppm, if the frequency of the station is exact.
         clock_error: Option<f64>,
         inspection: Option<Progress>,
+        recordings: Vec<RecordingProgress>,
         /// `None` if no display needs it.
         receiver: Option<&'a ReceiverReport>,
         #[serde(flatten)]
@@ -211,6 +239,13 @@ enum Text<'a> {
         /// True if the points replace all points before them.
         full: bool,
         points: Vec<HistoryPoint>,
+    },
+    /// Mean values of the last seconds.
+    Reading {
+        reading: &'a Reading,
+    },
+    Condition {
+        findings: &'a [Finding],
     },
     /// New line of the log file.
     Log {
@@ -245,6 +280,10 @@ pub struct Engine {
     storage: Storage,
     reports: ReportFiles,
     monitoring: Monitoring,
+    recorder: Recorder,
+    /// Last complete reading of the active station.
+    reading: Option<Reading>,
+    findings: Vec<Finding>,
     /// Time of the next attempt to start after an error.
     retry: Option<Instant>,
     /// Frequency before the program changed between the stations of the list.
@@ -282,6 +321,11 @@ struct Active {
     /// Offsets of the carrier in the last seconds.
     carrier_offsets: VecDeque<f64>,
     inspection: Option<ActiveInspection>,
+    interval: IntervalMeter,
+    /// Time of the last call of `interval`.
+    interval_time: f64,
+    condition: ConditionMeter,
+    next_condition: f64,
 }
 
 impl Active {
@@ -310,6 +354,10 @@ impl Active {
             next_history: 1.0,
             carrier_offsets: VecDeque::with_capacity(CLOCK_VALUES),
             inspection: None,
+            interval: IntervalMeter::default(),
+            interval_time: 0.0,
+            condition: ConditionMeter::default(),
+            next_condition: 2.0,
         }
     }
 
@@ -319,6 +367,7 @@ impl Active {
         streams: &HashSet<Stream>,
         mut speaker: Option<&mut Speaker>,
         mut streamer: Option<&mut AudioStreamer>,
+        recorder: &mut Recorder,
     ) -> Result<bool, Error> {
         let Some(samples) = self.source.read()? else {
             return Ok(false);
@@ -329,6 +378,7 @@ impl Active {
         let (display, monitor) = (&mut self.display, &mut self.monitor);
         if let Samples::Receiver(bytes) = &samples {
             self.adc.add(bytes);
+            recorder.add_samples(bytes);
             display.add_receiver(bytes, streams);
             if let Some(inspection) = &mut self.inspection {
                 inspection.meter().add_samples(bytes);
@@ -339,6 +389,7 @@ impl Active {
         }
         let observe = |signals: BlockSignals| {
             display.add_block(signals, streams);
+            recorder.add_block(&signals);
             if speaker.is_none() && streamer.is_none() {
                 return;
             }
@@ -416,6 +467,7 @@ impl Engine {
         messages: broadcast::Sender<Message>,
         subscriptions: Subscriptions,
         monitoring: Monitoring,
+        recorder: Recorder,
     ) -> Self {
         let levels = kernels.levels().into_iter();
         let reports = ReportFiles::new(storage.path());
@@ -448,6 +500,9 @@ impl Engine {
             storage,
             reports,
             monitoring,
+            recorder,
+            reading: None,
+            findings: Vec::new(),
             retry: None,
             home_mhz: None,
             active: None,
@@ -465,7 +520,8 @@ impl Engine {
         self.start();
         loop {
             self.check_storage();
-            if self.monitoring.poll() {
+            let recorder = &self.storage.contents.recorder;
+            if self.monitoring.poll() | self.recorder.poll(recorder) {
                 self.send_state();
             }
             let is_measuring = self
@@ -507,7 +563,12 @@ impl Engine {
             self.prepare_streamer(!formats.is_empty());
             if let Some(active) = &mut self.active {
                 let start = active.time;
-                match active.step(&streams, self.speaker.as_mut(), self.streamer.as_mut()) {
+                match active.step(
+                    &streams,
+                    self.speaker.as_mut(),
+                    self.streamer.as_mut(),
+                    &mut self.recorder,
+                ) {
                     Ok(true) => {
                         self.clock += active.time - start;
                         self.send_audio(&formats);
@@ -515,6 +576,7 @@ impl Engine {
                     }
                     Ok(false) => {
                         self.finish_inspection();
+                        self.recorder.stop();
                         self.active = None;
                         self.state.running = false;
                         self.state.is_finished = true;
@@ -587,6 +649,8 @@ impl Engine {
             remote: contents.remote.status(),
             plan: &contents.inspection,
             monitoring: self.monitoring.status(&contents.monitoring),
+            recorder: self.recorder.status(&contents.recorder),
+            readings: &contents.readings,
             reference_date: contents.reference.as_ref().map(|r| r.date.as_str()),
             changes: self.changes(),
         });
@@ -664,6 +728,9 @@ impl Engine {
         let frequency = contents.settings.frequency_mhz;
         self.monitoring
             .start(&contents.monitoring.settings, frequency);
+        self.start_recorder();
+        self.reading = None;
+        self.findings.clear();
         // The audio of the last station must not continue.
         self.streamer = None;
         self.active = Some(Active::new(
@@ -679,6 +746,7 @@ impl Engine {
 
     fn stop(&mut self, error: Option<String>) {
         self.active = None;
+        self.recorder.stop();
         self.end_calibration();
         self.end_test();
         self.state.running = false;
@@ -740,6 +808,12 @@ impl Engine {
             Command::Refresh => {
                 self.send_state();
                 self.send_history();
+                self.send(&Text::Condition {
+                    findings: &self.findings,
+                });
+                if let Some(reading) = &self.reading {
+                    self.send(&Text::Reading { reading });
+                }
             }
             Command::Listen { on } => self.listen(on),
             Command::Prefer { key, value } => {
@@ -829,6 +903,49 @@ impl Engine {
                     Err(error) => self.reject(&error),
                 }
             }
+            Command::Recorder { settings } => match settings.check() {
+                Ok(()) => {
+                    self.storage.contents.recorder = settings;
+                    self.save();
+                    self.start_recorder();
+                    self.send_state();
+                }
+                Err(error) => self.reject(&error),
+            },
+            Command::StartRecording { signal, seconds } => {
+                let source = self.active.as_ref().map(|active| &active.source);
+                let has_samples =
+                    matches!(source, Some(Source::Tuner(_) | Source::SampleFile { .. }));
+                let result = if signal == Signal::Iq && !has_samples {
+                    Err("This source has no receiver samples.".into())
+                } else {
+                    self.recorder.start_signal(signal, seconds)
+                };
+                if let Err(error) = result {
+                    self.reject(&error);
+                }
+            }
+            Command::StopRecording { signal } => self.recorder.stop_signal(signal),
+            Command::DeleteRecording { name } => {
+                if let Err(error) = self.recorder.delete(&name) {
+                    self.reject(&error);
+                }
+            }
+            Command::StoreReading { name } => match self.store_reading(name) {
+                Ok(()) => {
+                    self.save();
+                    self.send_state();
+                }
+                Err(error) => self.reject(&error),
+            },
+            Command::DeleteReading { index } => {
+                let readings = &mut self.storage.contents.readings;
+                if index < readings.len() {
+                    readings.remove(index);
+                    self.save();
+                }
+                self.send_state();
+            }
             Command::TestAlarm => {
                 let contents = &self.storage.contents;
                 let frequency = contents.settings.frequency_mhz;
@@ -836,6 +953,90 @@ impl Engine {
                     .send_test(&contents.monitoring.settings, frequency);
             }
             Command::FindDevices => self.send_devices(),
+        }
+    }
+
+    /// Settings of the audio recording for the present condition. With a change between stations,
+    /// there is no audio recording, because it would make a very large number of files.
+    fn recorder_settings(&self) -> RecorderSettings {
+        let contents = &self.storage.contents;
+        let monitoring = &contents.monitoring.settings;
+        let is_moving = monitoring.rotates && monitoring.is_on();
+        let is_file = contents.settings.source == SourceKind::File;
+        RecorderSettings {
+            audio: contents.recorder.audio && !is_moving && !is_file && self.state.running,
+            ..contents.recorder.clone()
+        }
+    }
+
+    /// Ends all recordings, and starts the audio recording if it is on.
+    fn start_recorder(&mut self) {
+        let settings = self.recorder_settings();
+        let contents = &self.storage.contents;
+        let station = recorder::Station {
+            frequency_mhz: contents.settings.frequency_mhz,
+            offset_khz: contents.settings.offset_khz,
+            deemphasis: contents.settings.deemphasis,
+            full_scale: contents.settings.audio.full_scale_khz * 1e3,
+        };
+        self.recorder.start(station, &settings);
+    }
+
+    fn store_reading(&mut self, name: String) -> Result<(), Error> {
+        const MAX_READINGS: usize = 20;
+        let reading = self.reading.clone().ok_or("Wait for the first results.")?;
+        let readings = &mut self.storage.contents.readings;
+        if readings.len() >= MAX_READINGS {
+            return Err(format!("{MAX_READINGS} stored results are the maximum.").into());
+        }
+        if name.chars().count() > 100 {
+            return Err("The name is too long.".into());
+        }
+        let time = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S");
+        readings.push(StoredReading {
+            name,
+            time: time.to_string(),
+            reading,
+        });
+        Ok(())
+    }
+
+    /// Gives the mean values of some seconds, and the summary of the condition.
+    fn update_condition(&mut self, report: &Report, input: &InputStatus) {
+        const READING_SECONDS: f64 = 5.0;
+        let settings = &self.storage.contents.settings;
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        let seconds = active.time - std::mem::replace(&mut active.interval_time, active.time);
+        active.interval.update(report, seconds);
+        if active.interval.seconds() >= READING_SECONDS {
+            self.reading = Some(Reading {
+                frequency_mhz: settings.frequency_mhz,
+                gain: input.gain,
+                dbuv: input.level.as_ref().map(|level| level.dbuv),
+                report: active.interval.take(),
+            });
+        }
+        let is_new_reading = active.interval.seconds() == 0.0;
+        let mut findings = None;
+        if active.time >= active.next_condition {
+            active.next_condition += 1.0;
+            let around = Surroundings {
+                converter_peak_dbfs: input.converter_peak_dbfs,
+                clipped_percent: input.clipped_percent,
+                power_limit_db: settings.power_limit_db,
+            };
+            findings = Some(active.condition.update(report, &around));
+        }
+        if let Some(reading) = self.reading.as_ref().filter(|_| is_new_reading) {
+            self.send(&Text::Reading { reading });
+        }
+        if let Some(findings) = findings.filter(|findings| *findings != self.findings) {
+            self.findings = findings;
+            self.send(&Text::Condition {
+                findings: &self.findings,
+            });
         }
     }
 
@@ -851,7 +1052,12 @@ impl Engine {
         };
         match next {
             Some(frequency) if self.can_rotate() => self.rotate(frequency),
-            _ => self.send_state(),
+            _ => {
+                if self.recorder.is_missing(&self.recorder_settings()) {
+                    self.start_recorder();
+                }
+                self.send_state();
+            }
         }
     }
 
@@ -1225,12 +1431,14 @@ impl Engine {
             audio,
             clock_error,
             inspection,
+            recordings: self.recorder.progress(),
             receiver,
             report: &report,
         });
         if is_complete {
             self.finish_inspection();
         }
+        self.update_condition(&report, &input);
         let can_rotate = self.can_rotate();
         let contents = &self.storage.contents;
         let outcome = self.monitoring.update(

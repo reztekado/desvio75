@@ -5,6 +5,7 @@
 
 mod analyzer;
 mod carrier;
+mod condition;
 mod deviation;
 mod emission;
 mod inspection;
@@ -22,6 +23,7 @@ mod stereo;
 mod window;
 
 pub use analyzer::{Analyzer, AnalyzerConfig, BlockSignals, Report};
+pub use condition::{ConditionMeter, Finding, Origin, Severity, Surroundings, find_problems};
 pub use deviation::{
     DeviationConfig, DeviationReport, DeviationStatistics, PeakResponse, SM1268_LIMIT,
     SM1268_MAX_FRACTION,

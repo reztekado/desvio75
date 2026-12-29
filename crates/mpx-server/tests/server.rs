@@ -507,3 +507,64 @@ fn stations_are_monitored() {
     let files = std::fs::read_dir(&logs).unwrap().count();
     assert_eq!(files, 2, "one file with values and one with alarms");
 }
+
+/// An MPX recording becomes the signal source, and the values can be stored for a comparison.
+#[test]
+fn recordings_can_be_measured() {
+    let directory = settings_file("recorder").with_file_name("desvio75-recordings");
+    let _ = std::fs::remove_dir_all(&directory);
+    let server = TestServer::start("recorder");
+    let mut socket = connect(&server.url, server.url.trim_end_matches('/')).unwrap();
+    let send = |socket: &mut WebSocket<TcpStream>, request: serde_json::Value| {
+        socket.send(Message::text(request.to_string())).unwrap();
+    };
+    wait(&mut socket, |m| {
+        json(m, "report").filter(|r| r["time"].as_f64() > Some(2.0))
+    });
+    send(
+        &mut socket,
+        serde_json::json!({"command": "start_recording", "signal": "mpx", "seconds": 3}),
+    );
+    wait(&mut socket, |m| {
+        json(m, "report").filter(|r| r["recordings"][0].is_object())
+    });
+    let state = wait(&mut socket, |m| {
+        let is_complete = |s: &serde_json::Value| s["recorder"]["files"][0]["size"] == 1_800_044;
+        json(m, "state").filter(is_complete)
+    });
+    let name = state["recorder"]["files"][0]["name"].as_str().unwrap();
+
+    let reading = wait(&mut socket, |m| json(m, "reading"));
+    let pilot = &reading["reading"]["report"]["pilot"]["mean"];
+    assert!((pilot.as_f64().unwrap() - 6750.0).abs() < 20.0);
+    send(
+        &mut socket,
+        serde_json::json!({"command": "store_reading", "name": "First"}),
+    );
+    let state = wait(&mut socket, |m| {
+        json(m, "state").filter(|s| s["readings"][0]["name"] == "First")
+    });
+    assert_eq!(&state["readings"][0]["report"]["pilot"]["mean"], pilot);
+
+    let mut settings = state["settings"].clone();
+    settings["source"] = "file".into();
+    settings["file"] = directory.join(name).to_str().unwrap().into();
+    settings["mpx_full_scale_khz"] = 150.into();
+    let request = serde_json::json!({"command": "settings", "settings": settings});
+    send(&mut socket, request);
+    let mut pilot = 0.0;
+    wait(&mut socket, |m| {
+        if let Some(report) = json(m, "report") {
+            pilot = report["pilot"]["deviation"].as_f64().unwrap();
+        }
+        json(m, "state").filter(|s| s["is_finished"] == true)
+    });
+    assert!((pilot - 6750.0).abs() < 20.0, "{pilot}");
+    send(
+        &mut socket,
+        serde_json::json!({"command": "delete_recording", "name": name}),
+    );
+    wait(&mut socket, |m| {
+        json(m, "state").filter(|s| s["recorder"]["files"].as_array().unwrap().is_empty())
+    });
+}

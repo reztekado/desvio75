@@ -266,7 +266,7 @@ impl Inspection {
 }
 
 /// Distance of a phase from the nearest one of 0 and 90 degrees, from -45 to +45.
-fn distance_from_axis(phase: f64) -> f64 {
+pub(crate) fn distance_from_axis(phase: f64) -> f64 {
     (phase + 45.0).rem_euclid(90.0) - 45.0
 }
 

@@ -144,6 +144,10 @@ function receive(message) {
         player.clear();
       }
       const isCancelled = app.report?.inspection && app.state.session !== message.session;
+      if (app.state?.session !== message.session) {
+        app.findings = null;
+        app.reading = null;
+      }
       app.state = message;
       app.requested = null;
       player.setVolume(message.settings.audio.volume);
@@ -161,6 +165,14 @@ function receive(message) {
       break;
     case "history":
       timeline.add(() => addHistory(message), timeline.last);
+      break;
+    case "condition":
+      app.findings = message.findings;
+      app.screen?.condition?.(message.findings);
+      break;
+    case "reading":
+      app.reading = message.reading;
+      app.screen?.reading?.(message.reading);
       break;
     case "log":
       app.screen?.log?.(message.line);
@@ -276,6 +288,7 @@ function showHeader() {
     state.settings.source === "rtl_sdr" && `Dongle tuned to ${number(state.settings.frequency_mhz - state.settings.offset_khz / 1e3, 3)} MHz`,
     report && `Time ${duration(report.time)}`,
     state.monitoring.settings.logs && (state.monitoring.settings.rotates ? "Log of all stations" : "Log"),
+    state.running && report?.recordings.length > 0 && "Recording",
     report?.inspection && `Inspection ${duration(report.inspection.seconds)} of ${duration(report.inspection.total)}`,
     state.is_finished && "End of the file",
     report?.input.gain != null && `Gain ${number(report.input.gain)} dB (${state.settings.gain === null ? "automatic" : "manual"})`,
@@ -2240,6 +2253,202 @@ function alarms() {
   };
 }
 
+const sizeText = (bytes) => (bytes < 1e6 ? `${number(bytes / 1e3, 0)} kB` : bytes < 1e9 ? `${number(bytes / 1e6)} MB` : `${number(bytes / 1e9, 2)} GB`);
+
+/** Recordings of the audio, the MPX signal and the receiver samples. */
+function recorder() {
+  const audio = element("input", { id: "rec-audio", type: "checkbox" });
+  const format = element("select", { id: "rec-format" }, ...[["opus_64", "Opus 64 kbit/s (29 MB per hour)"], ["opus_128", "Opus 128 kbit/s (58 MB per hour)"], ["opus_256", "Opus 256 kbit/s (115 MB per hour)"], ["flac", "FLAC (300 to 450 MB per hour)"]]
+    .map(([value, textContent]) => element("option", { value, textContent })));
+  const minutes = element("select", { id: "rec-minutes" }, ...[10, 15, 30, 60, 1440].map((m) => element("option", { value: m, textContent: m === 1440 ? "1 day" : `${m} minutes` })));
+  const days = element("input", { id: "rec-days", type: "number", min: 1, max: 3650, step: 1, required: true });
+  const form = element("form", { className: "settings" },
+    card("Audio",
+      field("Record the audio", audio, "Permanent recording, which also continues after a start of the program. Your selections for listening have no effect: the recording always has left and right, to 15 kHz, with the de-emphasis. The value of \"0 dB =\" in the page header is also the level of the recording."),
+      field("Format", format, "FLAC has no loss. Opus 64 is sufficient to document the program."),
+      field("Length of each file", minutes, "The files start at full times, for example at each hour. A change of the station also starts a new file."),
+      field("Keep the files (days)", days, "The program deletes older audio files. It never deletes the recordings of the MPX signal and of the receiver."),
+      element("div", { className: "actions" }, element("button", { className: "primary", textContent: "Apply" }))));
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    showMessage(null);
+    send({ command: "recorder", settings: { audio: audio.checked, format: format.value, minutes: Number(minutes.value), keep_days: Number(days.value) } });
+  };
+
+  const signal = (id, name, help, seconds, limit) => {
+    const time = element("input", { id: `rec-${id}`, type: "number", min: 1, max: limit, value: seconds, ariaLabel: `Time of the ${name} recording in seconds` });
+    const begin = button("Start", () => { showMessage(null); send({ command: "start_recording", signal: id, seconds: Number(time.value) }); });
+    const end = button("Stop", () => send({ command: "stop_recording", signal: id }));
+    return field(name, element("div", { className: "toolbar" }, time, "s", begin, end), help);
+  };
+  const signals = element("div", { className: "settings-list" },
+    signal("iq", "Receiver samples (I/Q)", "All signals in the range of 2.4 MHz, 8 bits, 288 MB in each minute. Other SDR programs can read this format (.cu8). It is the best format to repeat a measurement later.", 10, 3600),
+    signal("mpx", "MPX signal", "WAV file with 300 kHz and 16 bits, 36 MB in each minute. The full range is 150 kHz deviation.", 60, 6600));
+
+  const active = element("ul", { className: "changes" });
+  const list = element("tbody");
+  const status = element("p", { className: "muted path" });
+  const back = button("Back to the receiver", () => changeSettings({ source: store.get("source-before", "rtl_sdr") }));
+
+  /** Uses a recording as the signal source. */
+  function measure(name) {
+    const { recorder: { directory }, settings } = app.state;
+    const file = directory + (directory.includes("\\") ? "\\" : "/") + name;
+    const [, mhz] = name.match(/_([\d.]+)MHz/) ?? [];
+    const [, offset] = name.match(/_iq_(-?[\d.]+)kHz/) ?? [];
+    if (settings.source !== "file") store.set("source-before", settings.source);
+    changeSettings({ source: "file", file, ...(mhz && { frequency_mhz: Number(mhz) }), ...(offset ? { offset_khz: Number(offset) } : { mpx_full_scale_khz: 150, mpx_channel: 0 }) });
+  }
+
+  let last = "";
+  return {
+    node: element("div", { className: "screen" },
+      card("Active recordings", active), form,
+      element("form", { className: "settings" }, card(["Signals ", element("small", { textContent: "for a later analysis" })], signals)),
+      card("Files", element("table", { className: "limits files" }, list), status, element("div", { className: "actions" }, back))),
+    state({ recorder: r, settings, running }) {
+      if (!running) this.report({ recordings: [] });
+      const text = JSON.stringify(r.settings);
+      if (text !== last) {
+        last = text;
+        [audio.checked, format.value, days.value] = [r.settings.audio, r.settings.format, r.settings.keep_days];
+        if (![...minutes.options].some((o) => Number(o.value) === r.settings.minutes)) minutes.append(element("option", { value: r.settings.minutes, textContent: `${r.settings.minutes} minutes` }));
+        minutes.value = r.settings.minutes;
+      }
+      back.hidden = settings.source !== "file";
+      status.className = r.error ? "status critical path" : "muted path";
+      status.textContent = r.error ?? `${r.files.length ? "" : "There are no recordings. "}Directory: ${r.directory}`;
+      list.replaceChildren(...r.files.map(({ name, size }) => element("tr", {},
+        element("td", { className: "text", textContent: name }), element("td", { className: "text", textContent: size ? sizeText(size) : "active" }),
+        element("td", { className: "text links" }, element("a", { href: `/recordings/${name}`, download: name, textContent: "Download" }),
+          ...(/\.(cu8|wav)$/.test(name) ? [button("Measure", () => measure(name), "Uses this file as the signal source")] : []),
+          button("Delete", () => { if (confirm(`Delete ${name}?`)) send({ command: "delete_recording", name }); })))));
+    },
+    report({ recordings }) {
+      active.replaceChildren(...(recordings.length ? recordings.map((r) => element("li", { className: "status good", textContent: `${r.name}: ${duration(r.seconds)}${r.total === null ? "" : ` of ${duration(r.total)}`}` }))
+        : [element("li", { className: "muted", textContent: "None" })]));
+    },
+  };
+}
+
+/** Free-space calculation of the field strength and the ERP. The antenna factor is for 50 Ω. */
+const fieldStrength = (dbuv, mhz, gainDbi) => dbuv + 20 * Math.log10(mhz) - gainDbi - 29.78;
+/** 1 kW ERP from a half-wave dipole gives 106.92 dBµV/m at 1 km. */
+const erpFromField = (dbuvPerMetre, km, lossDb) => 10 ** ((dbuvPerMetre - 106.92 + 20 * Math.log10(km) + lossDb) / 10);
+const powerText = (kw) => (kw >= 1 ? `${number(kw, 2)} kW` : `${number(kw * 1e3, kw < 0.01 ? 2 : 0)} W`);
+
+/** Problems with their probable causes, comparison with stored results, and the ERP estimate. */
+function condition() {
+  const TITLES = { reception: "Reception", station: "Station" };
+  const list = element("tbody");
+  const good = element("p", { className: "status good big", textContent: "No problem found" });
+
+  /** Name, value of a reading, text, and true if the difference has decibels. */
+  const mean = (key) => ({ report }) => report[key]?.mean ?? null;
+  const deviation = (hertz) => withUnit(hertz);
+  const plain = (unitName, decimals) => (value) => `${number(value, decimals)}${unitName}`;
+  const ROWS = [
+    ["Input level", (r) => r.dbuv, plain(" dBµV", 1)],
+    ["Level minus gain", (r) => (r.report.level_dbfs && r.gain !== null ? r.report.level_dbfs.mean - r.gain : null), plain(" dB", 1)],
+    ["Carrier to noise", mean("carrier_to_noise"), plain(" dB", 1)],
+    ["Reflections (AM depth)", mean("am_depth"), plain("%", 2)],
+    ["Highest peak deviation", (r) => r.report.peak?.maximum ?? null, deviation],
+    ["Mean of the peaks", mean("peak"), deviation],
+    ["MPX power (mean)", (r) => r.report.mean_power, plain(" dBr", 2)],
+    ["Pilot", mean("pilot"), deviation], ["RDS", mean("rds"), deviation],
+    ["RDS errors", (r) => (r.report.rds_errors ? 100 * r.report.rds_errors.mean : null), plain("%", 1)],
+    ["Carrier offset", mean("carrier_offset"), plain(" Hz", 0)],
+    ["Left (RMS)", mean("left"), plain(" dB", 1)], ["Right (RMS)", mean("right"), plain(" dB", 1)],
+    ["Correlation of L and R", mean("correlation"), plain("", 2)], ["Loudness", mean("loudness"), plain(" LUFS", 1)],
+  ].map(([name, read, text]) => {
+    const cells = [0, 1, 2].map(() => element("td", { className: "text", textContent: "–" }));
+    return { read, text, cells, node: element("tr", {}, element("th", { textContent: name }), ...cells) };
+  });
+  const references = element("select", { id: "reading", ariaLabel: "Stored results" });
+  references.onchange = () => show();
+  const name = element("input", { id: "reading-name", placeholder: "Name, for example Antenna 1", maxLength: 100 });
+  const store_ = button("Store the values of now", () => { showMessage(null); send({ command: "store_reading", name: name.value.trim() || "Without a name" }); name.value = ""; });
+  const remove = button("Delete", () => { if (confirm("Delete these stored results?")) send({ command: "delete_reading", index: Number(references.value) }); });
+  const info = element("p", { className: "muted" });
+  let now = null;
+
+  function show() {
+    const reference = app.state?.readings[Number(references.value)]; // Undefined without a selection.
+    info.textContent = !reference ? "Store the values, change for example the antenna, and look at the difference."
+      : `Stored ${reference.time}, ${number(reference.frequency_mhz)} MHz${now && reference.frequency_mhz !== now.frequency_mhz ? ". This is a different station" : ""}`;
+    remove.hidden = !reference;
+    for (const { read, text, cells } of ROWS) {
+      const [a, b] = [now, reference].map((reading) => (reading ? read(reading) : null));
+      const texts = [a, b].map((value) => (value === null ? "–" : text(value)));
+      const difference = a === null || b === null ? "–" : (a - b > 0 ? "+" : "") + text(a - b);
+      [...texts, difference].forEach((value, n) => { cells[n].textContent = value; });
+    }
+    showErp();
+  }
+
+  const saved = store.get("erp", { km: "", gain: 2.15, loss: 0 });
+  const inputs = Object.fromEntries([["km", 0.01], ["gain", -40], ["loss", -40]].map(([key, min]) =>
+    [key, element("input", { id: `erp-${key}`, type: "number", step: "any", min, value: saved[key], oninput: () => { store.set("erp", values()); showErp(); } })]));
+  const known = element("input", { id: "erp-known", type: "number", step: "any", min: 0, placeholder: "kW" });
+  const values = () => ({ km: Number(inputs.km.value) || "", gain: Number(inputs.gain.value), loss: Number(inputs.loss.value) });
+  const erpText = element("p", { className: "big" });
+  const erpHelp = element("p", { className: "muted" });
+  const useKnown = button("Calculate the path loss", () => {
+    const { km, gain } = values();
+    const kw = Number(known.value);
+    if (!(kw > 0) || !km || !now?.dbuv) { showMessage("Type the distance and the known ERP. The receiver needs a level calibration."); return; }
+    const free = erpFromField(fieldStrength(now.dbuv, now.frequency_mhz, gain), km, 0);
+    inputs.loss.value = (10 * Math.log10(kw / free)).toFixed(1);
+    store.set("erp", values());
+    showErp();
+  });
+  function showErp() {
+    const { km, gain, loss } = values();
+    if (now?.dbuv == null) {
+      erpText.textContent = "–";
+      erpHelp.textContent = "This needs a level calibration of the dongle (screen Calibration).";
+      return;
+    }
+    const strength = fieldStrength(now.dbuv, now.frequency_mhz, gain);
+    erpText.textContent = `${km ? `${powerText(erpFromField(strength, km, loss))} · ` : ""}${number(strength)} dBµV/m`;
+    erpHelp.textContent = km ? "Estimate only. Buildings, hills, reflections and the direction of the two antennas can change the result by a factor of 10 or more." : "Type the distance to see the ERP.";
+  }
+
+  return {
+    node: element("div", { className: "screen" },
+      card(["Condition of the signal ", element("small", { textContent: "problems of the last 10 s" })], good, element("table", { className: "limits files" }, list),
+        element("p", { className: "muted", textContent: "The causes come from fixed rules, thus they are probable, but not sure. Correct the reception first." })),
+      card(["Comparison ", element("small", { textContent: "mean values of 5 s" })],
+        element("div", { className: "toolbar" }, references, remove, name, store_), info,
+        element("div", { className: "wide-table" }, element("table", { className: "list" }, element("thead", {}, element("tr", {}, ...["", "Now", "Stored", "Difference"].map((title) => element("th", { textContent: title })))), element("tbody", {}, ...ROWS.map((row) => row.node))))),
+      element("form", { className: "settings", onsubmit: (event) => event.preventDefault() },
+        card(["Transmitter power (ERP) ", element("small", { textContent: "estimate from the received level" })], erpText, erpHelp,
+          field("Distance (km)", inputs.km, "Between the transmitting antenna and your antenna."),
+          field("Gain of your antenna (dBi)", inputs.gain, "A half-wave dipole has 2.15 dBi. The loss of the cable is in Settings."),
+          field("Additional path loss (dB)", inputs.loss, "0 dB is free space, with a direct view between the antennas. Usually, the loss is higher."),
+          field("Known ERP (kW)", element("div", { className: "toolbar" }, known, useKnown), "If you know the correct ERP, the program can calculate the path loss. After that, the estimate shows changes of the power.")))),
+    condition(findings) {
+      good.hidden = findings.length > 0;
+      list.replaceChildren(...findings.map((f) => element("tr", {},
+        element("td", { className: `status ${f.severity === "problem" ? "critical" : "warning"}`, textContent: TITLES[f.origin] }),
+        element("td", { className: "text" }, element("strong", { textContent: f.text }), element("small", { className: "muted", textContent: f.cause })))));
+    },
+    reading(reading) {
+      now = reading;
+      show();
+    },
+    state({ readings, running }) {
+      const selected = references.value;
+      const isNew = readings.length > references.options.length;
+      references.replaceChildren(...readings.map((r, n) => element("option", { value: n, textContent: r.name })));
+      references.hidden = !readings.length;
+      references.value = isNew || Number(selected) >= readings.length ? String(readings.length - 1) : selected;
+      store_.disabled = !running;
+      show();
+    },
+  };
+}
+
 const CHECK_RESULTS = {
   pass: ["good", "Pass"], fail: ["critical", "Fail"], not_sure: ["warning", "Not sure"], not_valid: ["critical", "Not valid"],
   not_measured: ["", "No signal"], information: ["", "Information"],
@@ -2356,7 +2565,7 @@ function inspection() {
   };
 }
 
-const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, Report: inspection, Scan: scan, Logger: logger, Alarms: alarms, RDS: rds, Audio: audio, Receiver: receiver, Dongle: dongle, Calibration: calibration, Remote: remote, Settings: settings };
+const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, Report: inspection, Scan: scan, Logger: logger, Alarms: alarms, Recorder: recorder, Condition: condition, RDS: rds, Audio: audio, Receiver: receiver, Dongle: dongle, Calibration: calibration, Remote: remote, Settings: settings };
 
 function openScreen(name) {
   app.screenName = SCREENS[name] ? name : "Monitor";
@@ -2374,6 +2583,8 @@ function openScreen(name) {
   if (app.state) app.screen.state?.(app.state, true);
   if (app.report) app.screen.report?.(app.report);
   app.screen.history?.(app.history);
+  if (app.findings) app.screen.condition?.(app.findings);
+  if (app.reading) app.screen.reading?.(app.reading);
   subscribe();
 }
 

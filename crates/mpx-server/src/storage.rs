@@ -4,9 +4,11 @@
 use crate::display::View;
 use crate::inspection::Plan;
 use crate::monitoring::MonitoringStorage;
+use crate::recorder::RecorderSettings;
 use crate::remote::Remote;
 use crate::settings::Settings;
 use mpx_input::{Error, Profile};
+use mpx_meter::IntervalReport;
 use mpx_scan::KnownStation;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -40,6 +42,27 @@ pub struct Contents {
     /// Known stations, to find changes with a scan of the band.
     pub reference: Option<Reference>,
     pub monitoring: MonitoringStorage,
+    pub recorder: RecorderSettings,
+    /// Stored results, to compare antennas, receivers or settings.
+    pub readings: Vec<StoredReading>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoredReading {
+    pub name: String,
+    /// Local date and time.
+    pub time: String,
+    #[serde(flatten)]
+    pub reading: Reading,
+}
+
+/// Results of some seconds, with the data of the receiver.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reading {
+    pub frequency_mhz: f64,
+    pub gain: Option<f64>,
+    pub dbuv: Option<f64>,
+    pub report: IntervalReport,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -214,6 +237,7 @@ fn parse(text: &str) -> Result<Contents, Error> {
     contents.view.check()?;
     contents.inspection.check()?;
     contents.monitoring.settings.check()?;
+    contents.recorder.check()?;
     for (name, profile) in &contents.receivers {
         profile
             .check()

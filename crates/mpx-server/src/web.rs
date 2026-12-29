@@ -8,6 +8,7 @@ use crate::engine::{Command, Engine, Message, Needs, Subscriptions};
 use crate::inspection::ReportFiles;
 use crate::log::LogDirectory;
 use crate::monitoring::Monitoring;
+use crate::recorder::{Recorder, RecordingDirectory};
 use crate::remote::{Access, Certificate, Peer, Refusal, Remote, TlsListener, bind};
 use crate::storage::Storage;
 use crate::update::Program;
@@ -33,6 +34,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{Mutex, Notify};
@@ -127,6 +129,7 @@ struct Shared {
     settings: PathBuf,
     reports: ReportFiles,
     logs: LogDirectory,
+    recordings: RecordingDirectory,
     /// Location of the old version after an update.
     previous: Mutex<Option<PathBuf>>,
     restart: Notify,
@@ -214,11 +217,13 @@ impl Server {
             settings: std::path::absolute(storage.path())?,
             reports: ReportFiles::new(storage.path()),
             logs: LogDirectory::new(storage.path()),
+            recordings: RecordingDirectory::new(storage.path()),
             previous: Mutex::default(),
             restart: Notify::new(),
         });
         let logs = LogDirectory::new(storage.path());
         let monitoring = Monitoring::new(logs, &storage.contents.monitoring)?;
+        let recorder = Recorder::new(kernels, shared.recordings.clone());
         let engine = thread::Builder::new()
             .name("engine".to_owned())
             .spawn(move || {
@@ -229,6 +234,7 @@ impl Server {
                     messages,
                     subscriptions,
                     monitoring,
+                    recorder,
                 )
                 .run();
             })?;
@@ -304,6 +310,7 @@ fn router(site: Site) -> Router {
         .route("/restart", post(restart))
         .route("/reports/{name}", get(report))
         .route("/logs/{name}", get(log))
+        .route("/recordings/{name}", get(recording))
         .route("/update/permit", post(permit_update))
         .route("/update", put(update));
     for (path, content_type, content) in FILES {
@@ -408,8 +415,31 @@ async fn log(State(site): State<Site>, UrlPath(name): UrlPath<String>) -> Respon
     }
 }
 
+/// The file can be larger than the memory, thus it goes to the browser in small parts.
+async fn recording(State(site): State<Site>, UrlPath(name): UrlPath<String>) -> Response {
+    let Some(path) = site.shared.recordings.path(&name) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(file) = tokio::fs::File::open(path).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let content_type = match name.rsplit_once('.') {
+        Some((_, "opus")) => "audio/ogg",
+        Some((_, "flac")) => "audio/flac",
+        Some((_, "wav")) => "audio/wav",
+        _ => "application/octet-stream",
+    };
+    let parts = futures_util::stream::try_unfold(file, |mut file| async move {
+        let mut part = vec![0; 1 << 18];
+        let count = file.read(&mut part).await?;
+        part.truncate(count);
+        Ok::<_, std::io::Error>((count > 0).then_some((part, file)))
+    });
+    attachment(&name, content_type, Body::from_stream(parts))
+}
+
 /// A file that the browser stores. The name must have only simple characters.
-fn attachment(name: &str, content_type: &'static str, data: Vec<u8>) -> Response {
+fn attachment(name: &str, content_type: &'static str, data: impl IntoResponse) -> Response {
     let headers = [
         (header::CONTENT_TYPE, content_type.to_owned()),
         (header::CACHE_CONTROL, "no-store".to_owned()),

@@ -2,10 +2,11 @@
 
 use crate::range::{Range, RangeMeter};
 use crate::{DeviationStatistics, Report};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Results of an interval. Deviations and frequencies are in Hz.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct IntervalReport {
     pub seconds: f64,
     /// Peak deviation of each second.
@@ -31,6 +32,10 @@ pub struct IntervalReport {
     pub right: Option<Range>,
     /// Short-term loudness in LUFS.
     pub loudness: Option<Range>,
+    /// Mean value of the AM depth in percent. It shows reflections.
+    pub am_depth: Option<Range>,
+    /// Correlation of L and R, from -1 to +1.
+    pub correlation: Option<Range>,
 }
 
 /// Collects the results of an interval. It does not change the statistics of the analyzer.
@@ -54,6 +59,8 @@ pub struct IntervalMeter {
     left: RangeMeter,
     right: RangeMeter,
     loudness: RangeMeter,
+    am_depth: RangeMeter,
+    correlation: RangeMeter,
 }
 
 fn counts(statistics: &DeviationStatistics) -> [u64; 3] {
@@ -109,6 +116,9 @@ impl IntervalMeter {
         self.left.add(report.stereo.left.rms_deemphasized_db);
         self.right.add(report.stereo.right.rms_deemphasized_db);
         self.loudness.add(report.loudness.short_term);
+        self.am_depth
+            .add(report.reflection.as_ref().map(|r| r.am_depth));
+        self.correlation.add(report.stereo.correlation);
     }
 
     pub fn seconds(&self) -> f64 {
@@ -140,6 +150,8 @@ impl IntervalMeter {
             left: meter.left.range,
             right: meter.right.range,
             loudness: meter.loudness.range,
+            am_depth: meter.am_depth.range,
+            correlation: meter.correlation.range,
         }
     }
 }
