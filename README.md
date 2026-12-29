@@ -15,7 +15,8 @@ level calibration was tested only with a simulated dongle.
 | 4 | Web page with all measurements, settings and calibration | Done |
 | 5 | Remote access and inspection reports | Done |
 | | Band scan with station names, search for harmonics | Done |
-| | Logger, alarms, recording | In progress |
+| | Logger for 50 stations, alarms by email, SNMP and syslog | Done |
+| | Recording, comparison with a reference, UECP | In progress |
 | 6 | Fedora and Windows packages, user guide | - |
 
 ## Use
@@ -112,7 +113,8 @@ and 30 to 40 dB of attenuation between the transmitter and the receiver.
 See [docs/accuracy.md](docs/accuracy.md) for the measured results of the software, and
 [docs/measurements.md](docs/measurements.md) for the method and the limits of each measurement. The
 inspection of a station with a PDF report is in [docs/report.md](docs/report.md), and the scan of the band
-in [docs/scan.md](docs/scan.md).
+in [docs/scan.md](docs/scan.md). For permanent operation, see
+[docs/monitoring.md](docs/monitoring.md).
 
 Results are indicative. They do not replace a measurement with a calibrated instrument.
 

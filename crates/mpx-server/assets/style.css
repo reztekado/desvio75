@@ -51,7 +51,7 @@ body {
   flex-direction: column;
   height: 100vh;
 }
-button, input, select {
+button, input, select, textarea {
   font: inherit;
   color: inherit;
   background: var(--raised);
@@ -212,6 +212,11 @@ td:not(.text) { text-align: right; }
 .list :is(th, td) { padding-right: 16px; }
 .list :is(th, td.status) { text-align: left; }
 .list td:not(.text) { text-align: left; }
+.rules { margin: 8px 0; }
+.rules small { display: block; }
+.rules input[type="number"] { width: 90px; }
+.rules .unit { white-space: nowrap; width: 170px; }
+textarea { width: 100%; font-family: ui-monospace, "Cascadia Mono", monospace; font-size: 13px; }
 .wide-table { overflow-x: auto; }
 .changes { list-style: none; padding: 0; }
 .single { display: grid; grid-template-columns: 1fr; }
@@ -350,9 +355,9 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 @media (max-width: 800px) {
   .checks .status { min-width: 0; }
   .diagrams { grid-template-columns: 1fr; }
-  :is(.checks, .limits) tr { display: grid; border-bottom: 1px solid var(--grid); padding: 6px 0; }
-  :is(.checks, .limits) :is(th, td) { border: 0; white-space: normal; }
-  .limits thead { display: none; }
+  :is(.checks, .limits, .rules) tr { display: grid; border-bottom: 1px solid var(--grid); padding: 6px 0; }
+  :is(.checks, .limits, .rules) :is(th, td) { border: 0; white-space: normal; }
+  :is(.limits, .rules) thead { display: none; }
   form.settings .field { grid-template-columns: 1fr; }
   .monitor { height: auto; grid-template: 230px 230px repeat(6, 240px) / 1fr; }
   .monitor .panel { grid-column: 1; }

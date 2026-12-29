@@ -3,6 +3,7 @@
 use crate::audio::{AudioFormat, AudioPacket, AudioStatus, AudioStreamer};
 use crate::display::{Display, Frame, Stream, View};
 use crate::inspection::{ActiveInspection, Entry, Plan, Progress, ReportFiles};
+use crate::monitoring::{Monitoring, MonitoringSettings, MonitoringStatus, Update};
 use crate::receiver::{ReceiverMeter, ReceiverReport, ReceiverTest, TestKind, TestResults};
 use crate::remote::{RemoteSettings, RemoteStatus};
 use crate::settings::Settings;
@@ -34,6 +35,9 @@ const HISTORY_LEN: usize = 3600;
 /// The estimate of the clock error uses the carrier offsets of 20 s, and needs 5 s.
 const CLOCK_VALUES: usize = 200;
 const MIN_CLOCK_VALUES: usize = 50;
+/// Time until the next attempt to start the receiver after an error, if the program operates
+/// without a user.
+const RETRY_TIME: Duration = Duration::from_secs(10);
 
 /// Request from the display.
 #[derive(Clone, Debug, Deserialize)]
@@ -100,6 +104,13 @@ pub enum Command {
     DeleteReport {
         id: String,
     },
+    /// Settings of the log and the alarms. `None` keeps the password of the email server.
+    Monitoring {
+        settings: Box<MonitoringSettings>,
+        email_password: Option<String>,
+    },
+    /// Sends a test message by email, SNMP and syslog.
+    TestAlarm,
     /// Looks for dongles and sound cards.
     FindDevices,
 }
@@ -175,6 +186,7 @@ enum Text<'a> {
         profile: Option<&'a Profile>,
         remote: RemoteStatus<'a>,
         plan: &'a Plan,
+        monitoring: MonitoringStatus<'a>,
         /// Date of the reference for the scan, and the changes since then.
         reference_date: Option<&'a str>,
         changes: Vec<Change>,
@@ -199,6 +211,10 @@ enum Text<'a> {
         /// True if the points replace all points before them.
         full: bool,
         points: Vec<HistoryPoint>,
+    },
+    /// New line of the log file.
+    Log {
+        line: &'a str,
     },
     Devices {
         dongles: Vec<DeviceEntry>,
@@ -228,6 +244,11 @@ pub struct Engine {
     subscriptions: Subscriptions,
     storage: Storage,
     reports: ReportFiles,
+    monitoring: Monitoring,
+    /// Time of the next attempt to start after an error.
+    retry: Option<Instant>,
+    /// Frequency before the program changed between the stations of the list.
+    home_mhz: Option<f64>,
     state: State,
     active: Option<Active>,
     /// The source belongs to the calibration while it operates.
@@ -394,6 +415,7 @@ impl Engine {
         commands: Receiver<Command>,
         messages: broadcast::Sender<Message>,
         subscriptions: Subscriptions,
+        monitoring: Monitoring,
     ) -> Self {
         let levels = kernels.levels().into_iter();
         let reports = ReportFiles::new(storage.path());
@@ -425,6 +447,9 @@ impl Engine {
             },
             storage,
             reports,
+            monitoring,
+            retry: None,
+            home_mhz: None,
             active: None,
             calibration: None,
             test: None,
@@ -440,6 +465,9 @@ impl Engine {
         self.start();
         loop {
             self.check_storage();
+            if self.monitoring.poll() {
+                self.send_state();
+            }
             let is_measuring = self
                 .state
                 .calibration
@@ -469,6 +497,10 @@ impl Engine {
             }
             if self.test.is_some() {
                 self.continue_test();
+                continue;
+            }
+            if self.retry.is_some_and(|time| time <= Instant::now()) {
+                self.start();
                 continue;
             }
             let (streams, formats) = self.needs();
@@ -554,6 +586,7 @@ impl Engine {
             profile: name.and_then(|name| contents.receivers.get(name)),
             remote: contents.remote.status(),
             plan: &contents.inspection,
+            monitoring: self.monitoring.status(&contents.monitoring),
             reference_date: contents.reference.as_ref().map(|r| r.date.as_str()),
             changes: self.changes(),
         });
@@ -611,6 +644,7 @@ impl Engine {
         self.end_calibration();
         self.end_test();
         self.state.error = None;
+        self.retry = None;
         let contents = &self.storage.contents;
         match Source::open(&contents.settings, &contents.receivers) {
             Ok(source) => self.activate(source),
@@ -626,6 +660,10 @@ impl Engine {
         self.state.running = true;
         self.state.is_finished = false;
         self.state.session += 1;
+        let contents = &self.storage.contents;
+        let frequency = contents.settings.frequency_mhz;
+        self.monitoring
+            .start(&contents.monitoring.settings, frequency);
         // The audio of the last station must not continue.
         self.streamer = None;
         self.active = Some(Active::new(
@@ -645,6 +683,18 @@ impl Engine {
         self.end_test();
         self.state.running = false;
         self.state.is_finished = false;
+        let contents = &self.storage.contents;
+        let settings = &contents.monitoring.settings;
+        // Without an error, the user stopped the program.
+        self.retry = None;
+        if let Some(error) = &error
+            && settings.is_on()
+        {
+            self.retry = Some(Instant::now() + RETRY_TIME);
+            let frequency = contents.settings.frequency_mhz;
+            self.monitoring
+                .set_receiver(settings, frequency, Some(error));
+        }
         self.state.error = error;
         self.send_state();
     }
@@ -769,7 +819,58 @@ impl Engine {
                     Err(error) => self.reject(&error),
                 }
             }
+            Command::Monitoring {
+                settings,
+                email_password,
+            } => {
+                let storage = &mut self.storage.contents.monitoring;
+                match storage.change(*settings, email_password) {
+                    Ok(()) => self.change_monitoring(),
+                    Err(error) => self.reject(&error),
+                }
+            }
+            Command::TestAlarm => {
+                let contents = &self.storage.contents;
+                let frequency = contents.settings.frequency_mhz;
+                self.monitoring
+                    .send_test(&contents.monitoring.settings, frequency);
+            }
             Command::FindDevices => self.send_devices(),
+        }
+    }
+
+    fn change_monitoring(&mut self) {
+        let contents = &self.storage.contents;
+        self.monitoring.change(&contents.monitoring);
+        self.save();
+        let settings = &self.storage.contents.monitoring.settings;
+        let next = if settings.rotates && settings.is_on() {
+            settings.next_frequency(self.storage.contents.settings.frequency_mhz)
+        } else {
+            self.home_mhz.take()
+        };
+        match next {
+            Some(frequency) if self.can_rotate() => self.rotate(frequency),
+            _ => self.send_state(),
+        }
+    }
+
+    /// The receiver can change to a different station now.
+    fn can_rotate(&self) -> bool {
+        self.active.as_ref().is_some_and(|active| {
+            matches!(active.source, Source::Tuner(_)) && active.inspection.is_none()
+        })
+    }
+
+    /// Changes to a station of the list, or back. This does not change the file with the settings.
+    fn rotate(&mut self, frequency_mhz: f64) {
+        let settings = &mut self.storage.contents.settings;
+        let before = std::mem::replace(&mut settings.frequency_mhz, frequency_mhz);
+        if self.storage.contents.monitoring.settings.rotates {
+            self.home_mhz.get_or_insert(before);
+        }
+        if let Some(Source::Tuner(tuner)) = self.active.take().map(|active| active.source) {
+            self.tune(tuner);
         }
     }
 
@@ -1130,6 +1231,25 @@ impl Engine {
         if is_complete {
             self.finish_inspection();
         }
+        let can_rotate = self.can_rotate();
+        let contents = &self.storage.contents;
+        let outcome = self.monitoring.update(
+            &contents.monitoring.settings,
+            &Update {
+                time,
+                frequency_mhz: contents.settings.frequency_mhz,
+                power_limit_db: contents.settings.power_limit_db,
+                report: &report,
+                input: &input,
+                can_rotate,
+            },
+        );
+        if outcome.is_changed {
+            self.send_state();
+        }
+        if let Some(line) = &outcome.line {
+            self.send(&Text::Log { line });
+        }
         if audio_failed {
             self.listen(false);
             let message = "The audio output does not operate any more.".to_owned();
@@ -1144,6 +1264,9 @@ impl Engine {
                 full: false,
                 points: vec![point],
             });
+        }
+        if let Some(frequency) = outcome.next {
+            self.rotate(frequency);
         }
     }
 }

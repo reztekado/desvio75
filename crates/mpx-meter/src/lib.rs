@@ -8,11 +8,13 @@ mod carrier;
 mod deviation;
 mod emission;
 mod inspection;
+mod interval;
 mod loudness;
 mod mask;
 mod monitor;
 mod pilot;
 mod power;
+mod range;
 pub mod rds;
 mod reflection;
 mod sca;
@@ -26,14 +28,16 @@ pub use deviation::{
 };
 pub use emission::{EMISSION_LIMITS, EmissionReport};
 pub use inspection::{
-    Assessment, Check, Conditions, INSPECTION_SECONDS, Inspection, Point, Range, Results, Standard,
+    Assessment, Check, Conditions, INSPECTION_SECONDS, Inspection, Point, Results, Standard,
     Status, Verdict, assess,
 };
+pub use interval::{IntervalMeter, IntervalReport};
 pub use loudness::LoudnessReport;
 pub use mask::{MASK, MASK_SECONDS, MaskDetector, MaskMeter, MaskReport, mask_level};
 pub use monitor::{Monitor, MonitorChannels, MonitorConfig};
 pub use pilot::PilotReport;
 pub use power::PowerReport;
+pub use range::Range;
 pub use rds::{RdsConfig, RdsReport, RdsStatus};
 pub use reflection::ReflectionReport;
 pub use sca::{ScaConfig, ScaReport};

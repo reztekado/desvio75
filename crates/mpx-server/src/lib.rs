@@ -8,6 +8,8 @@ mod display;
 mod engine;
 mod flac;
 mod inspection;
+mod log;
+mod monitoring;
 mod pdf;
 mod receiver;
 mod remote;

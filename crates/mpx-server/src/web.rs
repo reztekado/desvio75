@@ -6,6 +6,8 @@
 use crate::display::{Frame, Stream};
 use crate::engine::{Command, Engine, Message, Needs, Subscriptions};
 use crate::inspection::ReportFiles;
+use crate::log::LogDirectory;
+use crate::monitoring::Monitoring;
 use crate::remote::{Access, Certificate, Peer, Refusal, Remote, TlsListener, bind};
 use crate::storage::Storage;
 use crate::update::Program;
@@ -124,6 +126,7 @@ struct Shared {
     program: Program,
     settings: PathBuf,
     reports: ReportFiles,
+    logs: LogDirectory,
     /// Location of the old version after an update.
     previous: Mutex<Option<PathBuf>>,
     restart: Notify,
@@ -210,13 +213,24 @@ impl Server {
             program: Program::current()?,
             settings: std::path::absolute(storage.path())?,
             reports: ReportFiles::new(storage.path()),
+            logs: LogDirectory::new(storage.path()),
             previous: Mutex::default(),
             restart: Notify::new(),
         });
+        let logs = LogDirectory::new(storage.path());
+        let monitoring = Monitoring::new(logs, &storage.contents.monitoring)?;
         let engine = thread::Builder::new()
             .name("engine".to_owned())
             .spawn(move || {
-                Engine::new(kernels, storage, command_receiver, messages, subscriptions).run();
+                Engine::new(
+                    kernels,
+                    storage,
+                    command_receiver,
+                    messages,
+                    subscriptions,
+                    monitoring,
+                )
+                .run();
             })?;
 
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -289,6 +303,7 @@ fn router(site: Site) -> Router {
         .route("/logout", post(log_out))
         .route("/restart", post(restart))
         .route("/reports/{name}", get(report))
+        .route("/logs/{name}", get(log))
         .route("/update/permit", post(permit_update))
         .route("/update", put(update));
     for (path, content_type, content) in FILES {
@@ -380,9 +395,21 @@ async fn instance(State(site): State<Site>) -> String {
 
 /// The PDF or JSON file of a report.
 async fn report(State(site): State<Site>, UrlPath(name): UrlPath<String>) -> Response {
-    let Some((content_type, data)) = site.shared.reports.file(&name) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
+    match site.shared.reports.file(&name) {
+        Some((content_type, data)) => attachment(&name, content_type, data),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn log(State(site): State<Site>, UrlPath(name): UrlPath<String>) -> Response {
+    match site.shared.logs.read(&name) {
+        Some(data) => attachment(&name, "text/csv; charset=utf-8", data),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// A file that the browser stores. The name must have only simple characters.
+fn attachment(name: &str, content_type: &'static str, data: Vec<u8>) -> Response {
     let headers = [
         (header::CONTENT_TYPE, content_type.to_owned()),
         (header::CACHE_CONTROL, "no-store".to_owned()),

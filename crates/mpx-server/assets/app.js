@@ -162,6 +162,9 @@ function receive(message) {
     case "history":
       timeline.add(() => addHistory(message), timeline.last);
       break;
+    case "log":
+      app.screen?.log?.(message.line);
+      break;
     case "devices":
       app.devices = message;
       app.screen?.devices?.(message);
@@ -251,6 +254,7 @@ function showHeader() {
     ["Converter limit", report?.input.clipped_percent > 0, "critical"],
     ["Audio clipping", app.audio.some((audio) => audio?.is_clipped), "critical"],
     ["Lost samples", report?.input.lost_seconds > 0, "critical"],
+    ["Alarm", state?.monitoring.active.length > 0, "critical"],
   ];
   byId("lamps").replaceChildren(...lamps.map(([name, on, alarm]) =>
     element("li", { className: `lamp ${alarm ? "fault" : ""} ${on ? (alarm ? `alarm ${alarm}` : "on") : ""}`, textContent: name })));
@@ -271,6 +275,7 @@ function showHeader() {
     { rtl_sdr: "RTL-SDR", simulator: "Simulator", sound_card: "Sound card", file: "File" }[state.settings.source],
     state.settings.source === "rtl_sdr" && `Dongle tuned to ${number(state.settings.frequency_mhz - state.settings.offset_khz / 1e3, 3)} MHz`,
     report && `Time ${duration(report.time)}`,
+    state.monitoring.settings.logs && (state.monitoring.settings.rotates ? "Log of all stations" : "Log"),
     report?.inspection && `Inspection ${duration(report.inspection.seconds)} of ${duration(report.inspection.total)}`,
     state.is_finished && "End of the file",
     report?.input.gain != null && `Gain ${number(report.input.gain)} dB (${state.settings.gain === null ? "automatic" : "manual"})`,
@@ -1959,6 +1964,282 @@ function scan() {
   };
 }
 
+/** Reads the CSV text of a log file. The texts have quotation marks. */
+function parseLog(text) {
+  const cells = (line) => [...line.matchAll(/(?:^|,)(?:"((?:[^"]|"")*)"|([^",]*))/g)].map(([, quoted, plain]) => quoted?.replaceAll('""', '"') ?? plain);
+  const [header, ...lines] = text.replace("\ufeff", "").split(/\r?\n/).filter(Boolean);
+  if (!header) return { names: [], rows: [] };
+  const names = cells(header);
+  return { names, rows: lines.map((line) => logRow(names, cells(line))) };
+}
+const logRow = (names, cells) => Object.fromEntries(names.map((name, n) => [name, cells[n] ?? ""]));
+
+/** Sends new settings of the log or of the alarms. The other ones do not change. */
+function changeMonitoring(changes, password) {
+  showMessage(null);
+  send({ command: "monitoring", settings: { ...app.state.monitoring.settings, ...changes }, email_password: password || null });
+}
+
+/** Quantities in the graph of the log: column, name, unit and limits. */
+const LOG_QUANTITIES = [
+  ["peak_max_khz", "Highest peak deviation", "kHz", [75]], ["mpx_power_mean_dbr", "Mean MPX power", "dBr", []],
+  ["mpx_power_60s_max_dbr", "Highest 60 s MPX power", "dBr", []], ["pilot_khz", "Pilot", "kHz", [6, 7.5]], ["rds_khz", "RDS", "kHz", []],
+  ["rds_errors_percent", "RDS errors", "%", []], ["carrier_to_noise_min_db", "Lowest C/N", "dB", [40]],
+  ["level_dbuv", "Input level", "dBµV", []], ["level_dbfs", "Converter level", "dBFS", []], ["carrier_offset_hz", "Carrier offset", "Hz", []],
+  ["loudness_lufs", "Loudness", "LUFS", []], ["left_db", "Left", "dB", []], ["right_db", "Right", "dB", []],
+];
+
+/** Log of the active station or of a list of stations. */
+function logger() {
+  const logs = element("input", { id: "log-on", type: "checkbox" });
+  const rotates = element("input", { id: "log-rotates", type: "checkbox" });
+  const seconds = element("input", { id: "log-seconds", type: "number", min: 5, max: 3600, step: 1, required: true });
+  const days = element("input", { id: "log-days", type: "number", min: 1, max: 3650, step: 1, required: true });
+  const list = element("textarea", { id: "log-list", rows: 8, spellcheck: false, placeholder: "104.5; Name of the station; B045" });
+  const status = element("p", { className: "muted path" });
+
+  const channelLine = ({ frequency_mhz: mhz, name, pi }) => [mhz, name ?? "", pi == null ? "" : pi.toString(16).toUpperCase().padStart(4, "0")].join("; ").replace(/[; ]+$/, "");
+  function parseChannel(line) {
+    const [mhz, name = "", pi = ""] = line.split(";").map((part) => part.trim());
+    const frequency = Number(mhz.replace(",", "."));
+    if (!(frequency >= 24 && frequency <= 1700) || (pi && !/^[0-9a-f]{4}$/i.test(pi))) throw new Error(`This line is not correct: ${line}`);
+    return { frequency_mhz: frequency, name, pi: pi ? parseInt(pi, 16) : null };
+  }
+  const lines = () => list.value.split("\n").map((line) => line.trim()).filter(Boolean);
+  /** Adds the stations that are not in the list. */
+  function add(channels) {
+    const known = new Set(lines().map((line) => parseFloat(line.replace(",", "."))));
+    list.value = [...lines(), ...channels.filter((c) => !known.has(c.frequency_mhz)).map(channelLine)].join("\n");
+  }
+  const addFavorites = button("Add the stored frequencies", () => add(store.get("favorites", []).map((mhz) => ({ frequency_mhz: mhz }))));
+  const addScan = button("Add the stations of the scan", () => add(app.state.tests.scan.stations
+    .filter((s) => !s.is_receiver_product).map(({ frequency_mhz, ps, pi }) => ({ frequency_mhz, name: ps?.trim().replaceAll(";", ","), pi }))));
+
+  const form = element("form", { className: "settings" },
+    card("Log",
+      field("Write a log", logs, "The program writes one line into a CSV file after each interval. It also continues after an error of the receiver, and starts again with the program."),
+      field("Interval (s)", seconds, "Time of each line, and time at each station of the list. For the MPX power of 60 s, use 70 s or more."),
+      field("Change between the stations of the list", rotates, "The receiver goes from one station to the next one. You cannot listen to one station without interruptions during this time."),
+      field("Stations", element("div", {}, list, element("div", { className: "actions" }, addFavorites, addScan)), "One station in each line, 50 or less: the frequency in MHz, and optionally a name and the PI. The PI is necessary only for the alarm \"Wrong station\"."),
+      field("Keep the files (days)", days, "The program deletes older files."),
+      status,
+      element("div", { className: "actions" }, element("button", { className: "primary", textContent: "Apply" }))));
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    try {
+      changeMonitoring({ logs: logs.checked, rotates: rotates.checked, seconds: Number(seconds.value), keep_days: Number(days.value), channels: lines().map(parseChannel) });
+    } catch (error) {
+      showMessage(error.message);
+    }
+  };
+
+  let [file, rows, names] = [null, [], []];
+  let [quantity, station] = [LOG_QUANTITIES[0], null];
+  /** Text for the hours since midnight. */
+  const clock = (hours) => new Date(Math.round(hours * 3600) * 1e3).toISOString().slice(11, 16);
+  const plot = new Plot({ x: { min: 0, max: 24, label: "Time", format: clock }, y: { min: 0, max: 100, label: "" }, unit: "" });
+  const files = element("select", { id: "log-file", ariaLabel: "Log file" });
+  const quantities = select("Quantity", LOG_QUANTITIES.map((q) => [q, q[1]]), quantity, (value) => { quantity = value; draw(); });
+  const stations = element("select", { id: "log-station", ariaLabel: "Station" });
+  stations.onchange = () => { station = stations.value; draw(); };
+  const download = element("a", { textContent: "Download" });
+  const empty = element("p", { className: "muted", textContent: "There is no log file. Switch on the log." });
+  const toolbar = element("div", { className: "toolbar" }, files, stations, quantities, download);
+  const latest = element("tbody");
+  const COLUMNS = [["time", "Time"], ["frequency_mhz", "MHz"], ["station", "Name"], ["pi", "PI"], ["carrier_to_noise_min_db", "C/N (dB)"], ["peak_max_khz", "Peak (kHz)"],
+    ["overshoots_75_khz", "> 75 kHz"], ["mpx_power_mean_dbr", "Power (dBr)"], ["pilot_khz", "Pilot (kHz)"], ["rds_khz", "RDS (kHz)"], ["loudness_lufs", "LUFS"]];
+
+  /** Hours since midnight, in the local time of the log. */
+  const hour = ({ time }) => { const [h, m, s] = time.slice(11, 19).split(":").map(Number); return h + m / 60 + s / 3600; };
+
+  function draw() {
+    const [column, name, unitName, limits] = quantity;
+    const points = rows.filter((row) => row.frequency_mhz === station && row[column] !== "").map((row) => [hour(row), Number(row[column])]);
+    // A line between two points with a long time between them would be wrong.
+    const interval = Math.max(3, ...points.slice(1, 50).map(([x], n) => (x - points[n][0]) * 60)) / 60;
+    const xs = [];
+    const y = [];
+    points.forEach(([x, value], n) => {
+      if (n && x - points[n - 1][0] > 2 * interval) { xs.push(x); y.push(null); }
+      xs.push(x);
+      y.push(value);
+    });
+    const values = [...points.map(([, value]) => value), ...limits];
+    const [low, high] = values.length ? [Math.min(...values), Math.max(...values)] : [0, 1];
+    const space = Math.max((high - low) * 0.15, 0.5);
+    Object.assign(plot.y, { min: low - space, max: high + space, label: `${name} (${unitName})` });
+    const [first, last] = points.length ? [points[0][0], points.at(-1)[0]] : [0, 24];
+    Object.assign(plot.x, { min: first, max: Math.max(last, first + 0.05) });
+    plot.unit = unitName;
+    plot.show([{ name, color: "series-1", xs, dx: 24, y }], { lines: limits.map((limit) => ({ y: limit, name: `${limit} ${unitName}` })) });
+  }
+
+  function show() {
+    const last = new Map(rows.map((row) => [row.frequency_mhz, row]));
+    const all = [...last.keys()].sort((a, b) => a - b);
+    if (!all.includes(station)) station = all[0] ?? null;
+    if (stations.length !== all.length || document.activeElement !== stations) {
+      stations.replaceChildren(...all.map((mhz) => element("option", { value: mhz, textContent: `${mhz} MHz ${last.get(mhz).station}`, selected: mhz === station })));
+    }
+    latest.replaceChildren(...all.map((mhz) => element("tr", {}, ...COLUMNS.map(([column]) => element("td", {
+      className: "text", textContent: (column === "time" ? last.get(mhz).time.slice(11, 19) : last.get(mhz)[column]) || "–" })))));
+    draw();
+  }
+
+  async function load(name) {
+    file = name;
+    download.href = `/logs/${name}`;
+    const answer = await fetch(`/logs/${name}`);
+    if (!answer.ok || file !== name) return;
+    ({ names, rows } = parseLog(await answer.text()));
+    show();
+  }
+  files.onchange = () => load(files.value);
+
+  const result = card("Results", empty, toolbar, element("div", { className: "wide-table" }, element("table", { className: "list" },
+    element("thead", {}, element("tr", {}, ...COLUMNS.map(([, title]) => element("th", { textContent: title })))), latest)), plot.node);
+  let shownSettings = "";
+  return {
+    node: element("div", { className: "screen" }, form, element("div", { className: "diagrams single" }, result)),
+    state({ monitoring: { settings: s, files: all, directory, error }, tests }) {
+      const text = JSON.stringify(s);
+      if (text !== shownSettings) {
+        shownSettings = text;
+        [logs.checked, rotates.checked, seconds.value, days.value] = [s.logs, s.rotates, s.seconds, s.keep_days];
+        list.value = s.channels.map(channelLine).join("\n");
+      }
+      addScan.disabled = !tests.scan?.stations.length;
+      status.className = error ? "status critical path" : "muted path";
+      status.textContent = error ? `The program cannot write the log. ${error}` : `Directory: ${directory}`;
+      const days_ = all.map((f) => f.name).filter((name) => name !== "alarms.csv");
+      empty.hidden = days_.length > 0;
+      toolbar.hidden = !days_.length;
+      if (days_.join() === [...files.options].map((o) => o.value).join()) return;
+      // The newest file is first. Follow it, but stay at an older one that the user selected.
+      const follows = file === null || file === files.options[0]?.value;
+      files.replaceChildren(...days_.map((name) => element("option", { value: name, textContent: name.replace(".csv", ""), selected: !follows && name === file })));
+      if (follows && days_.length) load(days_[0]);
+    },
+    log(line) {
+      if (!names.length || file !== files.options[0]?.value) return;
+      const row = parseLog(`${names.join(",")}\n${line}`).rows[0];
+      // The file can already contain this line.
+      if (!row.time.startsWith(file.slice(0, 10)) || rows.some((r) => r.time === row.time)) return;
+      rows.push(row);
+      show();
+    },
+  };
+}
+
+/** Explanation of each alarm, and the unit of its limit. */
+const ALARMS = {
+  receiver: ["Receiver stops", "The dongle or a different source does not operate. The program tries to start it again each 10 s."],
+  no_signal: ["No signal", "The carrier is missing, or the C/N is below the limit. During this alarm, there are no other alarms of the station.", "dB"],
+  level: ["Input level is low", "Needs a level calibration.", "dBµV"],
+  peak: ["Peak deviation is high", "Peaks above the limit in each second of the time. 77 kHz is 75 kHz with the measurement uncertainty.", "kHz"],
+  power: ["MPX power is high", "Mean value of 60 s, compared with the limit in Settings. The time at the station must be 70 s or more."],
+  pilot: ["Pilot is wrong", "The pilot is missing, or not from 8% to 10%."],
+  rds: ["RDS is missing", "The program receives no RDS data."],
+  wrong_station: ["Wrong station", "The PI is different from that in the list of the screen Logger."],
+  silence: ["Silence", "Both audio channels are below the limit, relative to 75 kHz.", "dB"],
+  one_channel: ["One audio channel is missing", "The difference between left and right is larger than the limit.", "dB"],
+};
+
+/** Rules, active alarms and messages. */
+function alarms() {
+  const master = element("input", { id: "alarms-on", type: "checkbox" });
+  const active = element("ul", { className: "changes" });
+  const events = element("tbody");
+  const none = element("p", { className: "muted" });
+
+  const rules = Object.entries(ALARMS).map(([kind, [name, help, unitName]]) => {
+    const on = element("input", { id: `alarm-${kind}`, type: "checkbox" });
+    const limit = element("input", { type: "number", step: "any", required: true, ariaLabel: `Limit of ${name}` });
+    const seconds = element("input", { type: "number", min: 0, max: 3600, required: true, ariaLabel: `Time of ${name}` });
+    const hasTime = kind !== "receiver";
+    return { kind, on, limit, seconds, hasLimit: Boolean(unitName), node: element("tr", {},
+      element("td", { className: "text" }, element("label", {}, on, " ", element("strong", { textContent: name })), element("small", { className: "muted", textContent: help })),
+      element("td", { className: "text unit" }, ...(unitName ? [limit, ` ${unitName}`] : ["–"])),
+      element("td", { className: "text unit" }, ...(hasTime ? [seconds, " s"] : ["–"]))) };
+  });
+  const ruleForm = element("form", { className: "settings" },
+    card("Rules", field("Use the alarms", master, "The alarms are for the active station, or for all stations of the list if the screen Logger changes between them."),
+      element("table", { className: "rules" }, element("thead", {}, element("tr", {}, ...["Alarm", "Limit", "Time"].map((name) => element("th", { textContent: name })))),
+        element("tbody", {}, ...rules.map((rule) => rule.node))),
+      element("div", { className: "actions" }, element("button", { className: "primary", textContent: "Apply" }))));
+  ruleForm.onsubmit = (event) => {
+    event.preventDefault();
+    changeMonitoring({ has_alarms: master.checked, rules: Object.fromEntries(rules.map(({ kind, on, limit, seconds, hasLimit }) =>
+      [kind, { is_on: on.checked, limit: hasLimit ? Number(limit.value) : null, seconds: Number(seconds.value) }])) });
+  };
+
+  const input = (id, properties = {}) => element("input", { id: `notify-${id}`, ...properties });
+  const emailOn = input("email", { type: "checkbox" });
+  const [server, user, from, to, syslog, snmp, community] = ["server", "user", "from", "to", "syslog", "snmp", "community"].map((id) => input(id, { maxLength: 300 }));
+  const port = input("port", { type: "number", min: 1, max: 65535, required: true });
+  const password = input("password", { type: "password", autocomplete: "new-password" });
+  const security = element("select", { id: "notify-security" }, ...[["tls", "TLS (usually port 465)"], ["starttls", "STARTTLS (usually port 587)"], ["none", "None (local server)"]]
+    .map(([value, textContent]) => element("option", { value, textContent })));
+  security.onchange = () => { port.value = { tls: 465, starttls: 587, none: 25 }[security.value]; };
+  const outcome = Object.fromEntries(["email", "syslog", "snmp"].map((kind) => [kind, element("p", { className: "muted path" })]));
+  const test = button("Send a test message", () => send({ command: "test_alarm" }), "Uses the settings that are applied. The email comes after some seconds.");
+  const notifyForm = element("form", { className: "settings" },
+    card("Email", field("Send emails", emailOn, "Each email contains all alarms since the last one. There is one email in a minute or less."),
+      field("Server", server, "SMTP server of your email provider, for example smtp.example.com."),
+      field("Encryption", security, "Without encryption, a password is not possible."), field("Port", port, ""),
+      field("User", user, "Empty for a server without a password."),
+      field("Password", password, "Many providers need a special password for programs. The settings file contains this password without encryption, thus protect the file. If you change the server or the user, type the password again."),
+      field("Sender", from, "Usually your email address."), field("Receivers", to, "One or more addresses with commas between them."), outcome.email),
+    card(["Network ", element("small", { textContent: "for monitoring programs" })],
+      field("Syslog server", syslog, "Address of the server for RFC 5424 messages with UDP. The usual port is 514. Empty: off."), outcome.syslog,
+      field("SNMP server", snmp, "Address of the server for SNMP traps of version 2c. The usual port is 162. Empty: off."),
+      field("SNMP community", community, ""), outcome.snmp),
+    element("div", { className: "actions" }, element("button", { className: "primary", textContent: "Apply" }), test));
+  notifyForm.onsubmit = (event) => {
+    event.preventDefault();
+    changeMonitoring({ notify: {
+      email: { is_on: emailOn.checked, server: server.value.trim(), port: Number(port.value), security: security.value, user: user.value.trim(), from: from.value.trim(), to: to.value.trim() },
+      syslog: syslog.value.trim(), snmp: snmp.value.trim(), snmp_community: community.value.trim(),
+    } }, password.value);
+    password.value = "";
+  };
+
+  let shownSettings = "";
+  return {
+    node: element("div", { className: "screen" }, card("Active alarms", none, active), ruleForm, notifyForm,
+      card(["Last events ", element("small", { textContent: "since the start of the program" })], element("table", { className: "limits files" }, events),
+        element("p", {}, element("a", { href: "/logs/alarms.csv", textContent: "Download all events" })))),
+    state({ monitoring: m }) {
+      const text = JSON.stringify(m.settings);
+      if (text !== shownSettings) {
+        shownSettings = text;
+        const { email, ...n } = m.settings.notify;
+        master.checked = m.settings.has_alarms;
+        for (const { kind, on, limit, seconds } of rules) {
+          const rule = m.settings.rules[kind];
+          [on.checked, limit.value, seconds.value] = [rule.is_on, rule.limit ?? "", rule.seconds];
+        }
+        emailOn.checked = email.is_on;
+        [server.value, port.value, security.value, user.value, from.value, to.value] = [email.server, email.port, email.security, email.user, email.from, email.to];
+        [syslog.value, snmp.value, community.value] = [n.syslog, n.snmp, n.snmp_community];
+      }
+      password.placeholder = m.has_email_password ? "The password is stored" : "";
+      for (const [kind, node] of Object.entries(outcome)) {
+        const value = m.results[kind];
+        node.hidden = !value;
+        if (!value) continue;
+        const error = value.Err;
+        node.className = `status path ${error ? "critical" : "good"}`;
+        node.textContent = error ? `The last message failed: ${error}` : kind === "email" ? "The server accepted the last email" : "The last message was sent. This protocol gives no confirmation.";
+      }
+      none.textContent = !m.settings.has_alarms ? "The alarms are off." : m.active.length ? "" : "There is no alarm.";
+      active.replaceChildren(...m.active.map((e) => element("li", { className: "status critical", textContent: `${e.text} (since ${e.time})` })));
+      events.replaceChildren(...m.events.map((e) => element("tr", {}, element("td", { className: "text", textContent: e.time }),
+        element("td", { className: `status ${e.is_start ? "critical" : "good"}`, textContent: e.is_start ? "Alarm" : "OK" }), element("td", { className: "text", textContent: e.text }))));
+    },
+  };
+}
+
 const CHECK_RESULTS = {
   pass: ["good", "Pass"], fail: ["critical", "Fail"], not_sure: ["warning", "Not sure"], not_valid: ["critical", "Not valid"],
   not_measured: ["", "No signal"], information: ["", "Information"],
@@ -2075,7 +2356,7 @@ function inspection() {
   };
 }
 
-const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, Report: inspection, Scan: scan, RDS: rds, Audio: audio, Receiver: receiver, Dongle: dongle, Calibration: calibration, Remote: remote, Settings: settings };
+const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, Report: inspection, Scan: scan, Logger: logger, Alarms: alarms, RDS: rds, Audio: audio, Receiver: receiver, Dongle: dongle, Calibration: calibration, Remote: remote, Settings: settings };
 
 function openScreen(name) {
   app.screenName = SCREENS[name] ? name : "Monitor";

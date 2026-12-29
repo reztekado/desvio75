@@ -3,6 +3,7 @@
 
 use crate::display::View;
 use crate::inspection::Plan;
+use crate::monitoring::MonitoringStorage;
 use crate::remote::Remote;
 use crate::settings::Settings;
 use mpx_input::{Error, Profile};
@@ -38,6 +39,7 @@ pub struct Contents {
     pub inspection: Plan,
     /// Known stations, to find changes with a scan of the band.
     pub reference: Option<Reference>,
+    pub monitoring: MonitoringStorage,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -211,6 +213,7 @@ fn parse(text: &str) -> Result<Contents, Error> {
     contents.settings.check()?;
     contents.view.check()?;
     contents.inspection.check()?;
+    contents.monitoring.settings.check()?;
     for (name, profile) in &contents.receivers {
         profile
             .check()

@@ -3,3 +3,5 @@
 *.cs8
 desvio75-settings.json
 /mpx-settings.json
+desvio75-logs/
+desvio75-reports/

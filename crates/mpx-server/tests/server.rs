@@ -426,3 +426,84 @@ fn files_are_measured() {
     assert!((pilot - 6750.0).abs() < 20.0, "{pilot}");
     std::fs::remove_file(path).unwrap();
 }
+
+/// Two stations with a log and an alarm for a wrong PI. A UDP server receives the messages.
+#[test]
+fn stations_are_monitored() {
+    let udp = || {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_read_timeout(Some(LIMIT)).unwrap();
+        let address = socket.local_addr().unwrap().to_string();
+        (socket, address)
+    };
+    let ((syslog, syslog_address), (snmp, snmp_address)) = (udp(), udp());
+    let server = TestServer::start("monitoring");
+    let logs = settings_file("monitoring").with_file_name("desvio75-logs");
+    let _ = std::fs::remove_dir_all(&logs);
+    let mut socket = connect(&server.url, server.url.trim_end_matches('/')).unwrap();
+    let state = wait(&mut socket, |m| {
+        json(m, "state").filter(|s| s["running"] == true)
+    });
+    let mut settings = state["monitoring"]["settings"].clone();
+    settings["logs"] = true.into();
+    settings["rotates"] = true.into();
+    settings["has_alarms"] = true.into();
+    settings["seconds"] = 5.into();
+    settings["channels"] = serde_json::json!([
+        {"frequency_mhz": 91.3, "name": "First", "pi": 0xB103},
+        {"frequency_mhz": 97.3, "name": "Second", "pi": 0x1234},
+    ]);
+    settings["notify"]["syslog"] = syslog_address.into();
+    settings["notify"]["snmp"] = snmp_address.into();
+    let request = serde_json::json!({
+        "command": "monitoring", "settings": settings, "email_password": "secret text",
+    });
+    socket.send(Message::text(request.to_string())).unwrap();
+    let mut lines = Vec::new();
+    let state = wait(&mut socket, |m| {
+        if let Some(log) = json(m, "log") {
+            lines.push(log["line"].as_str().unwrap().to_owned());
+        }
+        json(m, "state").filter(|s| s["monitoring"]["active"][0].is_object())
+    });
+    assert!(!state.to_string().contains("secret text"));
+    assert_eq!(state["monitoring"]["has_email_password"], true);
+    let alarm = &state["monitoring"]["active"][0];
+    assert_eq!(alarm["kind"], "wrong_station");
+    let text = "97.3 MHz (Second): Wrong station: PI B105, expected 1234";
+    assert_eq!(alarm["text"], text);
+    assert_eq!(lines.len(), 1);
+    assert!(
+        lines[0].contains(",91.3,\"First\",B103,\"RADIO C\","),
+        "{}",
+        lines[0]
+    );
+
+    let mut buffer = [0; 1500];
+    let len = syslog.recv(&mut buffer).unwrap();
+    let message = std::str::from_utf8(&buffer[..len]).unwrap();
+    assert!(
+        message.starts_with("<132>1 20") && message.ends_with(text),
+        "{message}"
+    );
+    let len = snmp.recv(&mut buffer).unwrap();
+    // The first element has the length of the message.
+    assert_eq!(buffer[..2], [0x30, 0x81]);
+    assert_eq!(usize::from(buffer[2]), len - 3);
+    let has = |part: &[u8]| buffer[..len].windows(part.len()).any(|w| w == part);
+    assert!(has(b"public") && has(text.as_bytes()));
+
+    // The end of the change between the stations brings the first one back.
+    settings["rotates"] = false.into();
+    settings["logs"] = false.into();
+    settings["has_alarms"] = false.into();
+    let request = serde_json::json!({"command": "monitoring", "settings": settings});
+    socket.send(Message::text(request.to_string())).unwrap();
+    wait(&mut socket, |m| {
+        json(m, "state").filter(|s| s["settings"]["frequency_mhz"] == 104.5 && s["running"] == true)
+    });
+    drop(socket);
+    drop(server);
+    let files = std::fs::read_dir(&logs).unwrap().count();
+    assert_eq!(files, 2, "one file with values and one with alarms");
+}

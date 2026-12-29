@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/mpx-alarm",
     "crates/mpx-dsp",
     "crates/mpx-meter",
     "crates/mpx-rtlsdr",
@@ -20,6 +21,7 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/reztekado/desvio75"
 
 [workspace.dependencies]
+mpx-alarm = { path = "crates/mpx-alarm" }
 mpx-dsp = { path = "crates/mpx-dsp" }
 mpx-meter = { path = "crates/mpx-meter" }
 mpx-rtlsdr = { path = "crates/mpx-rtlsdr" }

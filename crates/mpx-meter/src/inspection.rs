@@ -1,6 +1,7 @@
 //! Measurement of a station during a fixed time, and comparison with the limits of a standard.
 
 use crate::emission::{EmissionMeter, EmissionReport};
+use crate::range::{Range, RangeMeter};
 use crate::window::Window;
 use crate::{FULL_DEVIATION, MaskReport, Report, SM1268_MAX_FRACTION};
 use serde::{Deserialize, Serialize};
@@ -46,37 +47,6 @@ pub struct Conditions {
     pub power_limit_db: f64,
     /// Possible clock error of the receiver after its correction. `None` if there is no receiver.
     pub clock_uncertainty_ppm: Option<f64>,
-}
-
-/// Lowest, mean and highest of the values of each second.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Range {
-    pub minimum: f64,
-    pub mean: f64,
-    pub maximum: f64,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct RangeMeter {
-    range: Option<Range>,
-    count: u32,
-}
-
-impl RangeMeter {
-    fn add(&mut self, value: impl Into<Option<f64>>) {
-        let Some(value) = value.into().filter(|value| value.is_finite()) else {
-            return;
-        };
-        self.count += 1;
-        let range = self.range.get_or_insert(Range {
-            minimum: value,
-            mean: value,
-            maximum: value,
-        });
-        range.minimum = range.minimum.min(value);
-        range.maximum = range.maximum.max(value);
-        range.mean += (value - range.mean) / f64::from(self.count);
-    }
 }
 
 /// Peaks and MPX power of one second.
@@ -934,15 +904,5 @@ mod tests {
         for (phase, distance) in [(3.0, 3.0), (88.0, -2.0), (-88.0, 2.0), (-20.0, -20.0)] {
             assert!((distance_from_axis(phase) - distance).abs() < 1e-9);
         }
-    }
-
-    #[test]
-    fn mean_of_a_range() {
-        let mut meter = RangeMeter::default();
-        for value in [Some(1.0), None, Some(f64::NAN), Some(4.0), Some(1.0)] {
-            meter.add(value);
-        }
-        let range = meter.range.unwrap();
-        assert_eq!((range.minimum, range.mean, range.maximum), (1.0, 2.0, 4.0));
     }
 }
