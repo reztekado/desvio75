@@ -16,7 +16,7 @@ const LIMIT: usize = 4;
 
 /// Identifiers and names of the audio outputs.
 pub fn outputs() -> Result<Vec<(String, String)>, Error> {
-    let devices = cpal::default_host().output_devices()?;
+    let devices = mpx_sound::default_host()?.output_devices()?;
     Ok(devices
         .filter_map(|device| {
             let id = device.id().ok()?.to_string();
@@ -105,7 +105,7 @@ impl Speaker {
     /// Opens an output by its identifier, or the standard output. `volume` is from 0 to 1, and
     /// `full_scale` is the deviation in Hz for 0 dBFS.
     pub fn open(id: Option<&str>, volume: f64, full_scale: f64) -> Result<Self, Error> {
-        let host = cpal::default_host();
+        let host = mpx_sound::default_host()?;
         let device = match id {
             Some(id) => host
                 .output_devices()?

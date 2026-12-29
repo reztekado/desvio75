@@ -13,6 +13,7 @@ hound = "3"
 mpx-dsp.workspace = true
 mpx-rtlsdr.workspace = true
 mpx-sim.workspace = true
+mpx-sound.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

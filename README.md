@@ -40,6 +40,10 @@ cargo build --release
 
 The build includes the RTL-SDR Blog driver and libusb. Other RTL-SDR packages are not necessary.
 
+The program file contains all its libraries. It needs only the basic files of the operating system. On Linux, the
+sound system (PipeWire or ALSA) is optional: the program opens it when you use the speaker or a sound card input. Without
+it, you can listen in the browser. A test checks this for each build.
+
 ## Prepare the dongle
 
 **Linux:** permit the access to the dongle, then connect it again:

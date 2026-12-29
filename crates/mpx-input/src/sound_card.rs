@@ -19,7 +19,7 @@ const QUEUE_BLOCKS: usize = 256;
 /// of an MPX signal. Thus, on Linux, only the direct inputs of the hardware are suitable.
 #[cfg(target_os = "linux")]
 fn devices() -> Result<Vec<Device>, Error> {
-    let devices = cpal::host_from_id(cpal::HostId::Alsa)?.input_devices()?;
+    let devices = mpx_sound::alsa_host()?.input_devices()?;
     let is_direct = |device: &Device| device.id().is_ok_and(|id| is_hardware(&id.to_string()));
     Ok(devices.filter(is_direct).collect())
 }
@@ -27,7 +27,7 @@ fn devices() -> Result<Vec<Device>, Error> {
 /// On Windows, the standard input is the first one.
 #[cfg(not(target_os = "linux"))]
 fn devices() -> Result<Vec<Device>, Error> {
-    let host = cpal::default_host();
+    let host = mpx_sound::default_host()?;
     let standard = host.default_input_device();
     let others = host.input_devices()?;
     let others = others.filter(|device| Some(device) != standard.as_ref());

@@ -22,6 +22,7 @@ rpassword = "8"
 tokio = { version = "1", features = ["macros", "signal", "sync"] }
 
 [dev-dependencies]
+object = { version = "0.41", default-features = false, features = ["elf", "pe", "read"] }
 serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]

@@ -1,0 +1,18 @@
+[package]
+name = "mpx-sound"
+description = "Access to the sound system, without libraries that must exist at the program start"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+cpal.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { workspace = true, features = ["pipewire"] }
+libc = "0.2"
+
+[build-dependencies]
+pkg-config = "0.3"
