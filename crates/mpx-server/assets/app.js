@@ -409,6 +409,10 @@ const DEVIATION_RESULTS = { good: "Below the limit", warning: "Not sure (± 2 kH
 /** A lower PSR in dB shows strong compression. */
 const GOOD_PSR = 8;
 const psrState = (psr) => (psr === null ? "" : psr >= GOOD_PSR ? "good" : "warning");
+/** C/N in dB. In the simulation (see accuracy.md), the noise adds less than 2 kHz to the peaks from the first value.
+    Below the second value, it also changes the MPX power by more than 0.2 dB, and the RDS data has errors. */
+const [GOOD_NOISE, USABLE_NOISE] = [40, 20];
+const noiseState = (db) => (db === null ? "" : db >= GOOD_NOISE ? "good" : db >= USABLE_NOISE ? "warning" : "critical");
 const within = (ok, good, bad) => (ok ? ["good", good] : ["warning", bad]);
 const historyColumns = (points, key, scale = 1) =>
   points.map((point) => (point[key] === null ? NaN : point[key] * scale));
@@ -615,7 +619,7 @@ class ColorBar {
 function monitor() {
   const cell = (className, title = "") => element("div", { className: `cell ${className}`, title, textContent: "–" });
   const station = {
-    frequency: cell("frequency", "Frequency in MHz"), ps: cell("ps", "Station name (PS)"), pi: cell("pi", "Program identification (PI)"),
+    frequency: cell("frequency", `Frequency in MHz. The color shows the C/N: green from ${GOOD_NOISE} dB, yellow from ${USABLE_NOISE} dB, red below`), ps: cell("ps", "Station name (PS)"), pi: cell("pi", "Program identification (PI)"),
     text: cell("text", "RadioText"), pty: cell("pty", "Program type (PTY)"), clock: cell("clock"),
     errors: cell("errors", "RDS blocks with errors"),
   };
@@ -755,6 +759,7 @@ function monitor() {
       station.errors.textContent = rds.block_error_rate === null ? "–" : `${number(100 * rds.block_error_rate)}%`;
       for (const { node: lamp, read } of Object.values(flags)) lamp.classList.toggle("on", Boolean(read(r)));
 
+      station.frequency.dataset.state = noiseState(r.carrier_to_noise);
       bars.noise.show(r.carrier_to_noise, null, number(r.carrier_to_noise, 0));
       const level = input.level;
       bars.level.node.hidden = !level;

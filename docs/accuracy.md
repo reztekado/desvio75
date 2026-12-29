@@ -61,6 +61,20 @@ modulation shows these values:
 | 1 ms | 105% |
 | 125 µs, limited to 60 kHz | 104% |
 
+The table shows the error for different values of the C/N in 200 kHz. The signals are the simulated
+station and a 1 kHz tone with 100% modulation, with the detector *Instant* and the standard channel filter.
+The larger error of the two signals is shown. The RDS errors are those of the station.
+
+| C/N | Peak deviation to 100 kHz | Peak deviation to 60 kHz | MPX power | Pilot | RDS blocks with errors |
+|---|---|---|---|---|---|
+| 45 dB | +0.9 kHz | +0.3 kHz | 0.0 dB | 0.0 kHz | 0% |
+| 40 dB | +1.7 kHz | +0.6 kHz | 0.0 dB | 0.0 kHz | 0% |
+| 30 dB | +5.8 kHz | +2.1 kHz | 0.0 dB | 0.0 kHz | 0% |
+| 25 dB | +10.6 kHz | +3.9 kHz | +0.1 dB | 0.0 kHz | 0% |
+| 20 dB | +19.0 kHz | +7.1 kHz | +0.2 dB | 0.0 kHz | 0% |
+| 15 dB | +34.8 kHz | +12.8 kHz | +0.8 dB | 0.0 kHz | 13% |
+| 12 dB | +50.7 kHz | +19.8 kHz | +1.4 dB | 0.0 kHz | 64% |
+
 An ideal 8-bit converter is better than a real RTL-SDR, which also has noise, phase noise and
 non-linear errors.
 

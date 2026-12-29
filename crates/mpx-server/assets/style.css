@@ -270,7 +270,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .station .row { grid-column: 2; display: flex; gap: 6px; min-width: 0; font-size: clamp(14px, min(13cqh, 3cqw), 44px); }
 .station .row.small { font-size: clamp(12px, min(9cqh, 2.2cqw), 26px); }
 .station .cell { flex: 1; }
-.station .frequency { flex: 1.2; color: var(--lit); font-weight: 600; font-variant-numeric: tabular-nums; }
+.station .frequency { flex: 1.2; font-weight: 600; font-variant-numeric: tabular-nums; }
 .station .ps { flex: 2; white-space: pre; }
 .station .pi, .station .pty, .station .clock { color: var(--muted); }
 .station .text { flex: 1; justify-content: safe center; }
@@ -299,9 +299,9 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .reading .value { flex: 1; padding: 0 2px; font-size: clamp(16px, min(21cqh, 5.8cqw), 60px); font-variant-numeric: tabular-nums; }
 /* The note is above the empty part of the value, thus it does not move the numbers. */
 .reading .note { position: absolute; inset: auto 0 4px; text-align: center; font-size: clamp(10px, min(5cqh, 1.9cqw), 14px); color: var(--muted); }
-:is(.reading, .tile)[data-state="good"] .value { color: var(--lit); }
-:is(.reading, .tile)[data-state="warning"] .value { color: var(--warning-text); }
-.reading[data-state="critical"] .value { color: var(--critical-text); }
+:is(.reading, .tile)[data-state="good"] .value, .frequency[data-state="good"] { color: var(--lit); }
+:is(.reading, .tile)[data-state="warning"] .value, .frequency[data-state="warning"] { color: var(--warning-text); }
+.reading[data-state="critical"] .value, .frequency[data-state="critical"] { color: var(--critical-text); }
 @container (max-width: 440px) { .reading .name small { display: none; } }
 .loudness { flex: 1; display: flex; gap: 6px; min-height: 0; }
 .loudness .levels { flex: 4; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
