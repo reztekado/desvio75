@@ -2088,9 +2088,12 @@ function remote() {
 }
 
 /** Stations of the band, changes since a reference, and harmonics of the active station. */
+/** The FM band with the extended range of Brazil, from 76.1 MHz. */
+const DEFAULT_SCAN = { start_mhz: 76.1, stop_mhz: 108, seconds: 5 };
+
 function scan() {
   const mhzInput = (id) => element("input", { id, type: "number", min: 64, max: 108, step: 0.1, required: true });
-  const saved = store.get("scan", { start_mhz: 87.5, stop_mhz: 108, seconds: 5 });
+  const saved = store.get("scan_plan", DEFAULT_SCAN);
   const [from, to] = [mhzInput("scan-start"), mhzInput("scan-stop")];
   [from.value, to.value] = [saved.start_mhz, saved.stop_mhz];
   let { seconds } = saved;
@@ -2106,11 +2109,11 @@ function scan() {
     event.preventDefault();
     showMessage(null);
     const plan = { start_mhz: Number(from.value), stop_mhz: Number(to.value), seconds };
-    store.set("scan", plan);
+    store.set("scan_plan", plan);
     send({ command: "test_receiver", test: { scan: plan } });
   };
 
-  const plot = new Plot({ x: { min: 87.5, max: 108, label: "Frequency (MHz)" }, y: { min: -110, max: -30, label: "Level (dB)" }, unit: "dB", xUnit: "MHz",
+  const plot = new Plot({ x: { min: DEFAULT_SCAN.start_mhz, max: DEFAULT_SCAN.stop_mhz, label: "Frequency (MHz)" }, y: { min: -110, max: -30, label: "Level (dB)" }, unit: "dB", xUnit: "MHz",
     onPick: (mhz) => {
       const station = nearest(mhz);
       if (station && !testing) tune(station.frequency_mhz);
@@ -2992,6 +2995,7 @@ function openScreen(name) {
     const tab = button(title, () => openScreen(title));
     tab.role = "tab";
     tab.ariaSelected = String(title === app.screenName);
+    tab.tabIndex = title === app.screenName ? 0 : -1;
     return tab;
   }));
   byId("screen").replaceChildren(app.screen.node);
@@ -3003,6 +3007,16 @@ function openScreen(name) {
   if (app.reading) app.screen.reading?.(app.reading);
   subscribe();
 }
+
+/** The arrow keys change between the tabs. */
+byId("tabs").addEventListener("keydown", (event) => {
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  const names = Object.keys(SCREENS);
+  openScreen(names.at((names.indexOf(app.screenName) + step) % names.length));
+  byId("tabs").querySelector('[aria-selected="true"]').focus();
+});
 
 /** Uses the stored data, which come with the first state of the program. */
 function startScreen() {

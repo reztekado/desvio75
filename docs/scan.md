@@ -16,8 +16,9 @@ the same station.
    decreases by 6 dB, such a signal decreases more than the real stations. The table then shows *Made in
    the dongle*.
 
-A full band needs 6 to 17 groups. With 5 s for each group, the scan takes one to two minutes. A longer
-time finds more RDS names of weak stations.
+The standard range is 76.1 to 108 MHz. This includes the extended FM band of Brazil, below 87.5 MHz. You can select
+a different range from 64 to 108 MHz. A full band needs 6 to 26 groups. With 5 s for each group, the scan takes one to
+three minutes. A longer time finds more RDS names of weak stations.
 
 If the gain in *Settings* is automatic, each position has its own best gain. The levels are the reading
 minus the nominal gain. The real gain of a dongle can be 6 dB different, thus the levels of two stations
