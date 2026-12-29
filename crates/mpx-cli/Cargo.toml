@@ -18,7 +18,11 @@ mpx-input.workspace = true
 mpx-meter.workspace = true
 mpx-server.workspace = true
 mpx-sim.workspace = true
+rpassword = "8"
 tokio = { version = "1", features = ["macros", "signal", "sync"] }
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process", "termios"] }

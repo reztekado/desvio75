@@ -29,7 +29,7 @@ The examples below use `./target/release/mpx`, which is the program after a buil
 You need Rust 1.94 or newer and a C compiler. On Fedora, install these packages:
 
 ```bash
-sudo dnf install cargo gcc alsa-lib-devel pipewire-devel clang-devel
+sudo dnf install cargo gcc alsa-lib-devel pipewire-devel clang-devel cmake
 ```
 
 On Windows, install the Visual Studio Build Tools. Then build the program:

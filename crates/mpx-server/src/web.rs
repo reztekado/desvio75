@@ -1,34 +1,54 @@
-//! Web server for the display. It accepts only connections from this computer.
+//! Web server for the display.
+//!
+//! One port accepts only connections from this computer. A second port is for other computers, with
+//! encrypted connections and a password.
 
-use crate::display::Stream;
-use crate::engine::{Command, Engine, Message, Subscriptions};
+use crate::display::{Frame, Stream};
+use crate::engine::{Command, Engine, Message, Needs, Subscriptions};
+use crate::remote::{Access, Certificate, Peer, Refusal, Remote, TlsListener, bind};
 use crate::storage::Storage;
+use crate::update::Program;
 use axum::Router;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{self, WebSocket, WebSocketUpgrade};
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post, put};
+use futures_util::StreamExt;
 use mpx_dsp::Kernels;
 use mpx_input::Error;
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::{Mutex, Notify};
 
 pub const DEFAULT_PORT: u16 = 8073;
 
 /// Messages that can wait for a slow display. After that, it loses the oldest ones.
-const MESSAGE_QUEUE: usize = 256;
+const MESSAGE_QUEUE: usize = 2048;
+/// With more waiting messages, the connection is too slow for the curves. The display then gets only
+/// the audio and the measured values.
+const MAX_WAITING: usize = 60;
+
+const COOKIE: &str = "mpx_session";
+const LOGIN_PAGE: &str = include_str!("../assets/login.html");
+/// Files for a browser without a session.
+const PUBLIC_FILES: [&str; 4] = ["/style.css", "/login.js", "/icon.svg", "/login"];
 
 /// Files of the display. They are a part of the program.
-const FILES: [(&str, &str, &str); 5] = [
+const FILES: [(&str, &str, &str); 8] = [
     ("/", "text/html", include_str!("../assets/index.html")),
     (
         "/style.css",
@@ -46,6 +66,21 @@ const FILES: [(&str, &str, &str); 5] = [
         include_str!("../assets/charts.js"),
     ),
     (
+        "/player.js",
+        "text/javascript",
+        include_str!("../assets/player.js"),
+    ),
+    (
+        "/worklet.js",
+        "text/javascript",
+        include_str!("../assets/worklet.js"),
+    ),
+    (
+        "/login.js",
+        "text/javascript",
+        include_str!("../assets/login.js"),
+    ),
+    (
         "/icon.svg",
         "image/svg+xml",
         include_str!("../assets/icon.svg"),
@@ -56,33 +91,85 @@ const FILES: [(&str, &str, &str); 5] = [
 pub struct Server {
     listener: std::net::TcpListener,
     address: SocketAddr,
+    remote: Option<RemoteServer>,
+    access: Access,
 }
 
-#[derive(Clone)]
+/// Port for other computers.
+struct RemoteServer {
+    listeners: Vec<std::net::TcpListener>,
+    address: SocketAddr,
+    certificate: Certificate,
+}
+
+/// Reason for the end of [`Server::run`].
+pub enum Exit {
+    Stop,
+    /// The program must start again. After an update, `previous` is the old version.
+    Restart {
+        previous: Option<PathBuf>,
+    },
+}
+
 struct Shared {
     commands: Sender<Command>,
     messages: broadcast::Sender<Message>,
     subscriptions: Subscriptions,
-    next_client: Arc<AtomicU64>,
-    /// Permitted values of the header `Host`.
-    hosts: Arc<[String; 2]>,
+    next_client: AtomicU64,
+    access: Access,
+    /// A display that finds a different number loads its files again.
+    instance: String,
+    fingerprint: Option<String>,
+    program: Program,
+    settings: PathBuf,
+    /// Location of the old version after an update.
+    previous: Mutex<Option<PathBuf>>,
+    restart: Notify,
+}
+
+/// One of the two ports.
+#[derive(Clone)]
+struct Site {
+    shared: Arc<Shared>,
+    /// Permitted values of the header `Host`. `None` for the port for other computers.
+    hosts: Option<Arc<[String]>>,
 }
 
 /// Request that the web server processes itself.
 #[derive(Deserialize)]
 struct Subscribe {
-    subscribe: HashSet<Stream>,
+    subscribe: Needs,
+    /// Highest number of curves of each type in one second.
+    curves_per_second: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct Login {
+    password: String,
 }
 
 impl Server {
     /// Port 0 selects a free port.
-    pub fn bind(port: u16) -> Result<Self, Error> {
+    pub fn bind(port: u16, remote: &Remote) -> Result<Self, Error> {
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))
             .map_err(|error| format!("port {port}: {error}. Select a different one with --port"))?;
         listener.set_nonblocking(true)?;
+        remote.check()?;
+        let remote_server = if remote.settings.enabled {
+            let listeners = bind(remote.settings.port)?;
+            Some(RemoteServer {
+                address: listeners[0].local_addr()?,
+                listeners,
+                certificate: remote.certificate()?,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             address: listener.local_addr()?,
             listener,
+            remote: remote_server,
+            access: Access::new(remote.password().cloned()),
         })
     }
 
@@ -91,24 +178,38 @@ impl Server {
         format!("http://{}/", self.address)
     }
 
-    /// Operates until `stop` ends.
+    /// Port for other computers and the SHA-256 value of its certificate.
+    pub fn remote(&self) -> Option<(u16, &str)> {
+        let remote = self.remote.as_ref()?;
+        Some((remote.address.port(), &remote.certificate.fingerprint))
+    }
+
+    /// Operates until `stop` ends or the display requests a restart.
     pub fn run(
         self,
         kernels: Kernels,
         storage: Storage,
         stop: impl Future<Output = ()>,
-    ) -> Result<(), Error> {
+    ) -> Result<Exit, Error> {
         let (commands, command_receiver) = std::sync::mpsc::channel();
         let (messages, _) = broadcast::channel(MESSAGE_QUEUE);
         let subscriptions = Subscriptions::default();
-        let port = self.address.port();
-        let shared = Shared {
+        let shared = Arc::new(Shared {
             commands,
             messages: messages.clone(),
             subscriptions: Arc::clone(&subscriptions),
-            next_client: Arc::default(),
-            hosts: Arc::new([format!("127.0.0.1:{port}"), format!("localhost:{port}")]),
-        };
+            next_client: AtomicU64::default(),
+            access: self.access,
+            instance: crate::remote::random_text()?,
+            fingerprint: self
+                .remote
+                .as_ref()
+                .map(|r| r.certificate.fingerprint.clone()),
+            program: Program::current()?,
+            settings: std::path::absolute(storage.path())?,
+            previous: Mutex::default(),
+            restart: Notify::new(),
+        });
         let engine = thread::Builder::new()
             .name("engine".to_owned())
             .spawn(move || {
@@ -118,49 +219,136 @@ impl Server {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        runtime.block_on(self.serve(shared, stop))?;
+        let exit = runtime.block_on(async {
+            tokio::select! {
+                result = serve(self.listener, self.address, self.remote, &shared) => {
+                    result.map(|()| Exit::Stop)
+                }
+                () = stop => Ok(Exit::Stop),
+                () = shared.restart.notified() => {
+                    let previous = shared.previous.lock().await.take();
+                    Ok(Exit::Restart { previous })
+                }
+            }
+        });
         // All connections and with them all command senders end here, thus the engine stops and
         // closes the dongle.
         drop(runtime);
+        drop(shared);
         engine
             .join()
             .map_err(|_| "the measurement stopped with an error")?;
-        Ok(())
-    }
-
-    async fn serve(self, shared: Shared, stop: impl Future<Output = ()>) -> Result<(), Error> {
-        let mut router = Router::new().route("/ws", get(connect));
-        for (path, content_type, content) in FILES {
-            let headers = [
-                (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
-                (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
-                (
-                    header::CONTENT_SECURITY_POLICY,
-                    HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'"),
-                ),
-            ];
-            router = router.route(path, get(move || async move { (headers, content) }));
-        }
-        let router = router
-            .layer(middleware::from_fn_with_state(shared.clone(), check_host))
-            .with_state(shared);
-        let listener = TcpListener::from_std(self.listener)?;
-        tokio::select! {
-            result = axum::serve(listener, router) => result?,
-            () = stop => {}
-        }
-        Ok(())
+        exit
     }
 }
 
-/// A web page from the internet must not control the receiver. The browser sends the names of the
-/// page and of the server, and this function accepts only the names of this computer.
-async fn check_host(State(shared): State<Shared>, request: Request, next: Next) -> Response {
-    if is_local(request.headers(), shared.hosts.as_ref()) {
-        next.run(request).await
-    } else {
-        StatusCode::FORBIDDEN.into_response()
+async fn serve(
+    listener: std::net::TcpListener,
+    address: SocketAddr,
+    remote: Option<RemoteServer>,
+    shared: &Arc<Shared>,
+) -> Result<(), Error> {
+    let port = address.port();
+    let hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+    let local = Site {
+        shared: Arc::clone(shared),
+        hosts: Some(hosts.into()),
+    };
+    let listener = TcpListener::from_std(listener)?;
+    let local = axum::serve(
+        listener,
+        router(local).into_make_service_with_connect_info::<Peer>(),
+    );
+    let Some(remote) = remote else {
+        return Ok(local.await?);
+    };
+    let listener = TlsListener::new(remote.listeners, remote.certificate.config)?;
+    let site = Site {
+        shared: Arc::clone(shared),
+        hosts: None,
+    };
+    let remote = axum::serve(
+        listener,
+        router(site).into_make_service_with_connect_info::<Peer>(),
+    );
+    tokio::select! {
+        result = local => result?,
+        result = remote => result?,
     }
+    Ok(())
+}
+
+fn router(site: Site) -> Router {
+    let mut router = Router::new()
+        .route("/ws", get(connect))
+        .route("/instance", get(instance))
+        .route("/login", post(log_in))
+        .route("/logout", post(log_out))
+        .route("/restart", post(restart))
+        .route("/update/permit", post(permit_update))
+        .route("/update", put(update));
+    for (path, content_type, content) in FILES {
+        router = router.route(
+            path,
+            get(move || async move { file(content_type, content) }),
+        );
+    }
+    router
+        .layer(middleware::from_fn_with_state(site.clone(), check_access))
+        .with_state(site)
+}
+
+fn file(content_type: &'static str, content: &'static str) -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, content_type),
+        (header::CACHE_CONTROL, "no-store"),
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'self'; frame-ancestors 'none'",
+        ),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ];
+    (headers, content).into_response()
+}
+
+/// A web page from the internet must not control the receiver. The browser sends the names of the
+/// page and of the server. On the port for this computer, the names must be those of this computer.
+/// On the other port, the two names must agree, and the browser needs a session.
+async fn check_access(State(site): State<Site>, request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let path = request.uri().path();
+    let is_permitted = match &site.hosts {
+        Some(hosts) => is_local(headers, hosts),
+        None => is_same_site(headers),
+    };
+    if !is_permitted {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let is_open = site.hosts.is_some() || PUBLIC_FILES.contains(&path);
+    if is_open || session(headers).is_some_and(|token| site.shared.access.has_session(token)) {
+        next.run(request).await
+    } else if path == "/" {
+        file("text/html", LOGIN_PAGE)
+    } else {
+        StatusCode::UNAUTHORIZED.into_response()
+    }
+}
+
+/// Secret number of the session.
+fn session(headers: &HeaderMap) -> Option<&str> {
+    let cookies = headers.get(header::COOKIE)?.to_str().ok()?;
+    cookies
+        .split(';')
+        .find_map(|cookie| cookie.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+}
+
+fn is_same_site(headers: &HeaderMap) -> bool {
+    let Some(host) = headers.get(header::HOST) else {
+        return false;
+    };
+    headers
+        .get(header::ORIGIN)
+        .is_none_or(|origin| origin.as_bytes().strip_prefix(b"https://") == Some(host.as_bytes()))
 }
 
 fn is_local(headers: &HeaderMap, hosts: &[String]) -> bool {
@@ -182,62 +370,242 @@ fn is_local(headers: &HeaderMap, hosts: &[String]) -> bool {
     host_is_local && origin_is_local
 }
 
-async fn connect(State(shared): State<Shared>, upgrade: WebSocketUpgrade) -> Response {
+async fn instance(State(site): State<Site>) -> String {
+    site.shared.instance.clone()
+}
+
+fn refuse(refusal: Refusal) -> Response {
+    let (status, text) = match refusal {
+        Refusal::NoPassword => (
+            StatusCode::CONFLICT,
+            "There is no password. Stop the program and use this command in the terminal: \
+             mpx remote",
+        ),
+        Refusal::WrongPassword => (StatusCode::UNAUTHORIZED, "The password is not correct."),
+        Refusal::TooManyAttempts => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many attempts. Wait for one minute.",
+        ),
+    };
+    (status, text).into_response()
+}
+
+fn failure(error: impl ToString) -> Response {
+    (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response()
+}
+
+async fn log_in(
+    State(site): State<Site>,
+    ConnectInfo(Peer(address)): ConnectInfo<Peer>,
+    body: Bytes,
+) -> Response {
+    let Ok(Login { password }) = serde_json::from_slice(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    match site.shared.access.log_in(address, password).await {
+        Ok(token) => {
+            let seconds = Access::SESSION.as_secs();
+            let cookie = format!(
+                "{COOKIE}={token}; Path=/; Max-Age={seconds}; HttpOnly; Secure; SameSite=Strict"
+            );
+            [(header::SET_COOKIE, cookie)].into_response()
+        }
+        Err(refusal) => refuse(refusal),
+    }
+}
+
+async fn log_out(State(site): State<Site>, headers: HeaderMap) {
+    if let Some(token) = session(&headers) {
+        site.shared.access.log_out(token);
+    }
+}
+
+/// The answer must go to the browser before the restart.
+fn restart_soon(shared: Arc<Shared>) {
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        shared.restart.notify_one();
+    });
+}
+
+async fn restart(State(site): State<Site>) {
+    restart_soon(site.shared);
+}
+
+/// An update needs the password again, also on this computer.
+async fn permit_update(
+    State(site): State<Site>,
+    ConnectInfo(Peer(address)): ConnectInfo<Peer>,
+    body: Bytes,
+) -> Response {
+    let Ok(Login { password }) = serde_json::from_slice(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    match site.shared.access.permit_update(address, password).await {
+        Ok(token) => token.into_response(),
+        Err(refusal) => refuse(refusal),
+    }
+}
+
+/// Receives, checks and starts a new version. The answer is its version number.
+async fn update(State(site): State<Site>, headers: HeaderMap, body: Body) -> Response {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "));
+    let shared = site.shared;
+    if !token.is_some_and(|token| shared.access.take_update_permit(token)) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    // Only one update at a time.
+    let Ok(mut previous) = shared.previous.try_lock() else {
+        return failure("There is a different update now.");
+    };
+    if previous.is_some() {
+        return failure("The program starts again now.");
+    }
+    let candidate = shared.program.candidate();
+    let result = async {
+        receive_file(body, &candidate).await?;
+        let version = shared.program.check(&candidate, &shared.settings).await?;
+        *previous = Some(shared.program.replace(&candidate)?);
+        Ok::<_, Error>(version)
+    };
+    match result.await {
+        Ok(version) => {
+            restart_soon(Arc::clone(&shared));
+            version.into_response()
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&candidate);
+            failure(error)
+        }
+    }
+}
+
+async fn receive_file(body: Body, path: &Path) -> Result<(), Error> {
+    const MAX_SIZE: usize = 256 << 20;
+    // A link in this place must not have an effect on a different file.
+    let _ = std::fs::remove_file(path);
+    let mut file = File::create_new(path).map_err(|error| {
+        format!(
+            "The program cannot write into its directory: {}: {error}",
+            path.display()
+        )
+    })?;
+    let mut parts = body.into_data_stream();
+    let mut size = 0;
+    while let Some(part) = parts.next().await {
+        let part = part?;
+        size += part.len();
+        if size > MAX_SIZE {
+            return Err("The file is too large.".into());
+        }
+        file.write_all(&part)?;
+    }
+    file.sync_all()?;
+    Ok(())
+}
+
+async fn connect(State(site): State<Site>, upgrade: WebSocketUpgrade) -> Response {
     const MAX_REQUEST: usize = 65_536;
     upgrade
         .max_message_size(MAX_REQUEST)
-        .on_upgrade(|socket| serve_display(socket, shared))
+        .on_upgrade(|socket| serve_display(socket, site.shared))
 }
 
 /// Removes the display from the lists when the connection ends.
 struct Client {
     id: u64,
-    shared: Shared,
+    shared: Arc<Shared>,
 }
 
 impl Client {
-    fn new(shared: Shared) -> Self {
+    fn new(shared: Arc<Shared>) -> Self {
         Self {
             id: shared.next_client.fetch_add(1, Ordering::Relaxed),
             shared,
         }
     }
 
-    fn subscribe(&self, streams: HashSet<Stream>) {
+    fn subscribe(&self, needs: Needs) {
         let mut list = self
             .shared
             .subscriptions
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        list.retain(|(id, _)| *id != self.id);
-        if !streams.is_empty() {
-            list.push((self.id, streams));
+        if needs == Needs::default() {
+            list.remove(&self.id);
+        } else {
+            list.insert(self.id, needs);
         }
     }
 }
 
 impl Drop for Client {
     fn drop(&mut self) {
-        self.subscribe(HashSet::new());
+        self.subscribe(Needs::default());
     }
 }
 
-async fn serve_display(mut socket: WebSocket, shared: Shared) {
+/// Selects the curves that a display gets.
+#[derive(Default)]
+struct FrameFilter {
+    /// Shortest time between two curves of the same type.
+    interval: Duration,
+    last: HashMap<Stream, Instant>,
+}
+
+impl FrameFilter {
+    fn new(per_second: Option<f64>) -> Self {
+        /// The curves do not come at regular times.
+        const TOLERANCE: f64 = 0.03;
+        let interval = per_second.map_or(0.0, |rate| 1.0 / rate - TOLERANCE);
+        Self {
+            interval: Duration::try_from_secs_f64(interval).unwrap_or_default(),
+            last: HashMap::new(),
+        }
+    }
+
+    fn accepts(&mut self, frame: &Frame) -> bool {
+        let last = self.last.get(&frame.stream);
+        let is_time = last.is_none_or(|last| last.elapsed() >= self.interval);
+        if is_time {
+            self.last.insert(frame.stream, Instant::now());
+        }
+        is_time
+    }
+}
+
+async fn serve_display(mut socket: WebSocket, shared: Arc<Shared>) {
     let mut messages = shared.messages.subscribe();
     let client = Client::new(shared);
-    let mut streams = HashSet::new();
+    let mut needs = Needs::default();
+    let mut filter = FrameFilter::default();
     if client.shared.commands.send(Command::Refresh).is_err() {
         return;
+    }
+    if let Some(fingerprint) = &client.shared.fingerprint {
+        let text = serde_json::json!({"type": "certificate", "fingerprint": fingerprint});
+        let _ = socket
+            .send(ws::Message::Text(text.to_string().into()))
+            .await;
     }
     loop {
         tokio::select! {
             message = messages.recv() => {
                 let message = match message {
                     Ok(Message::Text(text)) => ws::Message::Text((&*text).into()),
-                    Ok(Message::Frame(frame)) if streams.contains(&frame.stream) => {
+                    Ok(Message::Frame(frame))
+                        if needs.streams.contains(&frame.stream)
+                            && messages.len() < MAX_WAITING
+                            && filter.accepts(&frame) =>
+                    {
                         ws::Message::Binary(frame.bytes.clone().into())
                     }
-                    Ok(Message::Frame(_)) | Err(RecvError::Lagged(_)) => continue,
+                    Ok(Message::Audio(packet)) if needs.audio == Some(packet.format) => {
+                        ws::Message::Binary(packet.bytes.clone().into())
+                    }
+                    Ok(Message::Frame(_) | Message::Audio(_)) | Err(RecvError::Lagged(_)) => continue,
                     Err(RecvError::Closed) => return,
                 };
                 if socket.send(message).await.is_err() {
@@ -251,7 +619,8 @@ async fn serve_display(mut socket: WebSocket, shared: Shared) {
                     Some(Ok(_)) => continue,
                 };
                 if let Ok(request) = serde_json::from_str::<Subscribe>(&text) {
-                    streams.clone_from(&request.subscribe);
+                    needs.clone_from(&request.subscribe);
+                    filter = FrameFilter::new(request.curves_per_second);
                     client.subscribe(request.subscribe);
                 } else if let Ok(command) = serde_json::from_str::<Command>(&text) {
                     if client.shared.commands.send(command).is_err() {
@@ -291,5 +660,37 @@ mod tests {
             Some("127.0.0.1:8073"),
             Some("https://127.0.0.1:8073")
         ));
+    }
+
+    #[test]
+    fn other_web_sites_have_no_access() {
+        let check = |host: &'static str, origin: Option<&'static str>| {
+            let mut headers =
+                HeaderMap::from_iter([(header::HOST, HeaderValue::from_static(host))]);
+            if let Some(origin) = origin {
+                headers.insert(header::ORIGIN, HeaderValue::from_static(origin));
+            }
+            is_same_site(&headers)
+        };
+        assert!(check("fm.example.com:8074", None));
+        assert!(check(
+            "fm.example.com:8074",
+            Some("https://fm.example.com:8074")
+        ));
+        assert!(!check(
+            "fm.example.com:8074",
+            Some("http://fm.example.com:8074")
+        ));
+        assert!(!check("fm.example.com:8074", Some("https://example.com")));
+        assert!(!is_same_site(&HeaderMap::new()));
+    }
+
+    #[test]
+    fn session_is_found_in_the_cookies() {
+        let headers =
+            |text| HeaderMap::from_iter([(header::COOKIE, HeaderValue::from_static(text))]);
+        assert_eq!(session(&headers("a=1; mpx_session=23; b=4")), Some("23"));
+        assert_eq!(session(&headers("other_mpx_session=23")), None);
+        assert_eq!(session(&HeaderMap::new()), None);
     }
 }

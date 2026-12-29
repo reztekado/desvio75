@@ -1,0 +1,630 @@
+//! Access from other computers: password, certificate and encrypted connections.
+
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::{digest, pbkdf2};
+use axum::extract::connect_info::Connected;
+use axum::serve::{IncomingStream, Listener};
+use mpx_input::Error;
+use rustls::ServerConfig;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use serde::{Deserialize, Serialize};
+use socket2::{Domain, Socket, Type};
+use std::collections::HashMap;
+use std::fmt::Write;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::server::TlsStream;
+
+const DEFAULT_PORT: u16 = 8074;
+/// Shorter passwords are not sufficient for the internet.
+pub const MIN_PASSWORD: usize = 12;
+
+/// Settings on the web page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteSettings {
+    pub enabled: bool,
+    pub port: u16,
+    /// Files in the PEM format. `None` for the certificate that the program made.
+    pub certificate_file: Option<PathBuf>,
+    pub key_file: Option<PathBuf>,
+}
+
+impl Default for RemoteSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: DEFAULT_PORT,
+            certificate_file: None,
+            key_file: None,
+        }
+    }
+}
+
+/// Stored data of the remote access. The web page gets only [`Remote::status`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Remote {
+    pub settings: RemoteSettings,
+    password: Option<PasswordHash>,
+    /// Certificate that the program made.
+    identity: Option<Identity>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Identity {
+    certificate: String,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PasswordHash {
+    iterations: NonZeroU32,
+    /// Hexadecimal numbers.
+    salt: String,
+    hash: String,
+}
+
+/// Data for the web page.
+#[derive(Serialize)]
+pub struct RemoteStatus<'a> {
+    settings: &'a RemoteSettings,
+    has_password: bool,
+}
+
+/// The certificate, ready to use.
+pub struct Certificate {
+    pub config: Arc<ServerConfig>,
+    /// SHA-256 of the certificate, as browsers show it.
+    pub fingerprint: String,
+}
+
+impl PasswordHash {
+    /// Recommendation of OWASP for PBKDF2 with SHA-256.
+    const ITERATIONS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
+    const ALGORITHM: pbkdf2::Algorithm = pbkdf2::PBKDF2_HMAC_SHA256;
+
+    fn new(password: &str) -> Result<Self, Error> {
+        let salt = random::<16>()?;
+        let mut hash = [0; digest::SHA256_OUTPUT_LEN];
+        let iterations = Self::ITERATIONS;
+        pbkdf2::derive(
+            Self::ALGORITHM,
+            iterations,
+            &salt,
+            password.as_bytes(),
+            &mut hash,
+        );
+        Ok(Self {
+            iterations,
+            salt: hex(&salt),
+            hash: hex(&hash),
+        })
+    }
+
+    /// This is slow, to make attacks difficult.
+    fn matches(&self, password: &str) -> bool {
+        let (Some(salt), Some(hash)) = (from_hex(&self.salt), from_hex(&self.hash)) else {
+            return false;
+        };
+        let password = password.as_bytes();
+        pbkdf2::verify(Self::ALGORITHM, self.iterations, &salt, password, &hash).is_ok()
+    }
+}
+
+fn random<const N: usize>() -> Result<[u8; N], Error> {
+    let mut bytes = [0; N];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "the system supplies no random numbers")?;
+    Ok(bytes)
+}
+
+/// A text that nobody can guess.
+pub fn random_text() -> Result<String, Error> {
+    Ok(hex(&random::<32>()?))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
+}
+
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    let digits: Option<Vec<u8>> = text.chars().map(|c| Some(c.to_digit(16)? as u8)).collect();
+    let digits = digits?;
+    let (pairs, []) = digits.as_chunks::<2>() else {
+        return None;
+    };
+    Some(pairs.iter().map(|[high, low]| high << 4 | low).collect())
+}
+
+impl Remote {
+    pub fn status(&self) -> RemoteStatus<'_> {
+        RemoteStatus {
+            settings: &self.settings,
+            has_password: self.password.is_some(),
+        }
+    }
+
+    pub fn password(&self) -> Option<&PasswordHash> {
+        self.password.as_ref()
+    }
+
+    /// Stores the password, and makes a certificate if there is none.
+    pub fn set_password(&mut self, password: &str) -> Result<(), Error> {
+        if password.chars().count() < MIN_PASSWORD {
+            return Err(format!("the password must have {MIN_PASSWORD} characters or more").into());
+        }
+        self.password = Some(PasswordHash::new(password)?);
+        if self.identity.is_none() {
+            let names = ["localhost".to_owned()];
+            let made = rcgen::generate_simple_self_signed(names)?;
+            self.identity = Some(Identity {
+                certificate: made.cert.pem(),
+                key: made.signing_key.serialize_pem(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Uses new settings only if the next start is possible with them.
+    pub fn change(&mut self, settings: RemoteSettings) -> Result<(), Error> {
+        let new = Self {
+            settings,
+            ..self.clone()
+        };
+        new.check()?;
+        *self = new;
+        Ok(())
+    }
+
+    pub fn check(&self) -> Result<(), Error> {
+        if !self.settings.enabled {
+            return Ok(());
+        }
+        if self.password.is_none() {
+            return Err(
+                "the remote access needs a password. Stop the program and use this command in \
+                 the terminal: mpx remote"
+                    .into(),
+            );
+        }
+        self.certificate().map(|_| ())
+    }
+
+    pub fn certificate(&self) -> Result<Certificate, Error> {
+        let read = |path: &Path| {
+            std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
+        };
+        let (certificate, key) = match (
+            &self.settings.certificate_file,
+            &self.settings.key_file,
+            &self.identity,
+        ) {
+            (Some(certificate), Some(key), _) => (read(certificate)?, read(key)?),
+            (None, None, Some(identity)) => (
+                identity.certificate.clone().into_bytes(),
+                identity.key.clone().into_bytes(),
+            ),
+            (None, None, None) => return Err("there is no certificate".into()),
+            _ => return Err("a certificate needs two files: the certificate and its key".into()),
+        };
+        let chain = CertificateDer::pem_slice_iter(&certificate)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("certificate: {error}"))?;
+        let first = chain.first().ok_or("the certificate file is empty")?;
+        let print = digest::digest(&digest::SHA256, first);
+        let print: Vec<String> = print.as_ref().iter().map(|b| format!("{b:02X}")).collect();
+        let key = PrivateKeyDer::from_pem_slice(&key)
+            .map_err(|error| format!("key of the certificate: {error}"))?;
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut config = ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_no_client_auth()
+            .with_single_cert(chain, key)?;
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Ok(Certificate {
+            config: Arc::new(config),
+            fingerprint: print.join(":"),
+        })
+    }
+}
+
+/// Secret numbers that the server gave to browsers. It keeps only their hash values.
+struct Tokens {
+    lifetime: Duration,
+    ends: Mutex<HashMap<[u8; 32], Instant>>,
+}
+
+impl Tokens {
+    fn new(lifetime: Duration) -> Self {
+        Self {
+            lifetime,
+            ends: Mutex::default(),
+        }
+    }
+
+    fn key(token: &str) -> [u8; 32] {
+        let hash = digest::digest(&digest::SHA256, token.as_bytes());
+        hash.as_ref().try_into().unwrap_or_default()
+    }
+
+    fn create(&self) -> Result<String, Error> {
+        let token = random_text()?;
+        let mut ends = self.ends.lock().unwrap_or_else(|e| e.into_inner());
+        ends.retain(|_, end| *end > Instant::now());
+        ends.insert(Self::key(&token), Instant::now() + self.lifetime);
+        Ok(token)
+    }
+
+    fn is_valid(&self, token: &str) -> bool {
+        let ends = self.ends.lock().unwrap_or_else(|e| e.into_inner());
+        ends.get(&Self::key(token))
+            .is_some_and(|end| *end > Instant::now())
+    }
+
+    /// Removes a token. True if it was valid.
+    fn take(&self, token: &str) -> bool {
+        let mut ends = self.ends.lock().unwrap_or_else(|e| e.into_inner());
+        ends.remove(&Self::key(token))
+            .is_some_and(|end| end > Instant::now())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    NoPassword,
+    WrongPassword,
+    TooManyAttempts,
+}
+
+/// Decides who has access.
+pub struct Access {
+    password: Option<PasswordHash>,
+    sessions: Tokens,
+    /// Each one permits one update.
+    updates: Tokens,
+    /// Number of wrong passwords from an address, and the time of the last one.
+    attempts: Mutex<HashMap<IpAddr, (u32, Instant)>>,
+    /// Only one check at a time, because each one needs much processor time.
+    checking: Semaphore,
+}
+
+impl Access {
+    pub const SESSION: Duration = Duration::from_secs(7 * 86_400);
+    const UPDATE: Duration = Duration::from_secs(300);
+    const MAX_ATTEMPTS: u32 = 5;
+    const WAIT: Duration = Duration::from_secs(60);
+    /// Highest number of addresses in the list.
+    const MAX_ADDRESSES: usize = 10_000;
+
+    pub fn new(password: Option<PasswordHash>) -> Self {
+        Self {
+            password,
+            sessions: Tokens::new(Self::SESSION),
+            updates: Tokens::new(Self::UPDATE),
+            attempts: Mutex::default(),
+            checking: Semaphore::new(1),
+        }
+    }
+
+    /// Counts the attempt before the check, thus parallel attempts have the same limit.
+    fn register(&self, address: IpAddr) -> bool {
+        let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+        attempts.retain(|_, (_, last)| last.elapsed() < Self::WAIT);
+        if attempts.len() >= Self::MAX_ADDRESSES {
+            return false;
+        }
+        let (count, last) = attempts
+            .entry(network(address))
+            .or_insert((0, Instant::now()));
+        if *count >= Self::MAX_ATTEMPTS {
+            return false;
+        }
+        *count += 1;
+        *last = Instant::now();
+        true
+    }
+
+    async fn check(&self, address: IpAddr, password: String) -> Result<(), Refusal> {
+        let hash = self.password.clone().ok_or(Refusal::NoPassword)?;
+        if !self.register(address) {
+            return Err(Refusal::TooManyAttempts);
+        }
+        let _permit = self.checking.acquire().await;
+        let is_correct = tokio::task::spawn_blocking(move || hash.matches(&password)).await;
+        if !is_correct.unwrap_or(false) {
+            return Err(Refusal::WrongPassword);
+        }
+        let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+        attempts.remove(&network(address));
+        Ok(())
+    }
+
+    /// Gives the secret number of a new session.
+    pub async fn log_in(&self, address: IpAddr, password: String) -> Result<String, Refusal> {
+        self.check(address, password).await?;
+        self.sessions.create().map_err(|_| Refusal::WrongPassword)
+    }
+
+    pub fn has_session(&self, token: &str) -> bool {
+        self.sessions.is_valid(token)
+    }
+
+    pub fn log_out(&self, token: &str) {
+        self.sessions.take(token);
+    }
+
+    /// Gives a secret number that permits one update.
+    pub async fn permit_update(
+        &self,
+        address: IpAddr,
+        password: String,
+    ) -> Result<String, Refusal> {
+        self.check(address, password).await?;
+        self.updates.create().map_err(|_| Refusal::WrongPassword)
+    }
+
+    pub fn take_update_permit(&self, token: &str) -> bool {
+        self.updates.take(token)
+    }
+}
+
+/// One user can have all IPv6 addresses with the same first 64 bits.
+fn network(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V6(v6) => Ipv6Addr::from_bits(v6.to_bits() & !u128::from(u64::MAX)).into(),
+        v4 => v4,
+    }
+}
+
+/// Address of the browser.
+#[derive(Clone, Copy)]
+pub struct Peer(pub IpAddr);
+
+impl Connected<IncomingStream<'_, TcpListener>> for Peer {
+    fn connect_info(stream: IncomingStream<'_, TcpListener>) -> Self {
+        Self(stream.remote_addr().ip())
+    }
+}
+
+impl Connected<IncomingStream<'_, TlsListener>> for Peer {
+    fn connect_info(stream: IncomingStream<'_, TlsListener>) -> Self {
+        Self(stream.remote_addr().ip())
+    }
+}
+
+/// An encrypted connection. The permit limits the number of connections.
+pub struct Connection {
+    stream: TlsStream<TcpStream>,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl AsyncRead for Connection {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(context, buffer)
+    }
+}
+
+impl AsyncWrite for Connection {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(context, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(context)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(context)
+    }
+}
+
+/// Opens the port for IPv4 and, if the computer has it, for IPv6.
+pub fn bind(port: u16) -> Result<Vec<std::net::TcpListener>, Error> {
+    let open = |address: SocketAddr| -> io::Result<std::net::TcpListener> {
+        let socket = Socket::new(Domain::for_address(address), Type::STREAM, None)?;
+        if address.is_ipv6() {
+            socket.set_only_v6(true)?;
+        }
+        // The port is free immediately after a restart. On Windows, this is always so, and the
+        // option has a different function.
+        #[cfg(unix)]
+        socket.set_reuse_address(true)?;
+        socket.set_nonblocking(true)?;
+        socket.bind(&address.into())?;
+        socket.listen(128)?;
+        Ok(socket.into())
+    };
+    let first = open((Ipv4Addr::UNSPECIFIED, port).into())
+        .map_err(|error| format!("port {port} for the remote access: {error}"))?;
+    let port = first.local_addr()?.port();
+    let second = open((Ipv6Addr::UNSPECIFIED, port).into());
+    Ok(std::iter::once(first).chain(second).collect())
+}
+
+/// Accepts encrypted connections. A slow browser does not stop the others.
+pub struct TlsListener {
+    address: SocketAddr,
+    connections: mpsc::Receiver<(Connection, SocketAddr)>,
+}
+
+impl TlsListener {
+    pub fn new(
+        listeners: Vec<std::net::TcpListener>,
+        config: Arc<ServerConfig>,
+    ) -> io::Result<Self> {
+        const MAX_CONNECTIONS: usize = 200;
+        let address = listeners
+            .first()
+            .ok_or(io::ErrorKind::InvalidInput)?
+            .local_addr()?;
+        let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        let (sender, connections) = mpsc::channel(1);
+        for listener in listeners {
+            let listener = TcpListener::from_std(listener)?;
+            let acceptor = TlsAcceptor::from(Arc::clone(&config));
+            tokio::spawn(accept_all(
+                listener,
+                acceptor,
+                Arc::clone(&permits),
+                sender.clone(),
+            ));
+        }
+        Ok(Self {
+            address,
+            connections,
+        })
+    }
+}
+
+async fn accept_all(
+    listener: TcpListener,
+    acceptor: TlsAcceptor,
+    permits: Arc<Semaphore>,
+    sender: mpsc::Sender<(Connection, SocketAddr)>,
+) {
+    const HANDSHAKE: Duration = Duration::from_secs(10);
+    while let Ok(permit) = Arc::clone(&permits).acquire_owned().await {
+        let (stream, address) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(_) => {
+                // For example, there are too many open files.
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+        };
+        // Each audio packet must go immediately.
+        let _ = stream.set_nodelay(true);
+        let (acceptor, sender) = (acceptor.clone(), sender.clone());
+        tokio::spawn(async move {
+            let handshake = tokio::time::timeout(HANDSHAKE, acceptor.accept(stream));
+            if let Ok(Ok(stream)) = handshake.await {
+                let connection = Connection {
+                    stream,
+                    _permit: permit,
+                };
+                let _ = sender.send((connection, address)).await;
+            }
+        });
+    }
+}
+
+impl Listener for TlsListener {
+    type Io = Connection;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Connection, SocketAddr) {
+        match self.connections.recv().await {
+            Some(connection) => connection,
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        Ok(self.address)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PASSWORD: &str = "correct password";
+
+    fn remote() -> Remote {
+        let mut remote = Remote::default();
+        remote.set_password(PASSWORD).unwrap();
+        remote
+    }
+
+    #[test]
+    fn remote_access_needs_a_password() {
+        let enabled = RemoteSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut without = Remote::default();
+        assert!(without.change(enabled.clone()).is_err());
+        assert_eq!(without, Remote::default());
+        assert!(without.set_password("too short").is_err());
+        let mut remote = remote();
+        remote.change(enabled.clone()).unwrap();
+        assert!(remote.settings.enabled);
+        // A certificate that the program cannot read must not stop the next start.
+        let missing = RemoteSettings {
+            certificate_file: Some("missing.pem".into()),
+            key_file: Some("missing.pem".into()),
+            ..enabled
+        };
+        assert!(remote.change(missing).is_err());
+        assert_eq!(remote.settings.certificate_file, None);
+    }
+
+    #[test]
+    fn web_page_gets_no_secrets() {
+        let remote = remote();
+        let text = serde_json::to_string(&remote.status()).unwrap();
+        assert!(
+            !text.contains("hash") && !text.contains("PRIVATE"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sessions_need_the_correct_password() {
+        let access = Access::new(remote().password);
+        let [good, bad]: [IpAddr; 2] = ["192.0.2.1", "192.0.2.2"].map(|a| a.parse().unwrap());
+        let token = access.log_in(good, PASSWORD.to_owned()).await.unwrap();
+        assert!(access.has_session(&token));
+        // A session is no permission for an update.
+        assert!(!access.take_update_permit(&token));
+        assert!(!access.has_session("0"));
+        access.log_out(&token);
+        assert!(!access.has_session(&token));
+
+        for _ in 0..Access::MAX_ATTEMPTS {
+            let result = access.log_in(bad, "wrong".to_owned()).await;
+            assert_eq!(result, Err(Refusal::WrongPassword));
+        }
+        let result = access.log_in(bad, PASSWORD.to_owned()).await;
+        assert_eq!(result, Err(Refusal::TooManyAttempts));
+        // Other addresses still have access.
+        let permit = access.permit_update(good, PASSWORD.to_owned()).await;
+        let permit = permit.unwrap();
+        assert!(access.take_update_permit(&permit));
+        assert!(!access.take_update_permit(&permit), "it is valid one time");
+    }
+
+    #[test]
+    fn addresses_of_one_network_have_one_limit() {
+        let [a, b, c]: [IpAddr; 3] = ["2001:db8::1", "2001:db8::2:3", "2001:db8:0:1::1"]
+            .map(|address| network(address.parse().unwrap()));
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        let mapped: IpAddr = "::ffff:192.0.2.1".parse().unwrap();
+        assert_eq!(network(mapped), "192.0.2.1".parse::<IpAddr>().unwrap());
+    }
+}

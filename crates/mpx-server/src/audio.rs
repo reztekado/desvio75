@@ -1,0 +1,269 @@
+//! Audio for listening: for the audio output of this computer and for the browsers.
+
+use crate::display::Stream;
+use crate::flac::FlacEncoder;
+use mpx_dsp::resample::Resampler;
+use mpx_input::Error;
+use mpx_meter::MonitorConfig;
+use opusic_c::{Application, Bitrate, Channels, Encoder as OpusEncoder, SampleRate};
+use serde::{Deserialize, Serialize};
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+
+/// Sample rate of the audio for the browsers.
+const STREAM_RATE: u32 = 48_000;
+/// Frames in one packet: 40 ms.
+pub const PACKET_FRAMES: usize = 1920;
+
+/// Level of the audio since the last report.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct AudioStatus {
+    /// Peak in dBFS at the highest volume.
+    pub peak_db: f64,
+    /// True if the peaks are too high for the output at the current volume.
+    pub is_clipped: bool,
+}
+
+/// Changes deviations in Hz to audio samples with the sample rate of an output.
+pub struct AudioConverter {
+    rate: u32,
+    filters: Option<[Resampler; 2]>,
+    /// Changes a deviation in Hz to the range from -1 to +1.
+    scale: f32,
+    /// Highest value since the last report.
+    peak: f32,
+}
+
+impl AudioConverter {
+    /// `full_scale` is the deviation in Hz for 0 dBFS.
+    pub fn new(rate: u32, full_scale: f64) -> Self {
+        Self {
+            rate,
+            filters: None,
+            scale: (1.0 / full_scale) as f32,
+            peak: 0.0,
+        }
+    }
+
+    pub fn set_full_scale(&mut self, full_scale: f64) {
+        self.scale = (1.0 / full_scale) as f32;
+    }
+
+    /// Level since the last call. `volume` is the gain after this converter.
+    pub fn take_status(&mut self, volume: f32) -> AudioStatus {
+        let peak = std::mem::take(&mut self.peak);
+        AudioStatus {
+            peak_db: 20.0 * f64::from(peak.max(1e-6)).log10(),
+            is_clipped: peak * volume > 1.0,
+        }
+    }
+
+    /// `None` if the sample rate is not possible.
+    pub fn process(&mut self, audio: [&[f32]; 2], sample_rate: f64) -> Option<Vec<[f32; 2]>> {
+        if self.filters.is_none() {
+            self.filters = resampler(sample_rate, self.rate).map(|filter| [filter.clone(), filter]);
+        }
+        let filters = self.filters.as_mut()?;
+        let mut output = [Vec::new(), Vec::new()];
+        for ((filter, input), output) in filters.iter_mut().zip(audio).zip(&mut output) {
+            filter.process(input, output);
+        }
+        let highest = |peak: f32, x: &f32| peak.max(x.abs());
+        let peak = output.iter().flatten().fold(0.0, highest) * self.scale;
+        self.peak = self.peak.max(peak);
+        let frames = output[0].iter().zip(&output[1]);
+        Some(
+            frames
+                .map(|(&l, &r)| [l * self.scale, r * self.scale])
+                .collect(),
+        )
+    }
+}
+
+/// Changes the audio to the sample rate of the output.
+fn resampler(input_rate: f64, output_rate: u32) -> Option<Resampler> {
+    /// End of the flat range, relative to a low output rate.
+    const PASS: f64 = 0.45;
+    let pass = MonitorConfig::FULL_BANDWIDTH.min(PASS * f64::from(output_rate));
+    Resampler::new(input_rate as u32, output_rate, pass)
+}
+
+/// Format of the audio for a browser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioFormat {
+    #[serde(rename = "opus_64")]
+    Opus64,
+    #[serde(rename = "opus_128")]
+    Opus128,
+    #[serde(rename = "opus_256")]
+    Opus256,
+    /// 16 bits, without loss.
+    Flac,
+}
+
+/// Message with the audio of 40 ms.
+///
+/// It has the number of the stream as a 32-bit value, four bytes without a function, the signal
+/// time of the first sample as a 64-bit value, and the data of the encoder.
+pub struct AudioPacket {
+    pub format: AudioFormat,
+    pub bytes: Vec<u8>,
+}
+
+enum Encoder {
+    Opus(OpusEncoder),
+    Flac(FlacEncoder),
+}
+
+impl Encoder {
+    fn new(format: AudioFormat) -> Result<Self, Error> {
+        let kilobits = match format {
+            AudioFormat::Opus64 => 64,
+            AudioFormat::Opus128 => 128,
+            AudioFormat::Opus256 => 256,
+            AudioFormat::Flac => return Ok(Self::Flac(FlacEncoder::default())),
+        };
+        let failed = |error| format!("Opus encoder: {error:?}");
+        let mut encoder =
+            OpusEncoder::new(Channels::Stereo, SampleRate::Hz48000, Application::Audio)
+                .map_err(failed)?;
+        encoder
+            .set_bitrate(Bitrate::Value(kilobits * 1000))
+            .map_err(failed)?;
+        Ok(Self::Opus(encoder))
+    }
+
+    /// Adds the data of one packet to `output`.
+    fn encode(&mut self, frames: &[[f32; 2]], output: &mut Vec<u8>) -> Result<(), Error> {
+        /// Highest length in RFC 6716 for 40 ms.
+        const MAX_OPUS: usize = 2 * 1275 + 7;
+        match self {
+            Self::Opus(encoder) => {
+                let start = output.len();
+                output.resize(start + MAX_OPUS, 0);
+                let length = encoder
+                    .encode_float_to_slice(frames.as_flattened(), &mut output[start..])
+                    .map_err(|error| format!("Opus encoder: {error:?}"))?;
+                output.truncate(start + length);
+            }
+            Self::Flac(encoder) => {
+                let sample = |x: f32| (x * 32767.0).round() as i32;
+                let samples: Vec<[i32; 2]> = frames.iter().map(|f| f.map(sample)).collect();
+                encoder.encode(&samples, output);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Makes packets in all formats that the browsers need.
+pub struct AudioStreamer {
+    converter: AudioConverter,
+    encoders: HashMap<AudioFormat, Encoder>,
+    waiting: Vec<[f32; 2]>,
+}
+
+impl AudioStreamer {
+    pub fn new(full_scale: f64) -> Self {
+        Self {
+            converter: AudioConverter::new(STREAM_RATE, full_scale),
+            encoders: HashMap::new(),
+            waiting: Vec::new(),
+        }
+    }
+
+    pub fn converter(&mut self) -> &mut AudioConverter {
+        &mut self.converter
+    }
+
+    /// Adds L and R, which are deviations in Hz.
+    pub fn add(&mut self, audio: [&[f32]; 2], sample_rate: f64) {
+        let frames = self.converter.process(audio, sample_rate).into_iter();
+        let limited = frames.flatten().map(|f| f.map(|x| x.clamp(-1.0, 1.0)));
+        self.waiting.extend(limited);
+    }
+
+    /// Complete packets. `clock` is the signal time of the last sample that was added.
+    pub fn take_packets(
+        &mut self,
+        formats: &HashSet<AudioFormat>,
+        clock: f64,
+    ) -> Result<Vec<AudioPacket>, Error> {
+        self.encoders.retain(|format, _| formats.contains(format));
+        for &format in formats {
+            if let Entry::Vacant(entry) = self.encoders.entry(format) {
+                entry.insert(Encoder::new(format)?);
+            }
+        }
+        let start = clock - self.waiting.len() as f64 / f64::from(STREAM_RATE);
+        let (blocks, rest) = self.waiting.as_chunks::<PACKET_FRAMES>();
+        let mut packets = Vec::new();
+        for (n, block) in blocks.iter().enumerate() {
+            let time = start + (n * PACKET_FRAMES) as f64 / f64::from(STREAM_RATE);
+            for (&format, encoder) in &mut self.encoders {
+                let mut bytes = Vec::with_capacity(4096);
+                bytes.extend((Stream::Listen as u8 as f32).to_le_bytes());
+                bytes.extend([0; 4]);
+                bytes.extend(time.to_le_bytes());
+                encoder.encode(block, &mut bytes)?;
+                packets.push(AudioPacket { format, bytes });
+            }
+        }
+        self.waiting = rest.to_vec();
+        Ok(packets)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mpx_dsp::tone::measure_tone;
+    use std::f64::consts::TAU;
+
+    #[test]
+    fn all_usual_sample_rates_have_the_correct_level() {
+        const INPUT: f64 = 75e3;
+        let tone: Vec<f32> = (0..INPUT as usize / 2)
+            .map(|n| (TAU * 1e3 / INPUT * n as f64).sin() as f32)
+            .collect();
+        for rate in [
+            16_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 384_000,
+        ] {
+            let mut output = Vec::new();
+            let mut filter = resampler(INPUT, rate).unwrap();
+            filter.process(&tone, &mut output);
+            let expected = f64::from(rate) / 2.0;
+            assert!((output.len() as f64 - expected).abs() < 0.01 * expected);
+            let (amplitude, _) = measure_tone(&output[1000..], 1e3, f64::from(rate));
+            assert!((amplitude - 1.0).abs() < 1e-3, "{rate} Hz: {amplitude}");
+        }
+    }
+
+    #[test]
+    fn packets_have_the_time_of_their_first_sample() {
+        const RATE: f64 = 75e3;
+        const BLOCK: usize = 3750;
+        let mut streamer = AudioStreamer::new(75e3);
+        let formats = HashSet::from([AudioFormat::Opus128, AudioFormat::Flac]);
+        let mut times = HashMap::<AudioFormat, Vec<f64>>::new();
+        for n in 1..=100 {
+            streamer.add([&[0.0; BLOCK]; 2], RATE);
+            let clock = 1000.0 + (n * BLOCK) as f64 / RATE;
+            for packet in streamer.take_packets(&formats, clock).unwrap() {
+                assert_eq!(packet.bytes[..4], 9f32.to_le_bytes());
+                let time = f64::from_le_bytes(packet.bytes[8..16].try_into().unwrap());
+                times.entry(packet.format).or_default().push(time);
+            }
+        }
+        for times in times.values() {
+            assert!(times.len() >= 124);
+            for (n, time) in times.iter().enumerate() {
+                assert!(
+                    (time - 1000.0 - 0.04 * n as f64).abs() < 2e-3,
+                    "{n}: {time}"
+                );
+            }
+        }
+    }
+}

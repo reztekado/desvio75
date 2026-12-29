@@ -31,6 +31,8 @@ pub enum Stream {
     Audio = 7,
     /// Test of the receiver: see [`crate::receiver::ReceiverMeter`].
     Receiver = 8,
+    /// Audio for the browser: see [`crate::audio::AudioPacket`].
+    Listen = 9,
 }
 
 /// Signal for the spectrum and the scope.

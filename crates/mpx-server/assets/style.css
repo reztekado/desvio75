@@ -341,3 +341,9 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
   .station .row.small { font-size: 11px; gap: 3px; }
   .station .clock { flex: 5; white-space: normal; text-align: center; line-height: 1.2; }
 }
+
+form.settings .card .actions { position: static; padding: 12px 0 0; background: none; }
+.login { display: grid; place-items: center; min-height: 100vh; }
+.login form { width: min(360px, 90vw); display: grid; gap: 14px; padding: 24px; }
+.login h1 { margin: 0; font-size: 20px; }
+.login label { display: grid; gap: 6px; }

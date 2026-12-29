@@ -1,0 +1,103 @@
+# Access from other computers
+
+You can operate the program on one computer (with the dongle and the antenna) and open its page on a
+different computer, also over the internet.
+
+## Switch on the access
+
+1. Stop the program. On the computer with the dongle, type:
+
+   ```bash
+   ./mpx remote
+   ```
+
+   Type a password with 12 characters or more. The command makes a certificate and switches on the access.
+2. Start the program: `./mpx`. It shows the port (8074) and the SHA-256 value of the certificate.
+3. Open the port in the firewall of the computer. On Fedora:
+
+   ```bash
+   sudo firewall-cmd --permanent --add-port=8074/tcp
+   ```
+
+   ```bash
+   sudo firewall-cmd --reload
+   ```
+
+4. For access from the internet, forward the TCP port 8074 in your router to this computer.
+5. On the other computer, open `https://<address>:8074/`. The address must start with `https`.
+
+At the first visit, the browser shows a warning, because it does not know the certificate. Compare the SHA-256
+value in the browser with the value in the terminal. If they are the same, continue. With a domain name, you
+can use your own certificate: type the two PEM files in the screen *Remote*. After a renewal of the certificate,
+start the program again.
+
+`./mpx remote --port 443` uses a different port, `./mpx remote` changes the password, and
+`./mpx remote --off` switches off the access.
+
+## Protection
+
+- The connection uses TLS 1.3. All data go through one port.
+- After five wrong passwords, an address must wait for one minute.
+- The settings file has the key of the certificate and a hash value of the password, but not the password. Do not
+  give this file to other persons.
+- A person with the password can use all functions, and can also replace the program. Use a long password that you
+  use nowhere else.
+- The page on the same computer (port 8073) needs no password, but an update always needs it.
+- A VPN or an SSH tunnel is safer than an open port, because attackers cannot see the program:
+
+  ```bash
+  ssh -L 8073:127.0.0.1:8073 user@computer
+  ```
+
+  Then open `http://127.0.0.1:8073/`.
+
+## Audio in the browser
+
+Beside *Listen*, select where you hear the audio:
+
+| Selection | Function | Data rate |
+|---|---|---|
+| Speaker | The audio output of the computer with the program | – |
+| Opus 64, 128, 256 | This browser, with a small loss | 64, 128 or 256 kbit/s |
+| FLAC | This browser, without loss: 48 kHz, 16 bits | Up to 1.6 Mbit/s |
+
+This selection and the buffer are different for each browser. The audio needs a new version of Chrome, Edge, Firefox
+or Safari. A format that the browser cannot play has the text *not in this browser*.
+
+**Time of the readings:** each audio packet and each reading have the time of the signal. The page keeps the readings
+until you hear the audio of the same time. The difference is less than 0.1 s with all buffers. When you change the
+frequency, the page removes the old audio immediately. Bluetooth headphones can add a delay that the browser does
+not know.
+
+**Buffer:** the last line of the page shows the audio that waits in the browser. *Automatic* starts with 0.5 s and
+uses two times the value after each interruption, up to 10 s. In the screen *Remote*, you can select a constant value.
+The screen also shows the number of interruptions and the delay of the readings.
+
+The clock of the dongle and the clock of your sound card are different. If the buffer goes too far from its target, the
+page changes the speed by 0.2% for a short time. Before and after that, it plays the FLAC samples without a change.
+
+## Data rate
+
+The curves need much more data than the audio. *Monitor* needs approximately 7 Mbit/s with 10 curves in each second,
+and 3.6 Mbit/s with 5, which is the standard value for other computers. *Overview* has no curves and needs 0.4 Mbit/s.
+Change the number in the screen *Remote*. If the connection is too slow, the program first leaves out curves, thus
+the audio continues.
+
+## Update of the program
+
+In the screen *Remote*, select the new program file (`mpx` or `mpx.exe`, not the archive), type the password and click
+*Check and install*. The program does these steps:
+
+1. It compares the type of the file: Linux or Windows, processor type and number of bits.
+2. It starts the new version for a test. The test finds missing libraries, reads your settings and the certificate, and
+   measures all test signals. The measurements of the old version continue at this time.
+3. It gives the old file the name `mpx-old`, and puts the new file in its place.
+4. It stops, closes the dongle and starts the new version with the same options. The page opens again. On other
+   computers, it asks for the password.
+
+If a check finds an error, the page shows the reason and the old version continues. If the new version cannot start, for
+example because its port is not free, the old version comes back automatically.
+
+The program must have permission to write into its directory. It cannot know who made the file. Thus use only files from
+a source that you trust. A version from before this function cannot be installed in this way, because you could not
+update it again.

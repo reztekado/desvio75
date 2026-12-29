@@ -59,7 +59,7 @@ jobs:
     env:
       NAME: mpx-fedora-${{ matrix.release }}
     steps:
-      - run: dnf -y install git-core gcc alsa-lib-devel pipewire-devel clang-devel cargo rust rustfmt clippy tar gzip gh
+      - run: dnf -y install git-core gcc alsa-lib-devel pipewire-devel clang-devel cmake cargo rust rustfmt clippy tar gzip gh
       - uses: actions/checkout@v7
         with:
           persist-credentials: false

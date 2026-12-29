@@ -1,10 +1,16 @@
 //! Tests the web server and the measurement thread with the simulated station.
 
 use mpx_dsp::{Kernels, SimdLevel};
+use mpx_server::Remote;
 use mpx_server::{Server, Settings, SourceKind, Storage};
 use mpx_sim::{FmConfig, FmGenerator, Preset};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
@@ -16,6 +22,8 @@ const LIMIT: Duration = Duration::from_secs(20);
 /// A server that stops when this value is dropped.
 struct TestServer {
     url: String,
+    /// Port with encrypted connections.
+    remote_port: Option<u16>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -27,8 +35,10 @@ fn settings_file(name: &str) -> PathBuf {
 impl TestServer {
     /// Each test has its own settings file.
     fn start(name: &str) -> Self {
-        let server = Server::bind(0).unwrap();
-        let url = server.url();
+        Self::start_with(name, Remote::default())
+    }
+
+    fn start_with(name: &str, remote: Remote) -> Self {
         let path = settings_file(name);
         let _ = std::fs::remove_file(&path);
         let mut storage = Storage::open(path).unwrap();
@@ -37,6 +47,10 @@ impl TestServer {
             frequency_mhz: 104.5,
             ..Default::default()
         };
+        storage.contents.remote = remote;
+        let server = Server::bind(0, &storage.contents.remote).unwrap();
+        let url = server.url();
+        let remote_port = server.remote().map(|(port, _)| port);
         let kernels = Kernels::for_level(SimdLevel::highest()).unwrap();
         let (stop, stopped) = oneshot::channel();
         let thread = thread::spawn(move || {
@@ -45,6 +59,7 @@ impl TestServer {
         });
         Self {
             url,
+            remote_port,
             stop: Some(stop),
             thread: Some(thread),
         }
@@ -75,7 +90,10 @@ fn connect(url: &str, origin: &str) -> Option<WebSocket<TcpStream>> {
 }
 
 /// Reads messages until `accept` gives a result.
-fn wait<T>(socket: &mut WebSocket<TcpStream>, mut accept: impl FnMut(&Message) -> Option<T>) -> T {
+fn wait<T, S: Read + Write>(
+    socket: &mut WebSocket<S>,
+    mut accept: impl FnMut(&Message) -> Option<T>,
+) -> T {
     let start = Instant::now();
     while start.elapsed() < LIMIT {
         if let Some(result) = accept(&socket.read().unwrap()) {
@@ -102,7 +120,7 @@ fn display_receives_measurements_and_curves() {
     });
     assert_eq!(state["settings"]["frequency_mhz"], 104.5);
 
-    let request = r#"{"subscribe": ["rf", "spectrum", "scope", "vector", "mask"]}"#;
+    let request = r#"{"subscribe": {"streams": ["rf", "spectrum", "scope", "vector", "mask"]}}"#;
     socket.send(Message::text(request)).unwrap();
     let mut missing: Vec<u8> = (1..=5).collect();
     wait(&mut socket, |message| {
@@ -199,7 +217,7 @@ fn receiver_can_be_tested_on_the_web_page() {
     let server = TestServer::start("receiver");
     let mut socket = connect(&server.url, server.url.trim_end_matches('/')).unwrap();
     socket
-        .send(Message::text(r#"{"subscribe": ["receiver"]}"#))
+        .send(Message::text(r#"{"subscribe": {"streams": ["receiver"]}}"#))
         .unwrap();
     let report = wait(&mut socket, |m| {
         json(m, "report").filter(|r| r["receiver"].is_object())
@@ -225,6 +243,113 @@ fn receiver_can_be_tested_on_the_web_page() {
         assert!(state["tests"][test][value].is_number(), "{state}");
     }
     wait(&mut socket, |m| json(m, "report"));
+}
+
+/// Connects to the port with encrypted connections. The client accepts only the correct certificate.
+fn connect_tls(port: u16, remote: &Remote) -> StreamOwned<ClientConnection, TcpStream> {
+    let stored = serde_json::to_value(remote).unwrap();
+    let pem = stored["identity"]["certificate"].as_str().unwrap();
+    let mut roots = RootCertStore::empty();
+    let certificate = CertificateDer::from_pem_slice(pem.as_bytes()).unwrap();
+    roots.add(certificate).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let name = ServerName::try_from("localhost").unwrap();
+    let client = ClientConnection::new(Arc::new(config), name).unwrap();
+    let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(LIMIT)).unwrap();
+    StreamOwned::new(client, stream)
+}
+
+/// The password protects the access from other computers, and the audio has the time of the readings.
+#[test]
+fn other_computers_need_the_password() {
+    const PASSWORD: &str = "correct password";
+    let mut remote = Remote::default();
+    remote.set_password(PASSWORD).unwrap();
+    remote.settings.enabled = true;
+    remote.settings.port = 0;
+    let server = TestServer::start_with("remote", remote.clone());
+    let port = server.remote_port.unwrap();
+    let origin = format!("https://localhost:{port}");
+    let request = |line: &str, headers: &str, body: &str| {
+        let mut stream = connect_tls(port, &remote);
+        let length = body.len();
+        write!(
+            stream,
+            "{line} HTTP/1.1\r\nHost: localhost:{port}\r\n{headers}Content-Length: {length}\r\n\
+             Connection: close\r\n\r\n{body}"
+        )
+        .unwrap();
+        let mut answer = String::new();
+        // Some servers close the connection without the last message of the encryption.
+        let _ = stream.read_to_string(&mut answer);
+        answer
+    };
+    let has_status = |answer: &str, status: u16| {
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{answer}"
+        );
+    };
+
+    assert!(request("GET /", "", "").contains("/login.js"));
+    for path in ["/app.js", "/instance", "/ws"] {
+        has_status(&request(&format!("GET {path}"), "", ""), 401);
+    }
+    for path in ["/restart", "/update/permit"] {
+        has_status(&request(&format!("POST {path}"), "", "{}"), 401);
+    }
+    let login = |password: &str, headers: &str| {
+        let body = serde_json::json!({ "password": password }).to_string();
+        request("POST /login", headers, &body)
+    };
+    has_status(&login("wrong password", ""), 401);
+    has_status(&login(PASSWORD, "Origin: https://example.com\r\n"), 403);
+    let answer = login(PASSWORD, &format!("Origin: {origin}\r\n"));
+    has_status(&answer, 200);
+    let (_, cookie) = answer.split_once("set-cookie: ").unwrap();
+    assert!(cookie.contains("HttpOnly; Secure; SameSite=Strict"));
+    let cookie = cookie.split(';').next().unwrap();
+    let headers = format!("Cookie: {cookie}\r\n");
+    assert!(request("GET /", &headers, "").contains("/app.js"));
+
+    let mut upgrade = format!("wss://localhost:{port}/ws")
+        .into_client_request()
+        .unwrap();
+    upgrade
+        .headers_mut()
+        .insert("Origin", origin.parse().unwrap());
+    upgrade
+        .headers_mut()
+        .insert("Cookie", cookie.parse().unwrap());
+    let (mut socket, _) = tungstenite::client(upgrade, connect_tls(port, &remote))
+        .ok()
+        .unwrap();
+    let state = wait(&mut socket, |m| json(m, "state"));
+    assert_eq!(state["remote"]["has_password"], true);
+    assert!(!state.to_string().contains("PRIVATE"));
+    socket
+        .send(Message::text(r#"{"subscribe": {"audio": "flac"}}"#))
+        .unwrap();
+    let time = wait(&mut socket, |message| {
+        let Message::Binary(bytes) = message else {
+            return None;
+        };
+        // A FLAC frame starts with these bits.
+        assert_eq!(bytes[16..18], [0xFF, 0xF8]);
+        Some(f64::from_le_bytes(bytes[8..16].try_into().unwrap()))
+    });
+    let report = wait(&mut socket, |m| json(m, "report"));
+    let clock = report["clock"].as_f64().unwrap();
+    assert!((clock - time).abs() < 0.3, "{clock} {time}");
+
+    has_status(&request("POST /logout", &headers, ""), 200);
+    has_status(&request("GET /instance", &headers, ""), 401);
 }
 
 /// A file comes to its end, and the last results stay.

@@ -8,8 +8,9 @@ The program shows an address, usually `http://127.0.0.1:8073/`. It does not open
 address yourself. The measurements operate in the program, and the web page only shows the results. You can
 close and open the page at any time. Press Q in the terminal to stop the program. Ctrl+C also stops it.
 
-Only this computer has access to the display. The web server uses the address 127.0.0.1 and rejects
-requests from web pages of the internet.
+Without a different setting, only this computer has access to the display: the web server uses the address
+127.0.0.1 and rejects requests from web pages of the internet. For access from other computers, audio in the
+browser and updates, see [remote.md](remote.md).
 
 | Option | Function |
 |---|---|
@@ -45,6 +46,7 @@ frequency.
 | Receiver | Load of the converter, quality of the measurement location, and processor |
 | Dongle | Tests of the dongle, its USB connection and its signal |
 | Calibration | Clock error (ppm) and input level in dBµV. See [calibration.md](calibration.md) |
+| Remote | Audio in the browser, access from other computers, and update of the program. See [remote.md](remote.md) |
 | Settings | Source, receiver, measurement, audio output, sound card and file, with an explanation of each setting |
 
 In the spectrum, scope and mask diagrams, a click sets a marker. Two markers show the difference. A

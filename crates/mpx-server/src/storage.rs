@@ -2,6 +2,7 @@
 //! settings can be together on a USB flash drive.
 
 use crate::display::View;
+use crate::remote::Remote;
 use crate::settings::Settings;
 use mpx_input::{Error, Profile};
 use serde::de::DeserializeOwned;
@@ -28,6 +29,7 @@ pub struct Contents {
     pub view: View,
     /// Data of the web page, for example the stored frequencies. Only the web page uses them.
     pub preferences: Map<String, Value>,
+    pub remote: Remote,
 }
 
 /// Reads the file at the start and writes it after each change.
@@ -49,6 +51,15 @@ impl Storage {
     /// The settings file in the directory of the program.
     pub fn default_path() -> Result<PathBuf, Error> {
         Ok(std::env::current_exe()?.with_file_name(FILE_NAME))
+    }
+
+    /// Finds errors in a file without a change. A file that does not exist is not an error.
+    pub fn check(path: &Path) -> Result<(), Error> {
+        match fs::read_to_string(path) {
+            Ok(text) => parse(&text)?.remote.check(),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Reads the file. If it does not exist, uses the settings of earlier versions of this
@@ -90,6 +101,21 @@ impl Storage {
             let _ = writer.texts.send(text);
         }
         Ok(())
+    }
+
+    /// Waits until the last change is in the file.
+    pub fn close(mut self) -> Result<(), Error> {
+        let Some(Writer {
+            texts,
+            thread,
+            results,
+        }) = self.writer.take()
+        else {
+            return Ok(());
+        };
+        drop(texts);
+        let _ = thread.join();
+        Ok(results.try_iter().last().unwrap_or(Ok(()))?)
     }
 
     /// Result of the last write operation. `None` if there is no new result.
@@ -145,7 +171,14 @@ fn last_text(first: String, new_texts: &Receiver<String>) -> String {
 /// Replaces the file only when the new one is complete.
 fn write(path: &Path, text: &str) -> std::io::Result<()> {
     let temporary = path.with_extension("new");
-    let mut file = File::create(&temporary)?;
+    let mut options = File::options();
+    options.write(true).create(true).truncate(true);
+    // The file has the key of the remote access.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    // An old file can have different permissions.
+    let _ = fs::remove_file(&temporary);
+    let mut file = options.open(&temporary)?;
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     drop(file);

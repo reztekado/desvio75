@@ -1,14 +1,12 @@
 //! Audio output through the sound system of the computer: PipeWire on Linux and WASAPI on Windows.
 
+use crate::audio::{AudioConverter, AudioStatus};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{
     BufferSize, Device, FromSample, OutputCallbackInfo, SampleFormat, SizedSample, Stream,
     StreamConfig,
 };
-use mpx_dsp::resample::Resampler;
 use mpx_input::Error;
-use mpx_meter::MonitorConfig;
-use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -95,27 +93,12 @@ struct Shared {
     has_failed: AtomicBool,
 }
 
-/// Level of the audio since the last report.
-#[derive(Clone, Copy, Debug, Serialize)]
-pub struct AudioStatus {
-    /// Peak in dBFS at the highest volume.
-    pub peak_db: f64,
-    /// True if the peaks are too high for the output at the current volume.
-    pub is_clipped: bool,
-}
-
 /// An open audio output.
 pub struct Speaker {
     /// The output stops when this value is dropped.
     _stream: Stream,
     shared: Arc<Shared>,
-    /// Sample rate of the output. The sound system selects it.
-    rate: u32,
-    filters: Option<[Resampler; 2]>,
-    /// Changes a deviation in Hz to the range from -1 to +1.
-    scale: f32,
-    /// Highest value since the last report.
-    peak: f32,
+    converter: AudioConverter,
 }
 
 impl Speaker {
@@ -172,10 +155,7 @@ impl Speaker {
         let speaker = Self {
             _stream: stream,
             shared,
-            rate,
-            filters: None,
-            scale: (1.0 / full_scale) as f32,
-            peak: 0.0,
+            converter: AudioConverter::new(rate, full_scale),
         };
         speaker.set_volume(volume);
         Ok(speaker)
@@ -188,53 +168,29 @@ impl Speaker {
     }
 
     pub fn set_full_scale(&mut self, full_scale: f64) {
-        self.scale = (1.0 / full_scale) as f32;
+        self.converter.set_full_scale(full_scale);
     }
 
     /// Level since the last call.
     pub fn take_status(&mut self) -> AudioStatus {
-        let peak = std::mem::take(&mut self.peak);
         let volume = f32::from_bits(self.shared.volume.load(Ordering::Relaxed));
-        AudioStatus {
-            peak_db: 20.0 * f64::from(peak.max(1e-6)).log10(),
-            is_clipped: peak * volume > 1.0,
-        }
+        self.converter.take_status(volume)
     }
 
     /// Plays L and R, which are deviations in Hz.
     pub fn play(&mut self, audio: [&[f32]; 2], sample_rate: f64) {
-        if self.filters.is_none() {
-            self.filters = resampler(sample_rate, self.rate).map(|filter| [filter.clone(), filter]);
-        }
-        let Some([left, right]) = &mut self.filters else {
+        let Some(frames) = self.converter.process(audio, sample_rate) else {
             self.shared.has_failed.store(true, Ordering::Relaxed);
             return;
         };
-        let mut output = [Vec::new(), Vec::new()];
-        left.process(audio[0], &mut output[0]);
-        right.process(audio[1], &mut output[1]);
-        let highest = |peak: f32, x: &f32| peak.max(x.abs());
-        let peak = output.iter().flatten().fold(0.0, highest) * self.scale;
-        self.peak = self.peak.max(peak);
-        let scale = self.scale;
-        let frames = output[0].iter().zip(&output[1]);
-        let frames = frames.map(|(&l, &r)| [l * scale, r * scale]);
         let mut queue = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
-        queue.push(frames);
+        queue.push(frames.into_iter());
     }
 
     /// True if the output does not operate, for example because it was disconnected.
     pub fn has_failed(&self) -> bool {
         self.shared.has_failed.load(Ordering::Relaxed)
     }
-}
-
-/// Changes the audio to the sample rate of the output.
-fn resampler(input_rate: f64, output_rate: u32) -> Option<Resampler> {
-    /// End of the flat range, relative to a low output rate.
-    const PASS: f64 = 0.45;
-    let pass = MonitorConfig::FULL_BANDWIDTH.min(PASS * f64::from(output_rate));
-    Resampler::new(input_rate as u32, output_rate, pass)
 }
 
 fn start<T>(
@@ -279,8 +235,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mpx_dsp::tone::measure_tone;
-    use std::f64::consts::TAU;
 
     const RATE: u32 = 48_000;
     const TARGET: usize = RATE as usize / 5;
@@ -328,23 +282,5 @@ mod tests {
         // Too much audio: the queue keeps only the newest part.
         queue.push(std::iter::repeat_n([0.25; 2], 2 * LIMIT * TARGET));
         assert_eq!(queue.frames.len(), TARGET);
-    }
-    #[test]
-    fn all_usual_sample_rates_have_the_correct_level() {
-        const INPUT: f64 = 75e3;
-        let tone: Vec<f32> = (0..INPUT as usize / 2)
-            .map(|n| (TAU * 1e3 / INPUT * n as f64).sin() as f32)
-            .collect();
-        for rate in [
-            16_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 384_000,
-        ] {
-            let mut output = Vec::new();
-            let mut filter = resampler(INPUT, rate).unwrap();
-            filter.process(&tone, &mut output);
-            let expected = f64::from(rate) / 2.0;
-            assert!((output.len() as f64 - expected).abs() < 0.01 * expected);
-            let (amplitude, _) = measure_tone(&output[1000..], 1e3, f64::from(rate));
-            assert!((amplitude - 1.0).abs() < 1e-3, "{rate} Hz: {amplitude}");
-        }
     }
 }

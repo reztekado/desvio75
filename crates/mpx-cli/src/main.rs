@@ -7,11 +7,12 @@ use mpx_dsp::frontend::{CHANNEL_RATE, INPUT_RATE};
 use mpx_dsp::{FrontEndConfig, Kernels, SimdLevel};
 use mpx_input::Error;
 use mpx_meter::{Analyzer, AnalyzerConfig, ScaConfig};
-use mpx_server::{DEFAULT_PORT, Server, Storage};
+use mpx_server::{CHECK_COMMAND, DEFAULT_PORT, Exit, Program, Server, Storage, version};
 use mpx_sim::calibrator::{Reading, Receiver};
 use mpx_sim::{FULL_DEVIATION, FmConfig, FmGenerator, Noise, PRESETS, Preset};
 use std::fs::File;
 use std::io::{BufWriter, IsTerminal, Write};
+use std::net::{Ipv4Addr, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -45,6 +46,24 @@ struct ServerArguments {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Set the password and switch on the access from other computers
+    Remote {
+        /// Switch off the access
+        #[arg(long)]
+        off: bool,
+        /// Port for other computers
+        #[arg(long)]
+        port: Option<u16>,
+        /// File with all settings [default: mpx-settings.json in the directory of the program]
+        #[arg(long)]
+        settings: Option<PathBuf>,
+    },
+    /// An older version uses this command before it starts this one
+    #[command(name = CHECK_COMMAND, hide = true)]
+    CheckUpdate {
+        #[arg(long)]
+        settings: PathBuf,
+    },
     /// Show the instruction sets of this CPU and the speed of each one
     Cpu,
     /// Send all calibrator signals through the receiver path and compare the results
@@ -85,21 +104,11 @@ enum Format {
     Cs8,
 }
 
-/// Version number, and the commit if the program was made by GitHub Actions.
-fn version() -> String {
-    let number = env!("CARGO_PKG_VERSION");
-    match option_env!("MPX_COMMIT") {
-        Some(commit) => format!("{number} ({commit})"),
-        None => number.to_owned(),
-    }
-}
-
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let is_server = cli.command.is_none();
     match run(cli) {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("Error: {error}");
             // A console window that was opened for this program closes at the end.
@@ -112,16 +121,40 @@ fn main() -> ExitCode {
     }
 }
 
-/// Returns false if a test found an incorrect result.
-fn run(cli: Cli) -> Result<bool, Error> {
+/// Result of a test.
+fn exit_code(passed: bool) -> ExitCode {
+    if passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn run(cli: Cli) -> Result<ExitCode, Error> {
     let Some(command) = cli.command else {
-        serve(cli.server, select_kernels(cli.simd)?)?;
-        return Ok(true);
+        return serve(cli.server, select_kernels(cli.simd)?);
     };
     match command {
+        Command::Remote {
+            off,
+            port,
+            settings,
+        } => {
+            set_remote_access(!off, port, settings_path(settings)?)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::CheckUpdate { settings } => {
+            println!("mpx {}", version());
+            Storage::check(&settings)?;
+            let passed = selftest(&Receiver::rtl_sdr(), select_kernels(cli.simd)?);
+            if !passed {
+                return Err("The measurements of this version are not correct.".into());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Cpu => {
             show_cpu();
-            Ok(true)
+            Ok(ExitCode::SUCCESS)
         }
         Command::Selftest {
             bandwidth,
@@ -140,7 +173,7 @@ fn run(cli: Cli) -> Result<bool, Error> {
                 bandwidth: 250e3,
                 seed: 1,
             });
-            Ok(selftest(&receiver, select_kernels(cli.simd)?))
+            Ok(exit_code(selftest(&receiver, select_kernels(cli.simd)?)))
         }
         Command::Simulate {
             preset,
@@ -167,29 +200,103 @@ fn run(cli: Cli) -> Result<bool, Error> {
                 mpx: preset.config(),
             };
             write_samples(&config, seconds, format, File::create(output)?)?;
-            Ok(true)
+            Ok(ExitCode::SUCCESS)
         }
     }
 }
 
 /// Operates the measurements and the web page until the user stops the program.
-fn serve(arguments: ServerArguments, kernels: Kernels) -> Result<(), Error> {
-    let path = match arguments.settings {
-        Some(path) => path,
-        None => Storage::default_path()?,
+fn settings_path(selected: Option<PathBuf>) -> Result<PathBuf, Error> {
+    selected.map_or_else(Storage::default_path, Ok)
+}
+
+fn serve(arguments: ServerArguments, kernels: Kernels) -> Result<ExitCode, Error> {
+    let program = Program::current()?;
+    let open = || -> Result<_, Error> {
+        let storage = Storage::open(settings_path(arguments.settings)?)?;
+        let server = Server::bind(arguments.port, &storage.contents.remote)?;
+        Ok((storage, server))
     };
-    let storage = Storage::open(path)?;
-    let server = Server::bind(arguments.port)?;
+    let (storage, server) = match (open(), Program::previous()) {
+        (Ok(ready), _) => ready,
+        (Err(error), Some(previous)) => {
+            eprintln!("The new version does not start: {error}\nThe old version starts again.");
+            program.replace(&previous)?;
+            return program.start(None);
+        }
+        (Err(error), None) => return Err(error),
+    };
+    println!("MPX analyzer {}", version());
     println!("Settings file: {}", storage.path().display());
     println!("Open this address in your browser: {}", server.url());
+    if let Some((port, fingerprint)) = server.remote() {
+        println!("From other computers: https://<address of this computer>:{port}/");
+        println!("SHA-256 of the certificate: {fingerprint}");
+    }
     let mut keys = Keys::open();
     println!(
         "Press {} to stop the program.",
         if keys.is_some() { "Q" } else { "Ctrl+C" }
     );
-    server.run(kernels, storage, stop_signal(keys.as_mut()))?;
-    println!("The program stopped.");
+    let exit = server.run(kernels, storage, stop_signal(keys.as_mut()))?;
+    // The terminal must have its normal mode for the next program.
+    drop(keys);
+    match exit {
+        Exit::Stop => {
+            println!("The program stopped.");
+            Ok(ExitCode::SUCCESS)
+        }
+        Exit::Restart { previous } => {
+            println!("The program starts again.");
+            match (program.start(previous.as_deref()), previous) {
+                (Err(error), Some(previous)) => {
+                    eprintln!("The new version does not start: {error}");
+                    program.replace(&previous)?;
+                    program.start(None)
+                }
+                (result, _) => result,
+            }
+        }
+    }
+}
+
+/// Changes the settings file. The program must not operate at the same time, because it would write
+/// its own settings into the file.
+fn set_remote_access(enabled: bool, port: Option<u16>, path: PathBuf) -> Result<(), Error> {
+    if TcpStream::connect((Ipv4Addr::LOCALHOST, DEFAULT_PORT)).is_ok() {
+        return Err("the program operates now. Stop it, and use this command again".into());
+    }
+    let mut storage = Storage::open(path)?;
+    let remote = &mut storage.contents.remote;
+    if enabled {
+        remote.set_password(&read_password()?)?;
+    }
+    let mut settings = remote.settings.clone();
+    settings.enabled = enabled;
+    settings.port = port.unwrap_or(settings.port);
+    let port = settings.port;
+    remote.change(settings)?;
+    storage.save()?;
+    storage.close()?;
+    if enabled {
+        println!("The remote access is on, with port {port}. Start the program: mpx");
+    } else {
+        println!("The remote access is off.");
+    }
     Ok(())
+}
+
+fn read_password() -> Result<String, Error> {
+    if !std::io::stdin().is_terminal() {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        return Ok(line.trim_end_matches(['\r', '\n']).to_owned());
+    }
+    let password = rpassword::prompt_password("New password (12 characters or more): ")?;
+    if rpassword::prompt_password("The same password again: ")? != password {
+        return Err("the two passwords are different".into());
+    }
+    Ok(password)
 }
 
 fn select_kernels(level: Option<SimdLevel>) -> Result<Kernels, String> {

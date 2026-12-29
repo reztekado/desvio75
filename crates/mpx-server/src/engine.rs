@@ -1,10 +1,12 @@
 //! The thread that receives and measures the signal.
 
+use crate::audio::{AudioFormat, AudioPacket, AudioStatus, AudioStreamer};
 use crate::display::{Display, Frame, Stream, View};
 use crate::receiver::{ReceiverMeter, ReceiverReport, ReceiverTest, TestKind, TestResults};
+use crate::remote::{RemoteSettings, RemoteStatus};
 use crate::settings::Settings;
 use crate::source::{Samples, Source, TunerSource, duration};
-use crate::speaker::{self, AudioStatus, Speaker};
+use crate::speaker::{self, Speaker};
 use crate::storage::Storage;
 use mpx_dsp::{FrontEndConfig, Kernels};
 use mpx_input::{
@@ -17,7 +19,7 @@ use mpx_meter::{
 use mpx_rtlsdr::devices;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -79,6 +81,10 @@ pub enum Command {
     /// Starts the measurement of the USB connection again.
     ResetLink,
     DeleteLevelCalibration,
+    /// Stores the settings of the remote access. The next start uses them.
+    Remote {
+        settings: RemoteSettings,
+    },
     /// Looks for dongles and sound cards.
     FindDevices,
 }
@@ -88,11 +94,15 @@ pub enum Command {
 pub enum Message {
     Text(Arc<str>),
     Frame(Arc<Frame>),
+    Audio(Arc<AudioPacket>),
 }
 
 /// Condition of the program.
 #[derive(Clone, Debug, Serialize)]
 struct State {
+    version: String,
+    /// Number of the last start of the measurements. Data from before it are not valid any more.
+    session: u64,
     running: bool,
     /// True if the source came to its end. The last results are then still valid.
     is_finished: bool,
@@ -145,12 +155,15 @@ enum Text<'a> {
         preferences: &'a Map<String, Value>,
         /// Calibration of the last receiver.
         profile: Option<&'a Profile>,
+        remote: RemoteStatus<'a>,
     },
     Report {
         time: f64,
+        /// Signal time since the start of the program. The audio packets use the same time.
+        clock: f64,
         input: &'a InputStatus,
         mask: &'a MaskReport,
-        /// `None` without an audio output.
+        /// `None` if nobody listens.
         audio: Option<AudioStatus>,
         /// Clock error in ppm, if the frequency of the station is exact.
         clock_error: Option<f64>,
@@ -174,8 +187,16 @@ enum Text<'a> {
     },
 }
 
-/// Streams that at least one display needs.
-pub type Subscriptions = Arc<Mutex<Vec<(u64, HashSet<Stream>)>>>;
+/// Data that a display needs.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Needs {
+    pub streams: HashSet<Stream>,
+    pub audio: Option<AudioFormat>,
+}
+
+/// Needs of each display, with its number.
+pub type Subscriptions = Arc<Mutex<HashMap<u64, Needs>>>;
 
 pub struct Engine {
     kernels: Kernels,
@@ -190,7 +211,11 @@ pub struct Engine {
     /// The source belongs to the test while it operates.
     test: Option<(TunerSource, ReceiverTest)>,
     speaker: Option<Speaker>,
+    /// `None` if no browser plays the audio.
+    streamer: Option<AudioStreamer>,
     history: VecDeque<HistoryPoint>,
+    /// Signal time since the start of the program.
+    clock: f64,
 }
 
 struct Calibration {
@@ -246,6 +271,7 @@ impl Active {
         &mut self,
         streams: &HashSet<Stream>,
         mut speaker: Option<&mut Speaker>,
+        mut streamer: Option<&mut AudioStreamer>,
     ) -> Result<bool, Error> {
         let Some(samples) = self.source.read()? else {
             return Ok(false);
@@ -263,9 +289,16 @@ impl Active {
         }
         let observe = |signals: BlockSignals| {
             display.add_block(signals, streams);
+            if speaker.is_none() && streamer.is_none() {
+                return;
+            }
+            let rate = monitor.rate();
+            let audio = monitor.process(&signals);
             if let Some(speaker) = &mut speaker {
-                let rate = monitor.rate();
-                speaker.play(monitor.process(&signals), rate);
+                speaker.play(audio, rate);
+            }
+            if let Some(streamer) = &mut streamer {
+                streamer.add(audio, rate);
             }
         };
         match &samples {
@@ -340,6 +373,8 @@ impl Engine {
             messages,
             subscriptions,
             state: State {
+                version: crate::version(),
+                session: 0,
                 running: false,
                 is_finished: false,
                 listening: false,
@@ -361,7 +396,9 @@ impl Engine {
             calibration: None,
             test: None,
             speaker: None,
+            streamer: None,
             history: VecDeque::with_capacity(HISTORY_LEN),
+            clock: 0.0,
         }
     }
 
@@ -401,10 +438,16 @@ impl Engine {
                 self.continue_test();
                 continue;
             }
-            let streams = self.streams();
+            let (streams, formats) = self.needs();
+            self.prepare_streamer(!formats.is_empty());
             if let Some(active) = &mut self.active {
-                match active.step(&streams, self.speaker.as_mut()) {
-                    Ok(true) => self.update(&streams),
+                let start = active.time;
+                match active.step(&streams, self.speaker.as_mut(), self.streamer.as_mut()) {
+                    Ok(true) => {
+                        self.clock += active.time - start;
+                        self.send_audio(&formats);
+                        self.update(&streams);
+                    }
                     Ok(false) => {
                         self.active = None;
                         self.state.running = false;
@@ -417,12 +460,46 @@ impl Engine {
         }
     }
 
-    fn streams(&self) -> HashSet<Stream> {
+    /// Data that at least one display needs.
+    fn needs(&self) -> (HashSet<Stream>, HashSet<AudioFormat>) {
         let subscriptions = self.subscriptions.lock().unwrap_or_else(|e| e.into_inner());
-        subscriptions
-            .iter()
-            .flat_map(|(_, streams)| streams.iter().copied())
-            .collect()
+        let needs = || subscriptions.values();
+        (
+            needs().flat_map(|n| n.streams.iter().copied()).collect(),
+            needs().filter_map(|n| n.audio).collect(),
+        )
+    }
+
+    fn prepare_streamer(&mut self, is_necessary: bool) {
+        if is_necessary == self.streamer.is_some() {
+            return;
+        }
+        self.streamer = is_necessary
+            .then(|| AudioStreamer::new(self.storage.contents.settings.audio.full_scale_khz * 1e3));
+        if is_necessary && self.speaker.is_none() {
+            self.restart_monitor();
+        }
+    }
+
+    /// The monitor must start again if it did not operate, or with new settings.
+    fn restart_monitor(&mut self) {
+        if let Some(active) = &mut self.active {
+            active.monitor = Monitor::new(self.kernels, self.storage.contents.settings.monitor());
+        }
+    }
+
+    fn send_audio(&mut self, formats: &HashSet<AudioFormat>) {
+        let Some(streamer) = &mut self.streamer else {
+            return;
+        };
+        match streamer.take_packets(formats, self.clock) {
+            Ok(packets) => {
+                for packet in packets {
+                    let _ = self.messages.send(Message::Audio(Arc::new(packet)));
+                }
+            }
+            Err(error) => self.reject(&error),
+        }
     }
 
     /// Sends a message. Without a display, there is no receiver, which is not an error.
@@ -441,6 +518,7 @@ impl Engine {
             view: &contents.view,
             preferences: &contents.preferences,
             profile: name.and_then(|name| contents.receivers.get(name)),
+            remote: contents.remote.status(),
         });
     }
 
@@ -488,6 +566,9 @@ impl Engine {
         }
         self.state.running = true;
         self.state.is_finished = false;
+        self.state.session += 1;
+        // The audio of the last station must not continue.
+        self.streamer = None;
         self.active = Some(Active::new(
             source,
             self.kernels,
@@ -587,6 +668,13 @@ impl Engine {
                 }
             }
             Command::DeleteLevelCalibration => self.change_profile(|profile| profile.level = None),
+            Command::Remote { settings } => match self.storage.contents.remote.change(settings) {
+                Ok(()) => {
+                    self.save();
+                    self.send_state();
+                }
+                Err(error) => self.reject(&error),
+            },
             Command::FindDevices => self.send_devices(),
         }
     }
@@ -595,10 +683,8 @@ impl Engine {
         self.speaker = None;
         let mut error = None;
         if on {
-            // The monitor did not operate, thus it must start again.
-            if let Some(active) = &mut self.active {
-                active.monitor =
-                    Monitor::new(self.kernels, self.storage.contents.settings.monitor());
+            if self.streamer.is_none() {
+                self.restart_monitor();
             }
             let audio = &self.storage.contents.settings.audio;
             let full_scale = audio.full_scale_khz * 1e3;
@@ -770,11 +856,15 @@ impl Engine {
             speaker.set_full_scale(new.audio.full_scale_khz * 1e3);
             speaker.set_volume(new.audio.volume);
         }
+        if let Some(streamer) = &mut self.streamer {
+            let full_scale = new.audio.full_scale_khz * 1e3;
+            streamer.converter().set_full_scale(full_scale);
+        }
         // "Apply" without a change starts the measurements again.
         if old != new && old.measures_the_same_as(new) {
             let changes_monitor = old.monitor() != new.monitor();
-            if let Some(active) = self.active.as_mut().filter(|_| changes_monitor) {
-                active.monitor = Monitor::new(self.kernels, new.monitor());
+            if changes_monitor {
+                self.restart_monitor();
             }
             self.send_state();
             return;
@@ -832,7 +922,12 @@ impl Engine {
         }
         active.next_update = active.time + UPDATE_TIME;
         let audio_failed = self.speaker.as_ref().is_some_and(Speaker::has_failed);
-        let audio = self.speaker.as_mut().map(Speaker::take_status);
+        let audio = match (&mut self.speaker, &mut self.streamer) {
+            (Some(speaker), _) => Some(speaker.take_status()),
+            // The browser changes the volume.
+            (None, Some(streamer)) => Some(streamer.converter().take_status(1.0)),
+            (None, None) => None,
+        };
         let report = active.analyzer.report();
         let settings = &self.storage.contents.settings;
         let input = active.input_status(&report, settings);
@@ -873,6 +968,7 @@ impl Engine {
             .and_then(|active| active.receiver.report());
         self.send(&Text::Report {
             time,
+            clock: self.clock,
             input: &input,
             mask: &mask,
             audio,

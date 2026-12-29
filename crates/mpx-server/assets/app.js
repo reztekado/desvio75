@@ -1,13 +1,14 @@
 // Display of the MPX analyzer.
 
 import { Afterglow, Plot, IqScope, VectorScope, Waterfall, element } from "/charts.js";
+import { Player, Timeline, canPlay } from "/player.js";
 
 const FULL_DEVIATION = 75e3;
 /** Full deviation and the measurement uncertainty of 2 kHz in ITU-R SM.1268. */
 const SURE_EXCESS = 77e3;
 /** Highest frequency in kHz that the deviation can include. At this value, there is no filter. */
 const FULL_BANDWIDTH_KHZ = 100;
-const STREAMS = { rf: 1, spectrum: 2, scope: 3, vector: 4, mask: 5, quadrature: 6, audio: 7, receiver: 8 };
+const STREAMS = { rf: 1, spectrum: 2, scope: 3, vector: 4, mask: 5, quadrature: 6, audio: 7, receiver: 8, listen: 9 };
 /** Duration of a USB block. */
 const BLOCK_SECONDS = 32768 / 2.4e6;
 const PROGRAM_TYPES = [
@@ -29,7 +30,23 @@ const store = {
   },
 };
 
+/** Selections for this browser. They can be different on each computer. */
+const local = {
+  get: (key, value) => JSON.parse(localStorage.getItem(`mpx-${key}`)) ?? value,
+  set: (key, value) => localStorage.setItem(`mpx-${key}`, JSON.stringify(value)),
+};
+/** True if the page comes from the port for other computers. */
+const IS_REMOTE = location.protocol === "https:";
+
+const player = new Player((text) => { showMessage(text); subscribe(); showHeader(); });
+/** A reading includes the signal of the last 0.1 s. Without this advance, all readings are too late. */
+const READING_TIME = 0.1;
+const timeline = new Timeline(() => (player.isOn && app.state?.running ? player.heard + READING_TIME : null));
+
 const app = {
+  /** Number of the running program. */
+  instance: null,
+  fingerprint: null,
   state: null, // Condition of the program.
   report: null, // Last results.
   history: [],
@@ -79,11 +96,14 @@ function send(request) {
 }
 
 function subscribe() {
-  send({ subscribe: app.screen?.streams ?? [] });
+  send({
+    subscribe: { streams: app.screen?.streams ?? [], audio: player.format },
+    curves_per_second: local.get("curves", IS_REMOTE ? 5 : 10),
+  });
 }
 
 function connect() {
-  const socket = new WebSocket(`ws://${location.host}/ws`);
+  const socket = new WebSocket(`${IS_REMOTE ? "wss" : "ws"}://${location.host}/ws`);
   socket.binaryType = "arraybuffer";
   socket.onopen = () => {
     showMessage(null);
@@ -93,20 +113,39 @@ function connect() {
   socket.onmessage = ({ data }) => (typeof data === "string" ? receive(JSON.parse(data)) : receiveFrame(data));
   socket.onclose = () => {
     showMessage("There is no connection to the program. Start it again: mpx");
-    setTimeout(connect, 2000);
+    setTimeout(checkProgram, 2000);
   };
   app.socket = socket;
 }
 
+/** Connects again, or loads the page again if the program is new or needs the password. */
+async function checkProgram() {
+  try {
+    const answer = await fetch("/instance", { cache: "no-store" });
+    const instance = answer.ok ? await answer.text() : null;
+    app.instance ??= instance;
+    if (answer.status === 401 || instance !== app.instance) location.reload();
+    else connect();
+  } catch {
+    setTimeout(checkProgram, 2000);
+  }
+}
+
 function receive(message) {
+  if (message.type === "certificate") app.fingerprint = message.fingerprint;
   // The state has the settings that all other messages need.
   if (!app.state && message.type !== "state") return;
   switch (message.type) {
     case "state": {
       const isFirst = !app.state;
       const old = app.state?.settings;
+      if (app.state && app.state.session !== message.session) {
+        timeline.clear();
+        player.clear();
+      }
       app.state = message;
       app.requested = null;
+      player.setVolume(message.settings.audio.volume);
       if (!message.running && !message.is_finished) app.report = null;
       if (isFirst) startScreen();
       if (old?.frequency_mhz !== message.settings.frequency_mhz) showFrequency();
@@ -116,15 +155,10 @@ function receive(message) {
       break;
     }
     case "report":
-      app.report = message;
-      app.audio = [...app.audio, message.audio].slice(-10);
-      showHeader();
-      app.screen?.report?.(message);
+      timeline.add(() => showReport(message), message.clock);
       break;
     case "history":
-      if (message.full) app.history = message.points;
-      else app.history = [...app.history, ...message.points].slice(-3600);
-      app.screen?.history?.(app.history);
+      timeline.add(() => addHistory(message), timeline.last);
       break;
     case "devices":
       app.devices = message;
@@ -136,9 +170,25 @@ function receive(message) {
   }
 }
 
+function showReport(message) {
+  app.report = message;
+  app.audio = [...app.audio, message.audio].slice(-10);
+  showHeader();
+  app.screen?.report?.(message);
+}
+
+function addHistory({ full, points }) {
+  app.history = full ? points : [...app.history, ...points].slice(-3600);
+  app.screen?.history?.(app.history);
+}
+
 function receiveFrame(data) {
+  if (new DataView(data).getFloat32(0, true) === STREAMS.listen) {
+    player.add(data);
+    return;
+  }
   const values = new Float32Array(data);
-  app.screen?.frame?.(values[0], values.subarray(1));
+  timeline.add(() => app.screen?.frame?.(values[0], values.subarray(1)));
 }
 
 /** Start, step and curves of a frame. */
@@ -203,8 +253,9 @@ function showHeader() {
   byId("lamps").replaceChildren(...lamps.map(([name, on, alarm]) =>
     element("li", { className: `lamp ${alarm ? "fault" : ""} ${on ? (alarm ? `alarm ${alarm}` : "on") : ""}`, textContent: name })));
   byId("run").textContent = state?.running ? "■ Stop" : "▶ Start";
-  byId("play").textContent = state?.listening ? "■ Mute" : "▶ Listen";
-  byId("play").setAttribute("aria-pressed", String(Boolean(state?.listening)));
+  const isListening = audioOutput() === "speaker" ? Boolean(state?.listening) : player.isOn;
+  byId("play").textContent = isListening ? "■ Mute" : "▶ Listen";
+  byId("play").setAttribute("aria-pressed", String(isListening));
   if (state) {
     byId("unit").value = store.get("unit", "khz");
     byId("audio-channels").value = state.settings.audio.channels;
@@ -214,6 +265,7 @@ function showHeader() {
     if (!byId("volume").matches(":active")) byId("volume").value = state.settings.audio.volume;
   }
   byId("footer").textContent = !state ? "" : [
+    player.isOn && bufferText(),
     { rtl_sdr: "RTL-SDR", simulator: "Simulator", sound_card: "Sound card", file: "File" }[state.settings.source],
     state.settings.source === "rtl_sdr" && `Dongle tuned to ${number(state.settings.frequency_mhz - state.settings.offset_khz / 1e3, 3)} MHz`,
     report && `Time ${duration(report.time)}`,
@@ -222,6 +274,41 @@ function showHeader() {
     report?.reflection && `Converter peak ${number(report.input.converter_peak_dbfs)} dBFS`,
     report?.reflection && (report.input.level ? "Level calibrated" : "Level not calibrated"),
   ].filter(Boolean).join("  ·  ");
+}
+
+const AUDIO_OUTPUTS = [["speaker", "Speaker"], ["opus_64", "Opus 64"], ["opus_128", "Opus 128"], ["opus_256", "Opus 256"], ["flac", "FLAC"]];
+const audioOutput = () => local.get("output", IS_REMOTE ? "opus_128" : "speaker");
+const bufferText = () => (player.status?.isPlaying ? `Buffer ${number(player.status.waiting)} s` : `Buffer ${number(player.status?.waiting ?? 0)} of ${number(player.target)} s`);
+
+/** Starts or stops the audio in this browser. */
+async function playHere(format) {
+  if (format) await player.start(format);
+  else player.stop();
+  subscribe();
+  showHeader();
+}
+
+function startAudioOutput() {
+  const node = byId("audio-output");
+  node.replaceChildren(...AUDIO_OUTPUTS.map(([value, textContent]) => element("option", { value, textContent })));
+  node.value = audioOutput();
+  node.onchange = () => {
+    const wasOn = player.isOn;
+    local.set("output", node.value);
+    if (wasOn) playHere(node.value === "speaker" ? null : node.value);
+    showHeader();
+  };
+  for (const option of [...node.options].slice(1)) {
+    canPlay(option.value).then((possible) => {
+      option.disabled = !possible;
+      if (!possible) option.textContent += " (not in this browser)";
+    });
+  }
+  player.selectBuffer(local.get("buffer", null));
+  byId("play").onclick = () => {
+    if (audioOutput() === "speaker") send({ command: "listen", on: !app.state?.listening });
+    else playHere(player.isOn ? null : audioOutput());
+  };
 }
 
 const AUDIO_CHANNELS = [["stereo", "L | R"], ["swapped", "R | L"], ["sum", "M | M"], ["difference", "S | S"], ["phase_test", "T | T"], ["left", "L | L"], ["right", "R | R"]];
@@ -289,7 +376,7 @@ function startHeader() {
     showFavorites();
   };
   byId("run").onclick = () => send({ command: app.state?.running ? "stop" : "start" });
-  byId("play").onclick = () => send({ command: "listen", on: !app.state?.listening });
+  startAudioOutput();
   audioChoice("audio-channels", "channels", AUDIO_CHANNELS);
   audioChoice("audio-low-pass", "low_pass_khz", AUDIO_LOW_PASS);
   byId("audio-full-scale").onchange = ({ target }) => {
@@ -1594,7 +1681,115 @@ function settings() {
   };
 }
 
-const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, RDS: rds, Audio: audio, Receiver: receiver, Dongle: dongle, Calibration: calibration, Settings: settings };
+/** Audio in the browser, access from other computers and updates of the program. */
+function remote() {
+  const curves = select("Curves in each second", [2, 5, 10].map((n) => [n, String(n)]), local.get("curves", IS_REMOTE ? 5 : 10), (value) => {
+    local.set("curves", value);
+    subscribe();
+  });
+  const buffer = select("Buffer", [[null, "Automatic"], ...[0.3, 0.5, 1, 2, 5, 10].map((s) => [s, `${s} s`])], local.get("buffer", null), (value) => {
+    local.set("buffer", value);
+    player.selectBuffer(value);
+  });
+  const audio = new Values([
+    ["Output", () => AUDIO_OUTPUTS.find(([id]) => id === audioOutput())[1]],
+    ["Audio in the buffer", () => player.isOn && `${number(player.status?.waiting, 2)} s (target ${number(player.target)} s)`],
+    ["Interruptions", () => player.isOn && String(player.interruptions)],
+    ["Delay of the readings", () => player.isOn && Number.isFinite(player.heard) && `${number(timeline.last - player.heard, 2)} s`],
+  ]);
+
+  const enabled = element("input", { type: "checkbox" });
+  const port = element("input", { type: "number", min: 1, max: 65535, required: true });
+  const certificate = element("input", {});
+  const key = element("input", {});
+  const status = element("p", { className: "muted path" });
+  const access = element("form", { className: "settings" },
+    card("Access from other computers", status,
+      field("Permit the access", enabled, "Other computers can then open this page with HTTPS and the password. To set or change the password, stop the program and type in its terminal: mpx remote"),
+      field("Port", port, "For access from the internet, forward this TCP port in your router to the computer with the program."),
+      field("Certificate file", certificate, "Optional. PEM file with your certificate for a domain name. Empty: the program uses its own certificate, and the browser shows a warning at the first visit."),
+      field("Key file", key, "Optional. PEM file with the key of the certificate."),
+      element("div", { className: "actions" },
+        element("button", { className: "primary", textContent: "Save" }),
+        button("Start the program again", () => restart(), "The new settings operate after a new start"),
+        ...(IS_REMOTE ? [button("Log out", async () => { await fetch("/logout", { method: "POST" }); location.reload(); })] : []))));
+  access.onsubmit = (event) => {
+    event.preventDefault();
+    showMessage(null);
+    if (IS_REMOTE && !enabled.checked && !confirm("After the next start, you cannot open this page from other computers. Continue?")) return;
+    send({ command: "remote", settings: {
+      enabled: enabled.checked, port: Number(port.value),
+      certificate_file: certificate.value.trim() || null, key_file: key.value.trim() || null,
+    } });
+  };
+  async function restart() {
+    if ((await fetch("/restart", { method: "POST" })).ok) showMessage("The program starts again…");
+  }
+
+  const file = element("input", { type: "file", required: true });
+  const password = element("input", { type: "password", autocomplete: "current-password", required: true });
+  const progress = element("p", { role: "status" });
+  const install = element("button", { className: "primary", textContent: "Check and install" });
+  const version = element("p", { className: "muted" });
+  const update = element("form", { className: "settings" },
+    card("Update of the program", version,
+      field("New program file", file, "The file mpx or mpx.exe for the computer with the program. The program checks its type, starts it for a test with your settings, and measures all test signals. Then it replaces the old version and starts the new one."),
+      field("Password", password, "The password of mpx remote. An update always needs it."),
+      progress,
+      element("div", { className: "actions" }, install)));
+
+  /** Sends the file. This older function shows the progress. */
+  const upload = (token) => new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("PUT", "/update");
+    request.setRequestHeader("Authorization", `Bearer ${token}`);
+    request.upload.onprogress = ({ loaded, total }) => { progress.textContent = `Upload: ${number((100 * loaded) / total, 0)}%`; };
+    request.upload.onload = () => { progress.textContent = "The program checks the new version…"; };
+    request.onload = () => (request.status === 200 ? resolve(request.responseText) : reject(new Error(request.responseText || `Error ${request.status}`)));
+    request.onerror = () => reject(new Error("The connection stopped during the upload."));
+    request.send(file.files[0]);
+  });
+  update.onsubmit = async (event) => {
+    event.preventDefault();
+    install.disabled = true;
+    progress.className = "";
+    progress.textContent = "The program checks the password…";
+    try {
+      const permit = await fetch("/update/permit", { method: "POST", body: JSON.stringify({ password: password.value }) });
+      if (!permit.ok) throw new Error(await permit.text());
+      const installed = await upload(await permit.text());
+      progress.textContent = `Version ${installed} starts now. This page opens again after some seconds.`;
+    } catch (error) {
+      progress.className = "status critical";
+      progress.textContent = `${error.message} The old version continues.`;
+      install.disabled = false;
+    }
+    password.value = "";
+  };
+
+  return {
+    node: element("div", { className: "screen" },
+      card("Audio in this browser", element("div", { className: "toolbar" }, buffer, curves), audio.node,
+        element("p", { className: "muted", textContent: "Select Opus or FLAC in the page header and click Listen. The page then shows each reading when you hear the audio of the same time. A larger buffer prevents interruptions on a slow connection. Automatic increases the buffer after each interruption. If the connection is too slow for the curves, decrease their number." })),
+      access, update),
+    state({ remote: { settings: s, has_password: hasPassword }, version: text }) {
+      if (!access.contains(document.activeElement)) {
+        enabled.checked = s.enabled;
+        port.value = s.port;
+        certificate.value = s.certificate_file ?? "";
+        key.value = s.key_file ?? "";
+      }
+      status.textContent = [
+        hasPassword ? "A password is set." : "There is no password. Stop the program and type in its terminal: mpx remote",
+        app.fingerprint ? `The access is on. SHA-256 of the certificate: ${app.fingerprint}` : "The access is off now.",
+      ].join(" ");
+      version.textContent = `This version: ${text}`;
+    },
+    report: (r) => audio.show(r),
+  };
+}
+
+const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, RDS: rds, Audio: audio, Receiver: receiver, Dongle: dongle, Calibration: calibration, Remote: remote, Settings: settings };
 
 function openScreen(name) {
   app.screenName = SCREENS[name] ? name : "Monitor";
@@ -1622,12 +1817,12 @@ function startScreen() {
     for (const key of ["favorites", "theme", "expert", "spectrum", "history"]) {
       const value = localStorage.getItem(key);
       if (value !== null) store.set(key, JSON.parse(value));
+      localStorage.removeItem(key);
     }
   }
-  localStorage.clear();
   document.documentElement.dataset.theme = store.get("theme", "dark");
   openScreen(store.get("screen", "Monitor"));
 }
 
 startHeader();
-connect();
+checkProgram();
