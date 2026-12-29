@@ -49,15 +49,16 @@ start the program again.
   ssh -L 8073:127.0.0.1:8073 user@computer
   ```
 
-  Then open `http://127.0.0.1:8073/`.
+  Then open `http://127.0.0.1:8073/`. For the program, this is the same as a page on its own computer. Thus there is no
+  audio in the browser, and *Listen* uses the speaker of the computer with the program.
 
 ## Audio in the browser
 
-Beside *Listen*, select where you hear the audio:
+On the computer with the program, *Listen* uses the audio output of that computer (*Speaker*). On other computers, the
+browser plays the audio. Select the format beside *Listen*:
 
 | Selection | Function | Data rate |
 |---|---|---|
-| Speaker | The audio output of the computer with the program | – |
 | Opus 64, 128, 256 | This browser, with a small loss | 64, 128 or 256 kbit/s |
 | FLAC | This browser, without loss: 48 kHz, 16 bits | Usually 0.6 to 1 Mbit/s |
 

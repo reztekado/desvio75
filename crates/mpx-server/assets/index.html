@@ -15,19 +15,12 @@
       <span>MHz</span>
       <button type="button" id="favorite" aria-label="Store this frequency" title="Store this frequency">☆</button>
     </form>
-    <div id="station">
-      <strong id="ps">–</strong>
-      <span id="program"></span>
-    </div>
     <ul id="lamps" aria-label="Status"></ul>
     <div id="controls">
       <button type="button" id="run">Start</button>
       <button type="button" id="play" aria-pressed="false">▶ Listen</button>
-      <select id="audio-output" aria-label="Audio output" title="Where you hear the audio.
-Speaker: the audio output of the computer with the program.
-Opus and FLAC: this browser. Opus has a small loss, and its number is the data rate in kbit/s. FLAC has no loss.
-In the browser, the readings agree in time with the audio.
-The last line of the page shows the buffer."></select>
+      <select id="audio-output" aria-label="Audio output" title="On the computer with the program: its audio output.
+On other computers: the audio in this browser. Opus has a small loss, and its number is the data rate in kbit/s. FLAC has no loss. The readings agree in time with the audio."></select>
       <select id="audio-channels" aria-label="Audio channels" title="Signals for the left and the right loudspeaker.
 M = (L+R)/2, S = (L−R)/2.
 T = test of the 38 kHz phase. If the phase of the station is correct, there is almost no sound."></select>
@@ -41,7 +34,6 @@ Use a higher value if the station has too much deviation and the audio clips.">0
         <option value="khz">kHz</option>
         <option value="percent">%</option>
       </select>
-      <a href="/guide/guide.md" target="_blank" title="Open the user guide">Guide</a>
       <button type="button" id="theme" title="Change between dark and light">Theme</button>
     </div>
   </header>
@@ -51,6 +43,9 @@ Use a higher value if the station has too much deviation and the audio clips.">0
   </nav>
   <p id="message" role="alert" hidden></p>
   <main id="screen" role="tabpanel"></main>
-  <footer id="footer"></footer>
+  <footer>
+    <span id="status"></span>
+    <a href="/guide/guide.md" target="_blank" title="Open the user guide">Guide</a>
+  </footer>
 </body>
 </html>
