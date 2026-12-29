@@ -12,6 +12,8 @@ const MOMENTARY_BLOCKS: usize = BLOCKS_PER_SECOND * 4 / 10;
 const SHORT_TERM_BLOCKS: usize = BLOCKS_PER_SECOND * 3;
 /// The blocks for the gate have an overlap of 75%.
 const GATE_STEP: usize = MOMENTARY_BLOCKS / 4;
+/// Number of the 400 ms blocks that are fully in a time of 10 s.
+const LONG_TERM_BLOCKS: usize = (BLOCKS_PER_SECOND * 10 - MOMENTARY_BLOCKS) / GATE_STEP + 1;
 /// Decrease of the held peak for the PSR in dB per second.
 const PEAK_DECAY: f64 = 0.5;
 /// A lower value has no meaning.
@@ -24,6 +26,8 @@ pub struct LoudnessReport {
     pub momentary: Option<f64>,
     /// Mean value of 3 s, without a gate (EBU Tech 3341).
     pub short_term: Option<f64>,
+    /// Mean value of 10 s, with the same gates as `integrated`.
+    pub long_term: Option<f64>,
     /// Mean value since the last reset, with the two gates of ITU-R BS.1770. Quiet parts have no
     /// effect.
     pub integrated: Option<f64>,
@@ -81,6 +85,18 @@ impl Biquad {
     }
 }
 
+/// Blocks with a lower loudness have no effect.
+const ABSOLUTE_GATE: f64 = SILENCE;
+/// Distance in LU of the second gate from the mean value after the first one.
+const RELATIVE_GATE: f64 = -10.0;
+
+/// Loudness with the two gates of ITU-R BS.1770. `mean_above` gives the loudness of the mean power of
+/// all blocks above a loudness.
+fn gated(mean_above: impl Fn(f64) -> Option<f64>) -> Option<f64> {
+    let first = mean_above(ABSOLUTE_GATE)?;
+    mean_above(ABSOLUTE_GATE.max(first + RELATIVE_GATE))
+}
+
 /// Integrated loudness without a limit of the time: a histogram of the 400 ms blocks.
 #[derive(Clone, Debug)]
 struct Gate {
@@ -89,29 +105,25 @@ struct Gate {
 }
 
 impl Gate {
-    /// Blocks with a lower loudness have no effect.
-    const ABSOLUTE: f64 = SILENCE;
-    /// Distance in LU of the second gate from the mean value after the first one.
-    const RELATIVE: f64 = -10.0;
-    const BINS_PER_LU: f64 = 100.0;
+    const BINS_PER_LU: f64 = 1000.0;
     /// Highest loudness. The last interval also has all higher values.
     const END: f64 = 30.0;
 
     fn new() -> Self {
-        let len = (Self::END - Self::ABSOLUTE) * Self::BINS_PER_LU;
+        let len = (Self::END - ABSOLUTE_GATE) * Self::BINS_PER_LU;
         Self {
             bins: vec![(0, 0.0); len as usize],
         }
     }
 
     fn bin(&self, loudness: f64) -> usize {
-        let bin = (loudness - Self::ABSOLUTE) * Self::BINS_PER_LU;
+        let bin = (loudness - ABSOLUTE_GATE) * Self::BINS_PER_LU;
         (bin.max(0.0) as usize).min(self.bins.len() - 1)
     }
 
     fn add(&mut self, power: f64) {
         let loudness = lufs(power);
-        if loudness > Self::ABSOLUTE {
+        if loudness > ABSOLUTE_GATE {
             let bin = self.bin(loudness);
             let (count, sum) = &mut self.bins[bin];
             *count += 1;
@@ -120,12 +132,12 @@ impl Gate {
     }
 
     fn loudness(&self) -> Option<f64> {
-        let mean = |first: usize| {
+        gated(|threshold| {
+            let first = self.bin(threshold);
             let add = |a: (u64, f64), b: &(u64, f64)| (a.0 + b.0, a.1 + b.1);
             let (count, sum) = self.bins[first..].iter().fold((0, 0.0), add);
             (count > 0).then(|| lufs(sum / count as f64))
-        };
-        mean(self.bin(mean(0)? + Self::RELATIVE))
+        })
     }
 }
 
@@ -138,6 +150,8 @@ pub struct LoudnessMeter {
     kernels: Kernels,
     /// Held sample peak of both channels, relative to 75 kHz.
     peak: f64,
+    /// Powers of the 400 ms blocks in the last 10 s.
+    long_term: Window<f64>,
     gate: Gate,
     /// Blocks since the last reset.
     count: usize,
@@ -155,14 +169,16 @@ impl LoudnessMeter {
             blocks: Window::new(SHORT_TERM_BLOCKS),
             kernels,
             peak: 0.0,
+            long_term: Window::new(LONG_TERM_BLOCKS),
             gate: Gate::new(),
             count: 0,
         }
     }
 
-    /// Forgets the held peak and the integrated loudness.
+    /// Forgets the held peak and the values with a gate.
     pub fn reset(&mut self) {
         self.peak = 0.0;
+        self.long_term.clear();
         self.gate = Gate::new();
         self.count = 0;
     }
@@ -182,7 +198,9 @@ impl LoudnessMeter {
         self.blocks.push(power);
         self.count += 1;
         if self.count >= MOMENTARY_BLOCKS && self.count.is_multiple_of(GATE_STEP) {
-            self.gate.add(self.mean_power(MOMENTARY_BLOCKS));
+            let power = self.mean_power(MOMENTARY_BLOCKS);
+            self.long_term.push(power);
+            self.gate.add(power);
         }
         let decay = 10f64.powf(-PEAK_DECAY / BLOCKS_PER_SECOND as f64 / 20.0);
         self.peak *= decay;
@@ -197,6 +215,16 @@ impl LoudnessMeter {
         self.blocks.iter().rev().take(blocks).sum::<f64>() / blocks as f64
     }
 
+    /// `None` until 10 s are complete.
+    fn long_term(&self) -> Option<f64> {
+        let mean_above = |threshold: f64| {
+            let powers = self.long_term.iter().filter(|&p| lufs(p) > threshold);
+            let (count, sum) = powers.fold((0, 0.0), |(count, sum), p| (count + 1, sum + p));
+            (count > 0).then(|| lufs(sum / f64::from(count)))
+        };
+        gated(mean_above).filter(|_| self.long_term.is_full())
+    }
+
     pub fn report(&self) -> LoudnessReport {
         let mean = |blocks: usize| {
             let power = self.mean_power(blocks);
@@ -208,6 +236,7 @@ impl LoudnessMeter {
         LoudnessReport {
             momentary: mean(MOMENTARY_BLOCKS),
             short_term,
+            long_term: self.long_term(),
             integrated: self.gate.loudness(),
             psr: short_term.map(|loudness| (20.0 * self.peak.log10() - loudness).max(0.0)),
         }
@@ -252,6 +281,7 @@ mod tests {
         let report = meter.report();
         near(report.momentary, -23.0);
         near(report.short_term, -23.0);
+        near(report.long_term, -23.0);
         near(report.integrated, -23.0);
         // The mean square of a sine wave is 3.01 dB below its peak, but two channels add 3.01 dB.
         near(report.psr, 0.0);
@@ -319,6 +349,23 @@ mod tests {
         meter.reset();
         play(&mut meter, 0.1, -60.0, 1000.0);
         assert_eq!(meter.report().psr, Some(0.0));
+    }
+
+    #[test]
+    fn long_term_loudness_has_two_gates_and_forgets_old_values() {
+        let mut meter = meter();
+        play(&mut meter, 9.9, -23.0, 1000.0);
+        assert_eq!(meter.report().long_term, None);
+        play(&mut meter, 0.1, -23.0, 1000.0);
+        near(meter.report().long_term, -23.0);
+        // Without the second gate, 4 s with a low level decrease the value by 2.2 LU. The three blocks
+        // at the change have a part of the high level.
+        play(&mut meter, 4.0, -45.0, 1000.0);
+        near(meter.report().long_term, -23.1);
+        assert!(meter.report().short_term.unwrap() < -44.0);
+        play(&mut meter, 6.5, -45.0, 1000.0);
+        near(meter.report().long_term, -45.0);
+        near(meter.report().integrated, -23.0);
     }
 
     #[test]

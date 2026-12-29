@@ -213,7 +213,10 @@ No other program can use this input during the measurement.
 - **Loudness:** the program measures as EBU R 128 and ITU-R BS.1770 specify. LUFS-M (momentary) is the mean value of
   0.4 s and LUFS-S (short-term) of 3 s. The standard has no gate for these two values. LUFS-I (integrated) is the
   mean value since the last reset, with the two gates of the standard: parts below −70 LUFS, and parts more than
-  10 LU below the mean value, have no effect. The integrated value passes the cases 3, 4 and 5 of EBU Tech 3341.
+  10 LU below the mean value, have no effect. LUFS-L (long-term) is the same for the last 10 s. It is not a part of
+  EBU R 128, and comes from the program LSP Referencer. LUFS-I passes the cases 3, 4 and 5 of EBU Tech 3341. With an
+  irregular signal of 90 s, the values agree with those of [libebur128](https://github.com/jiixyj/libebur128): the
+  largest difference is 0.02 LU.
   0 LUFS refers to a 1 kHz sine wave with 75 kHz deviation in both channels after the de-emphasis. This is not the
   loudness in the studio, thus the target of −23 LUFS in EBU R 128 is not a limit for these values.
 - **PSR:** the peak to short-term loudness ratio of AES Convention e-Brief 373. This is the sample peak of
