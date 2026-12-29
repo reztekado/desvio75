@@ -329,6 +329,8 @@ function showHeader() {
   byId("lamps").replaceChildren(...lamps.map(([name, on, alarm]) =>
     element("li", { className: `lamp ${alarm ? "fault" : ""} ${on ? (alarm ? `alarm ${alarm}` : "on") : ""}`, textContent: name })));
   byId("run").textContent = state?.running ? "■ Stop" : "▶ Start";
+  const isStopped = Boolean(state) && !state.running && !state.is_finished && !state.calibration && state.test_progress === null;
+  byId("run").classList.toggle("primary", isStopped);
   const isListening = audioOutput() === "speaker" ? Boolean(state?.listening) : player.isOn;
   byId("play").textContent = isListening ? "■ Mute" : "▶ Listen";
   byId("play").setAttribute("aria-pressed", String(isListening));
@@ -341,6 +343,7 @@ function showHeader() {
     if (!byId("volume").matches(":active")) byId("volume").value = state.settings.audio.volume;
   }
   byId("footer").textContent = !state ? "" : [
+    isStopped && "Stopped",
     player.isOn && bufferText(),
     { rtl_sdr: "RTL-SDR", simulator: "Simulator", sound_card: "Sound card", file: "File" }[state.settings.source],
     state.settings.source === "rtl_sdr" && `Dongle tuned to ${number(state.settings.frequency_mhz - state.settings.offset_khz / 1e3, 3)} MHz`,

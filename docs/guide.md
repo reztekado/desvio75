@@ -53,8 +53,8 @@ The window shows the address of the web page:
 
     Open this address in your browser: http://127.0.0.1:8073/
 
-Open this address. The window must stay open, because the measurements operate there. You can close the web
-page at any time. Press **Q** in the window to stop the program.
+Open this address, and press **▶ Start** at the top of the page to start the measurements. The window must stay
+open, because the measurements operate there. You can close the web page at any time. Press **Q** in the window to stop the program.
 
 ## 4. First measurement
 

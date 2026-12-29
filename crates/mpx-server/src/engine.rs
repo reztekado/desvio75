@@ -552,7 +552,9 @@ impl Engine {
     /// Operates until the web server stops.
     pub fn run(mut self) {
         self.uecp.start(&self.storage.contents.uecp);
-        self.start();
+        if self.is_permanent() {
+            self.start();
+        }
         loop {
             self.check_storage();
             let recorder = &self.storage.contents.recorder;
@@ -621,6 +623,13 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// True if the program must operate without a user, for example after a power failure. In all other
+    /// cases, the user starts the measurements.
+    fn is_permanent(&self) -> bool {
+        let contents = &self.storage.contents;
+        contents.monitoring.settings.is_on() || contents.recorder.audio
     }
 
     /// Data that at least one display needs.
