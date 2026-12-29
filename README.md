@@ -17,6 +17,7 @@ level calibration was tested only with a simulated dongle.
 | | Band scan with station names, search for harmonics | Done |
 | | Logger for 50 stations, alarms by email, SNMP and syslog | Done |
 | | Recording, condition of the signal, comparison, ERP estimate | Done |
+| | Adjustment of the output level and the tilt with test tones | Done |
 | | UECP | In progress |
 | 6 | Fedora and Windows packages, user guide | - |
 
@@ -116,7 +117,8 @@ See [docs/accuracy.md](docs/accuracy.md) for the measured results of the softwar
 inspection of a station with a PDF report is in [docs/report.md](docs/report.md), and the scan of the band
 in [docs/scan.md](docs/scan.md). For permanent operation, see
 [docs/monitoring.md](docs/monitoring.md), and for recordings and the condition of the signal,
-[docs/recording.md](docs/recording.md).
+[docs/recording.md](docs/recording.md). The adjustment of a transmitter with test tones is in
+[docs/adjustment.md](docs/adjustment.md).
 
 Results are indicative. They do not replace a measurement with a calibrated instrument.
 

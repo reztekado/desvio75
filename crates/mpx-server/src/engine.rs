@@ -20,7 +20,7 @@ use mpx_input::{
 };
 use mpx_meter::{
     Analyzer, AnalyzerConfig, BlockSignals, ConditionMeter, Finding, IntervalMeter, MASK_SECONDS,
-    MaskReport, Monitor, Report, Surroundings,
+    MaskReport, Monitor, Report, Surroundings, TestTone, TestToneMeter,
 };
 use mpx_rtlsdr::devices;
 use mpx_scan::{Change, KnownStation, compare};
@@ -34,6 +34,8 @@ use tokio::sync::broadcast;
 
 /// Time between two updates of the display in seconds of the signal.
 const UPDATE_TIME: f64 = 0.1;
+/// Time between two results of a test signal in seconds.
+const TONE_TIME: f64 = 0.5;
 /// One hour with one point for each second.
 const HISTORY_LEN: usize = 3600;
 /// The estimate of the clock error uses the carrier offsets of 20 s, and needs 5 s.
@@ -247,6 +249,10 @@ enum Text<'a> {
     Condition {
         findings: &'a [Finding],
     },
+    Tone {
+        #[serde(flatten)]
+        tone: &'a TestTone,
+    },
     /// New line of the log file.
     Log {
         line: &'a str,
@@ -326,6 +332,8 @@ struct Active {
     interval_time: f64,
     condition: ConditionMeter,
     next_condition: f64,
+    tone: TestToneMeter,
+    next_tone: f64,
 }
 
 impl Active {
@@ -358,6 +366,8 @@ impl Active {
             interval_time: 0.0,
             condition: ConditionMeter::default(),
             next_condition: 2.0,
+            tone: TestToneMeter::default(),
+            next_tone: 0.0,
         }
     }
 
@@ -387,9 +397,17 @@ impl Active {
                 self.receiver.add(bytes);
             }
         }
+        let has_tone = streams.contains(&Stream::Tone);
+        let tone = &mut self.tone;
+        if !has_tone {
+            tone.clear();
+        }
         let observe = |signals: BlockSignals| {
             display.add_block(signals, streams);
             recorder.add_block(&signals);
+            if has_tone {
+                tone.add_mpx(signals.mpx);
+            }
             if speaker.is_none() && streamer.is_none() {
                 return;
             }
@@ -406,6 +424,9 @@ impl Active {
             Samples::Receiver(bytes) => {
                 self.analyzer.process_u8_with(bytes, observe);
                 self.display.add_mask(self.analyzer.wide());
+                if has_tone {
+                    self.tone.add_wide(self.analyzer.wide());
+                }
             }
             Samples::Mpx(mpx) => self.analyzer.process_mpx_with(mpx, observe),
         }
@@ -1001,6 +1022,20 @@ impl Engine {
         Ok(())
     }
 
+    fn send_tone(&mut self, report: &Report) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        if active.time < active.next_tone {
+            return;
+        }
+        active.next_tone = active.time + TONE_TIME;
+        let offset = report.carrier_offset.unwrap_or(0.0);
+        if let Some(tone) = &active.tone.report(offset) {
+            self.send(&Text::Tone { tone });
+        }
+    }
+
     /// Gives the mean values of some seconds, and the summary of the condition.
     fn update_condition(&mut self, report: &Report, input: &InputStatus) {
         const READING_SECONDS: f64 = 5.0;
@@ -1439,6 +1474,9 @@ impl Engine {
             self.finish_inspection();
         }
         self.update_condition(&report, &input);
+        if streams.contains(&Stream::Tone) {
+            self.send_tone(&report);
+        }
         let can_rotate = self.can_rotate();
         let contents = &self.storage.contents;
         let outcome = self.monitoring.update(

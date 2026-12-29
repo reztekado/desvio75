@@ -20,6 +20,7 @@ pub mod rds;
 mod reflection;
 mod sca;
 mod stereo;
+mod test_tone;
 mod window;
 
 pub use analyzer::{Analyzer, AnalyzerConfig, BlockSignals, Report};
@@ -44,6 +45,7 @@ pub use rds::{RdsConfig, RdsReport, RdsStatus};
 pub use reflection::ReflectionReport;
 pub use sca::{ScaConfig, ScaReport};
 pub use stereo::{Deemphasis, LevelReport, StereoReport};
+pub use test_tone::{SineReport, SquareReport, TestTone, TestToneMeter};
 
 /// Deviation that is equal to 100% modulation.
 pub const FULL_DEVIATION: f64 = 75e3;

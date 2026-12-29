@@ -33,6 +33,8 @@ pub enum Stream {
     Receiver = 8,
     /// Audio for the browser: see [`crate::audio::AudioPacket`].
     Listen = 9,
+    /// Measurement of a test signal: see [`mpx_meter::TestToneMeter`]. The results are not a frame.
+    Tone = 10,
 }
 
 /// Signal for the spectrum and the scope.

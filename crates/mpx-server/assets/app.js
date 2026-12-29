@@ -174,6 +174,9 @@ function receive(message) {
       app.reading = message.reading;
       app.screen?.reading?.(message.reading);
       break;
+    case "tone":
+      timeline.add(() => app.screen?.tone?.(message), timeline.last);
+      break;
     case "log":
       app.screen?.log?.(message.line);
       break;
@@ -2331,6 +2334,130 @@ function recorder() {
   };
 }
 
+/** The tilt correction is not necessary if the RC value is longer than this time in seconds. */
+const LONG_RC = 60;
+/**
+ * New RC value of the tilt correction, as its reciprocal value in 1/s.
+ *
+ * The signal path and the correction add their reciprocal values: rate = path − k · correction. The
+ * factor k is 1. If the audio processor uses a different sign, a second measurement shows this.
+ */
+function correctTilt(now, before) {
+  let k = 1;
+  if (before && Math.abs(now.correction - before.correction) > 1e-3) {
+    const measured = (before.rate - now.rate) / (now.correction - before.correction);
+    if (Math.abs(measured) > 0.3 && Math.abs(measured) < 3) k = measured;
+  }
+  return { correction: now.correction + now.rate / k, isOpposite: k < 0 };
+}
+
+/** Adjustment of the audio processor and the exciter with test signals. */
+function adjustment() {
+  const signal = element("p", { className: "big" });
+  const signalHelp = element("p", { className: "muted" });
+  const levelStatus = element("p", { className: "status big" });
+  const levelHelp = element("p", { className: "muted" });
+  const saved = store.get("adjustment", { target: 75, rc: "" });
+  const target = element("input", { id: "adjust-target", type: "number", min: 10, max: 150, step: "any", value: saved.target });
+  const level = new Values([
+    ["Deviation from the demodulated signal", (t) => `${number(t.deviation / 1e3, 2)} kHz (${number(t.deviation / 750, 2)}%)`],
+    ["Deviation from the carrier and the sidebands (Bessel)", (t) => t.bessel_deviation !== null && `${number(t.bessel_deviation / 1e3, 2)} kHz (${number(t.bessel_deviation / 750, 2)}%)`],
+    ["Carrier line, relative to the carrier without modulation", (t) => t.carrier_db !== null && `${number(t.carrier_db)} dB`],
+    ["Carrier line disappears at", (t) => t.null_deviation !== null && `${number(t.null_deviation / 1e3, 2)} kHz`],
+  ]);
+
+  const tiltStatus = element("p", { className: "status big" });
+  const tiltHelp = element("p", { className: "muted" });
+  const rc = element("input", { id: "adjust-rc", inputMode: "numeric", placeholder: "Correction is off", value: saved.rc });
+  const tilt = new Values([
+    ["Frequency of the square wave", (t) => `${number(t.frequency, 1)} Hz`],
+    ["Tilt in one flat part", (t) => `${signed(-t.tilt_percent, 2)}%`],
+    ["Remaining RC value of the signal path", (t) => (Math.abs(t.rate) < 1 / LONG_RC ? `longer than ${LONG_RC} s` : `${microseconds(1 / t.rate)} µs`)],
+    ["Difference from the shape of an RC filter", (t) => `${number(t.error_percent, 2)}%`],
+  ]);
+  const plot = new Plot({ x: { min: 0, max: 20, label: "Time (ms)" }, y: deviationAxis(unit().large, -unit().large), unit: unit().name, xUnit: "ms" });
+  const wave = element("div", { className: "diagrams single" }, plot.node);
+
+  function microseconds(seconds) {
+    return Math.round(seconds * 1e6).toLocaleString("en-US").replace("-", "−");
+  }
+  /** Reciprocal value in 1/s of the text in µs. Without a value, the correction is off. */
+  const correction = () => {
+    const digits = Number(rc.value.replaceAll("−", "-").replace(/[^\d-]/g, ""));
+    return digits ? 1e6 / digits : 0;
+  };
+  let square = null;
+  let before = null;
+  let active = correction();
+  rc.onchange = () => {
+    if (square && correction() !== active) before = { correction: active, rate: square.rate };
+    active = correction();
+    save();
+    showTilt();
+  };
+  const save = () => store.set("adjustment", { target: Number(target.value) || 75, rc: rc.value });
+  target.onchange = save;
+
+  function showLevel(t) {
+    const wanted = (Number(target.value) || 75) * 1e3;
+    // The method with the sidebands does not depend on the demodulator, but needs a high frequency.
+    const change = 20 * Math.log10(wanted / t.deviation);
+    const state = Math.abs(change) <= 0.02 ? "good" : Math.abs(change) <= 0.2 ? "warning" : "critical";
+    levelStatus.className = `status big ${state}`;
+    levelStatus.textContent = state === "good" ? "The level is correct"
+      : `${change > 0 ? "Increase" : "Decrease"} the output level by ${number(Math.abs(change), 2)} dB (× ${number(10 ** (change / 20), 4)})`;
+    const differs = t.bessel_deviation !== null && Math.abs(t.bessel_deviation / t.deviation - 1) > 0.005;
+    levelHelp.textContent = differs ? "The two methods do not agree. There are reflections, a strong adjacent station, or a narrow channel filter. Correct the reception first."
+      : t.bessel_deviation === null ? "Use one of the Bessel tones to compare two independent methods." : "The two independent methods agree.";
+    level.show(t);
+  }
+
+  function showTilt() {
+    if (!square) return;
+    const isGood = Math.abs(square.rate) < 0.05;
+    const next = correctTilt({ correction: active, rate: square.rate }, before);
+    const text = Math.abs(next.correction) < 1 / LONG_RC ? "Switch off the tilt correction" : `Set the RC value to ${microseconds(1 / next.correction)} µs`;
+    tiltStatus.className = `status big ${isGood ? "good" : "warning"}`;
+    tiltStatus.textContent = isGood ? "The tilt is correct" : text;
+    tiltHelp.textContent = square.error_percent > 1 ? "The flat parts do not have the shape of one RC filter. More than one filter, or the frequency control of the exciter, has an effect. The correction can then only be approximate. Use a square wave with a higher frequency."
+      : next.isOpposite ? "Your audio processor uses the opposite sign, and the program includes this."
+        : isGood ? "The remaining tilt is less than 0.13% at 20 Hz." : "Type the value in the audio processor and also here. Then look at the result, and repeat this if necessary.";
+    tilt.show(square);
+    const step = 1e3 / square.frequency / square.wave.length;
+    const y = square.wave.map(inUnit);
+    const flat = inUnit(square.deviation);
+    plot.x.max = 1e3 / square.frequency;
+    plot.show([{ name: "Square wave", color: "series-1", x0: step / 2, dx: step, y }], { lines: [{ y: flat, name: "Without tilt" }, { y: -flat }] });
+  }
+
+  const levelCard = card("1. Output level", levelStatus, levelHelp, level.node,
+    field("Wanted deviation (kHz)", target, "75 kHz is 100%."));
+  const tiltCard = card("2. Tilt correction", tiltStatus, tiltHelp, wave, tilt.node,
+    field("RC value that is active in the audio processor (µs)", rc, "In Stereo Tool: Lows tilt correction (RC), with its sign. Empty: the correction is off. The program needs this value to calculate the new one."));
+  const waiting = (node, text) => { node.className = "status big"; node.textContent = text; };
+  function show(t) {
+    const isSine = t?.signal === "sine";
+    const isSquare = t?.signal === "square";
+    signal.textContent = !t ? "Waiting for the first result…" : isSine ? `Sine wave, ${number(t.frequency, 1)} Hz` : isSquare ? `Square wave, ${number(t.frequency, 1)} Hz` : "No test signal";
+    signalHelp.textContent = isSine || isSquare ? "" : "Switch on a test tone in the audio processor. During the tone, pilot, RDS and program must be off.";
+    // The results of the other test signal stay, but they are not live.
+    levelCard.style.opacity = isSquare ? 0.6 : 1;
+    tiltCard.style.opacity = isSine ? 0.6 : 1;
+    if (isSine) showLevel(t);
+    else if (levelStatus.textContent === "") waiting(levelStatus, "Select a Bessel tone, for example 31189.4 Hz");
+    if (isSquare) { square = t; showTilt(); } else if (!square) waiting(tiltStatus, "Select a square wave of 30 to 100 Hz");
+  }
+  show(null);
+  return {
+    streams: ["tone"],
+    node: element("div", { className: "screen" },
+      element("p", { className: "status warning", textContent: "The test tones replace your program. Do this with a dummy load, at the lowest power, or when the station is permitted to send tests." }),
+      card("Received signal", signal, signalHelp),
+      element("form", { className: "settings", onsubmit: (event) => event.preventDefault() }, levelCard, tiltCard)),
+    tone: show,
+  };
+}
+
 /** Free-space calculation of the field strength and the ERP. The antenna factor is for 50 Ω. */
 const fieldStrength = (dbuv, mhz, gainDbi) => dbuv + 20 * Math.log10(mhz) - gainDbi - 29.78;
 /** 1 kW ERP from a half-wave dipole gives 106.92 dBµV/m at 1 km. */
@@ -2565,7 +2692,7 @@ function inspection() {
   };
 }
 
-const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, Report: inspection, Scan: scan, Logger: logger, Alarms: alarms, Recorder: recorder, Condition: condition, RDS: rds, Audio: audio, Receiver: receiver, Dongle: dongle, Calibration: calibration, Remote: remote, Settings: settings };
+const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, Report: inspection, Scan: scan, Logger: logger, Alarms: alarms, Adjustment: adjustment, Recorder: recorder, Condition: condition, RDS: rds, Audio: audio, Receiver: receiver, Dongle: dongle, Calibration: calibration, Remote: remote, Settings: settings };
 
 function openScreen(name) {
   app.screenName = SCREENS[name] ? name : "Monitor";
