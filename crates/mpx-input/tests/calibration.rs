@@ -272,3 +272,33 @@ fn automatic_gain_uses_the_converter_well() {
         }
     }
 }
+
+/// A dongle can need only -38.5 dBm for the full range with the lowest gain, as a measurement of
+/// S. Simon shows (simonsdialogs.com, September 2014). This is 29 dB less than in the simulation.
+/// Not all gains are then possible with the levels of a tinySA, but the calibration must end.
+#[test]
+fn sensitive_dongle_can_be_calibrated() {
+    const FULL_SCALE: f64 = 107.0 - 38.5;
+    for loss_db in [0.0, 10.0, 20.0, 30.0] {
+        let mut bench = Bench::new(&[]);
+        bench.dongle = dongle(0.0, MpxConfig::default()).with_full_scale(FULL_SCALE);
+        let plan = LevelPlan {
+            loss_db,
+            ..Default::default()
+        };
+        let calibration = calibrate(plan, &[], &mut bench);
+        let measured = calibration.corrections.iter().flatten().count();
+        println!("{loss_db} dB: {measured} gains");
+        assert!(measured >= 16, "{loss_db} dB: {measured}");
+        for (index, &gain) in GAINS.iter().enumerate() {
+            let dbfs = 30.0 - FULL_SCALE + SimulatedTuner::real_gain(index);
+            let level = calibration.input_level(dbfs, gain, 98e6, 0.0).unwrap();
+            // The simulated gains have errors to 1.5 dB, thus an estimated gain has 3 dB or less.
+            let limit = match level.status {
+                LevelStatus::Calibrated => 0.12,
+                LevelStatus::Estimated => 3.1,
+            };
+            assert!((level.dbuv - 30.0).abs() < limit, "{gain} dB: {level:?}");
+        }
+    }
+}

@@ -6,7 +6,7 @@ a standard. At the end, it makes a report as PDF and JSON.
 ## Procedure
 
 1. Calibrate the clock of the dongle (*Calibration*). Without this, the uncertainty of the carrier
-   frequency is 3 ppm, thus approximately 300 Hz.
+   frequency is 3 ppm, thus approximately 300 Hz. With it, the uncertainty is 1 ppm.
 2. Tune to the station. Look at *Receiver*: the location must be suitable, and the converter must not
    be at its limit.
 3. Open *Report*, select the limits and click *Start the inspection*. Use 15 minutes or more, because

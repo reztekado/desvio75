@@ -13,8 +13,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const DIRECTORY: &str = "desvio75-reports";
-/// Possible clock error of a dongle in ppm, with and without a calibration.
-const CLOCK_ERROR: [f64; 2] = [0.5, 3.0];
+/// Possible clock error of a dongle in ppm, with and without a calibration. The data sheet of the
+/// RTL-SDR Blog V3 has a temperature drift of 0.5 to 1 ppm, and an initial error of 0 to 2 ppm.
+const CLOCK_ERROR: [f64; 2] = [1.0, 3.0];
 /// A shorter inspection has no 60 s MPX power.
 const MIN_SECONDS: f64 = 60.0;
 

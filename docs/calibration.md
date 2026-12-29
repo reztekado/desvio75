@@ -34,6 +34,14 @@ generator. Part 2 measures the frequency response at 88, 93, 98, 103 and 108 MHz
 - In a simulation with gain errors of 1.5 dB, the method had an error of less than 0.05 dB.
 - The calibration uses a tone. It is also correct for FM stations, because an FM signal has a
   constant level. For weak stations, the noise in the channel increases the reading.
+- The sensitivity of dongles is different. A very sensitive one can receive too much level from the
+  generator at the highest gains. The program then estimates these gains, with an error of some dB. Only weak
+  stations need them. The attenuator of 10 dB is a good value for all dongles.
+- Do not trust a single level too much: [measurements of an R820T dongle at 1 GHz](https://simonsdialogs.com/2014/09/r820t-rtl2832u-sdr-usb-stick-using-it-as-a-poor-mans-spectrum-analyzer-level-linearity-level-accuracy/)
+  show that a change of 10 dB at the input can give a change of only 9.3 dB with the lowest gain, and 9.9 dB
+  with the highest gain. The calibration measures each gain with a converter level of -25 to -2 dBFS. The
+  automatic gain keeps the level in this range, thus this error is usually less than 1 dB. With a fixed gain and
+  a very low converter level, it can be larger.
 - Outside the calibrated frequencies (with a margin of 2 MHz), or with a gain that was not
   measured, the program shows "estimated".
 
@@ -56,6 +64,9 @@ tuners R820T, R820T2 and R828D.
 
 If you have a signal with a very accurate frequency, tune to it. The screen *Calibration* shows the clock
 error that this signal gives, as a mean of up to 20 s. *Use this value* stores it.
+
+The data sheet of the RTL-SDR Blog V3 has an initial error of 0 to 2 ppm, and a change of 0.5 to 1 ppm with the
+temperature. Thus the report uses an uncertainty of 1 ppm after a calibration, and 3 ppm without one.
 
 Many FM stations and simple generators are less accurate than the dongle. Do not use them for this
 calibration.

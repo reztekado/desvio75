@@ -124,8 +124,10 @@ pub struct LevelCalibrator {
     builder: GainTableBuilder,
     /// Readings of the active sweep in dBFS.
     sweep: Vec<Option<f64>>,
-    /// Levels of the generator that gave results.
+    /// Levels of the generator that cannot give new results. The first one is always good.
     used_levels: Vec<f64>,
+    /// Measurements without a result, one after the other.
+    failures: usize,
     points: Vec<FrequencyPoint>,
     progress: CalibrationProgress,
 }
@@ -154,6 +156,7 @@ impl LevelCalibrator {
             builder: GainTableBuilder::new(gains),
             sweep: Vec::new(),
             used_levels: Vec::new(),
+            failures: 0,
             points: Vec::new(),
         })
     }
@@ -258,29 +261,45 @@ impl LevelCalibrator {
     }
 
     fn finish_sweep(&mut self) {
+        /// The user can forget to change the generator, thus one more attempt is necessary.
+        const MAX_FAILURES: usize = 2;
         let level = self.progress.level_dbm;
         let result = self
             .builder
             .add_sweep(self.plan.to_input(level), &self.sweep);
-        let result = match result {
-            Ok(result) => result,
+        let message = match result {
+            Ok(result) => {
+                self.failures = 0;
+                let mut message = format!("New gain settings: {}.", result.new_gains);
+                if let Some(error) = result.step_error {
+                    message += &format!(
+                        " Step error of the generator: {error:+.2} dB. Linearity: {:.2} dB.",
+                        result.spread
+                    );
+                }
+                message
+            }
             Err(error) => {
-                self.progress.message = Some(format!(
-                    "This measurement is not used: {error}. Check the connection, the frequency \
-                     and the level."
-                ));
-                return;
+                let message = format!("This measurement is not used: {error}.");
+                self.failures += 1;
+                if self.used_levels.is_empty() || self.failures < MAX_FAILURES {
+                    self.progress.message = Some(format!(
+                        "{message} Check the connection, the frequency and the level."
+                    ));
+                    return;
+                }
+                // The dongle cannot measure this level, for example because of its noise.
+                self.failures = 0;
+                message
             }
         };
         self.used_levels.push(level);
-        let mut message = format!("New gain settings: {}.", result.new_gains);
-        if let Some(error) = result.step_error {
-            message += &format!(
-                " Step error of the generator: {error:+.2} dB. Linearity: {:.2} dB.",
-                result.spread
-            );
-        }
         self.progress.measured_gains = self.builder.corrections().iter().flatten().count();
+        self.select_next_level(message);
+    }
+
+    /// Continues with the next level, or with part 2 if no level can measure more gains.
+    fn select_next_level(&mut self, message: String) {
         // A level that was used before cannot give new results.
         let next = self
             .builder
@@ -288,13 +307,11 @@ impl LevelCalibrator {
             .into_iter()
             .map(|input| self.plan.to_generator(input))
             .find(|level| !self.used_levels.contains(level));
+        let mut message = message;
         if let Some(next) = next {
             self.progress.level_dbm = next;
         } else {
-            if self.progress.measured_gains < self.gains.len() {
-                message += " The generator cannot supply the level for the other gain settings. \
-                            The program estimates them.";
-            }
+            message += &self.missing_gains();
             // The first level has no step error, thus it is also the best level here.
             self.progress.level_dbm = self.used_levels[0];
             self.progress.frequency_mhz = self.plan.points_mhz[0];
@@ -302,6 +319,31 @@ impl LevelCalibrator {
             self.progress.readings.clear();
         }
         self.progress.message = Some(message);
+    }
+
+    /// Tells which gains have no measurement, and what the user can do.
+    fn missing_gains(&self) -> String {
+        let corrections = self.builder.corrections();
+        let mut text = String::new();
+        if let Some(first) = corrections.iter().position(Option::is_some)
+            && first > 0
+        {
+            text += &format!(
+                " The program estimates the gains below {} dB, because the level is not sufficient \
+                 for them. If you need them, use a smaller attenuator.",
+                self.gains[first]
+            );
+        }
+        if let Some(last) = corrections.iter().rposition(Option::is_some)
+            && last + 1 < corrections.len()
+        {
+            text += &format!(
+                " The program estimates the gains above {} dB, because the level is too high for \
+                 them or too near to the noise. Only weak stations need these gains.",
+                self.gains[last]
+            );
+        }
+        text
     }
 
     fn measure_point(&mut self, tuner: &mut dyn Tuner, kernels: &Kernels) -> Result<(), Error> {

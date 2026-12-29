@@ -33,6 +33,8 @@ pub struct SimulatedTuner {
     others: Vec<Station>,
     /// Carriers that the dongle makes itself: distance from the center in Hz, and level in dBFS.
     spurs: Vec<(f64, f64)>,
+    /// Input level that gives 0 dBFS with a gain of 0 dB, in dBµV.
+    full_scale: f64,
     center: f64,
     /// Real error of the simulated clock in parts per million.
     clock_error: f64,
@@ -55,6 +57,7 @@ impl SimulatedTuner {
             mpx,
             others: Vec::new(),
             spurs: Vec::new(),
+            full_scale: FULL_SCALE_DBUV,
             center: frequency - 300e3,
             clock_error: 0.0,
             ppm: 0.0,
@@ -89,6 +92,11 @@ impl SimulatedTuner {
         self
     }
 
+    /// Changes the sensitivity: the input level that gives 0 dBFS with a gain of 0 dB, in dBµV.
+    pub fn with_full_scale(self, full_scale: f64) -> Self {
+        Self { full_scale, ..self }
+    }
+
     /// Changes the signal at the input.
     pub fn set_input(&mut self, frequency: f64, input_dbuv: f64) {
         (self.frequency, self.input_dbuv) = (frequency, input_dbuv);
@@ -111,7 +119,7 @@ impl SimulatedTuner {
     }
 
     fn level_of(&self, frequency: f64, input_dbuv: f64) -> f64 {
-        input_dbuv - FULL_SCALE_DBUV + Self::real_gain(self.gain) + Self::response(frequency)
+        input_dbuv - self.full_scale + Self::real_gain(self.gain) + Self::response(frequency)
     }
 
     fn start_generators(&mut self) {
