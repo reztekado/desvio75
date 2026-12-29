@@ -382,3 +382,23 @@ form.settings .card .actions { position: static; padding: 12px 0 0; background: 
 .login form { width: min(360px, 90vw); display: grid; gap: 14px; padding: 24px; }
 .login h1 { margin: 0; font-size: 20px; }
 .login label { display: grid; gap: 6px; }
+
+/* Pages of the user guide. */
+#controls a, #guide a { color: var(--accent); }
+#guide { display: flex; flex-direction: row; align-items: flex-start; gap: 32px; height: auto; max-width: 1200px; margin: auto; padding: 24px 16px; }
+#guide nav { display: block; flex: 0 0 200px; position: sticky; top: 24px; padding: 0; border: 0; background: none; }
+#guide nav a { display: block; padding: 4px 8px; border-radius: 6px; text-decoration: none; }
+#guide nav a[aria-current] { background: var(--raised); color: var(--text); }
+#guide article { flex: 1; min-width: 0; font-size: 15px; line-height: 1.6; }
+#guide article > * { margin-bottom: 14px; }
+#guide h2, #guide h3 { margin-top: 28px; }
+#guide li { margin-bottom: 6px; }
+#guide table { display: block; overflow-x: auto; border-collapse: collapse; }
+#guide th, #guide td { padding: 5px 10px; border: 1px solid var(--border); text-align: left; vertical-align: top; }
+#guide code { background: var(--raised); border-radius: 4px; padding: 1px 4px; }
+#guide pre { background: var(--raised); border-radius: 6px; padding: 10px; overflow-x: auto; }
+#guide pre code { padding: 0; }
+@media (max-width: 800px) {
+  #guide { display: block; }
+  #guide nav { position: static; margin-bottom: 24px; }
+}

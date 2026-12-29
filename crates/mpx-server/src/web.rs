@@ -5,6 +5,7 @@
 
 use crate::display::{Frame, Stream};
 use crate::engine::{Command, Engine, Message, Needs, Subscriptions};
+use crate::guide;
 use crate::inspection::ReportFiles;
 use crate::log::LogDirectory;
 use crate::monitoring::Monitoring;
@@ -309,6 +310,7 @@ fn router(site: Site) -> Router {
         .route("/logout", post(log_out))
         .route("/restart", post(restart))
         .route("/reports/{name}", get(report))
+        .route("/guide/{name}", get(guide_page))
         .route("/logs/{name}", get(log))
         .route("/recordings/{name}", get(recording))
         .route("/update/permit", post(permit_update))
@@ -324,7 +326,7 @@ fn router(site: Site) -> Router {
         .with_state(site)
 }
 
-fn file(content_type: &'static str, content: &'static str) -> Response {
+fn file(content_type: &'static str, content: impl IntoResponse) -> Response {
     let headers = [
         (header::CONTENT_TYPE, content_type),
         (header::CACHE_CONTROL, "no-store"),
@@ -398,6 +400,14 @@ fn is_local(headers: &HeaderMap, hosts: &[String]) -> bool {
 
 async fn instance(State(site): State<Site>) -> String {
     site.shared.instance.clone()
+}
+
+/// A document of the user guide.
+async fn guide_page(UrlPath(name): UrlPath<String>) -> Response {
+    match guide::page(&name) {
+        Some(page) => file("text/html", page),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// The PDF or JSON file of a report.

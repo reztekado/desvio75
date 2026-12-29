@@ -79,7 +79,7 @@ jobs:
     env:
       NAME: desvio75-fedora-${{ matrix.release }}
     steps:
-      - run: dnf -y install git-core gcc alsa-lib-devel pipewire-devel clang-devel cmake cargo rust rustfmt clippy tar gzip gh
+      - run: dnf -y install git-core gcc alsa-lib-devel pipewire-devel clang-devel cmake cargo rust rustfmt clippy gzip zip unzip gh
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -100,15 +100,17 @@ jobs:
           kill -INT $!
           wait $!
           test -s test-settings.json
-      # The tar format keeps the permission to run the program.
+      # The program of zip stores the permission to run the program, and the test needs it.
       - run: |
           mkdir "$NAME"
           cp -r target/release/desvio75 README.md LICENSE docs packaging/linux/60-desvio75.rules "$NAME"
-          tar -czf "$NAME.tar.gz" "$NAME"
+          zip -qr "$NAME.zip" "$NAME"
+          unzip -q "$NAME.zip" -d test-zip
+          "test-zip/$NAME/desvio75" --version
       - if: env.IS_RELEASE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$BUILD" "$NAME.tar.gz" --clobber
+        run: gh release upload "$BUILD" "$NAME.zip" --clobber
 
   windows:
     needs: prepare

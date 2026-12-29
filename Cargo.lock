@@ -1383,7 +1383,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-alarm"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "jiff",
  "lettre",
@@ -1396,7 +1396,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "clap",
  "crossterm",
@@ -1414,14 +1414,14 @@ dependencies = [
 
 [[package]]
 name = "mpx-dsp"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "rustfft",
 ]
 
 [[package]]
 name = "mpx-input"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cpal",
  "hound",
@@ -1436,7 +1436,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-meter"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "mpx-dsp",
  "mpx-sim",
@@ -1445,7 +1445,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-rtlsdr"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cc",
  "libusb1-sys",
@@ -1454,7 +1454,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-scan"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "mpx-dsp",
  "mpx-input",
@@ -1466,7 +1466,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-server"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -1487,6 +1487,7 @@ dependencies = [
  "ogg",
  "opusic-c",
  "pdf-writer",
+ "pulldown-cmark",
  "rcgen",
  "rustls",
  "serde",
@@ -1499,7 +1500,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-sim"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "mpx-dsp",
  "rustfft",
@@ -1507,7 +1508,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-sound"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cpal",
  "libc",
@@ -1945,6 +1946,24 @@ checksum = "00f528c9ee4b908f08eb962dc889d0131b4f10de6eecd9e83c18fbaee1bef229"
 dependencies = [
  "unicode-ident",
 ]
+
+[[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags",
+ "memchr",
+ "pulldown-cmark-escape",
+ "unicase",
+]
+
+[[package]]
+name = "pulldown-cmark-escape"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
 
 [[package]]
 name = "quote"
@@ -2787,6 +2806,12 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-ident"

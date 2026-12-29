@@ -30,6 +30,7 @@ socket2 = { version = "0.6", features = ["all"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 libflac-sys = "0.3"
 pdf-writer = "0.16"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 jiff = "1"
 ogg = "0.9"
 hound = "3"
