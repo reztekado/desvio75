@@ -335,7 +335,15 @@ export class Plot extends Surface {
     const right = this.pointer > this.width / 2;
     this.tip.style.left = right ? `${this.margin.left + 8}px` : "auto";
     this.tip.style.right = right ? "auto" : `${this.margin.right + 8}px`;
-    this.tip.style.top = `${this.margin.top + 8}px`;
+    this.tip.style.top = `${this.tipTop()}px`;
+  }
+
+  /** The tooltip is below the `title`, if this node is above the upper part of the diagram. */
+  tipTop() {
+    const top = this.margin.top + 8;
+    if (!this.title) return top;
+    const start = this.title.offsetTop - this.node.offsetTop;
+    return start < this.height / 2 ? Math.max(top, start + this.title.offsetHeight + 4) : top;
   }
 
   /** Values of the markers for the main series, and their difference. */

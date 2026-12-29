@@ -691,7 +691,10 @@ function monitor() {
   const scopes = { [STREAMS.scope]: new Afterglow(), [STREAMS.quadrature]: new Afterglow() };
   const traces = { rf: new Trace(), multiplex: new Trace() };
   const names = { spectrum: element("span"), scope: element("span"), quadrature: element("span"), audio: element("span") };
-  const panel = (graph, position, title) => element("section", { className: "panel" }, graph.node, element("h2", { className: position }, title));
+  const panel = (graph, position, title) => {
+    graph.title = element("h2", { className: position }, title);
+    return element("section", { className: "panel" }, graph.node, graph.title);
+  };
   const full = button("⛶", () => (document.fullscreenElement ? document.exitFullscreen() : node.requestFullscreen()), "Full screen");
   full.className = "full-screen";
   full.ariaLabel = "Full screen";
