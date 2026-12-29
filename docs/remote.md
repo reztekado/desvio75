@@ -59,7 +59,7 @@ Beside *Listen*, select where you hear the audio:
 |---|---|---|
 | Speaker | The audio output of the computer with the program | – |
 | Opus 64, 128, 256 | This browser, with a small loss | 64, 128 or 256 kbit/s |
-| FLAC | This browser, without loss: 48 kHz, 16 bits | Up to 1.6 Mbit/s |
+| FLAC | This browser, without loss: 48 kHz, 16 bits | Usually 0.6 to 1 Mbit/s |
 
 This selection and the buffer are different for each browser. The audio needs a new version of Chrome, Edge, Firefox
 or Safari. A format that the browser cannot play has the text *not in this browser*.

@@ -8,7 +8,7 @@ use mpx_meter::MonitorConfig;
 use opusic_c::{Application, Bitrate, Channels, Encoder as OpusEncoder, SampleRate};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Sample rate of the audio for the browsers.
 const STREAM_RATE: u32 = 48_000;
@@ -111,18 +111,26 @@ pub struct AudioPacket {
     pub bytes: Vec<u8>,
 }
 
-enum Encoder {
+enum Codec {
     Opus(OpusEncoder),
     Flac(FlacEncoder),
 }
 
-impl Encoder {
+struct Encoder {
+    codec: Codec,
+    /// Times of the blocks that the codec did not give back until now.
+    times: VecDeque<f64>,
+}
+
+impl Codec {
     fn new(format: AudioFormat) -> Result<Self, Error> {
         let kilobits = match format {
             AudioFormat::Opus64 => 64,
             AudioFormat::Opus128 => 128,
             AudioFormat::Opus256 => 256,
-            AudioFormat::Flac => return Ok(Self::Flac(FlacEncoder::default())),
+            AudioFormat::Flac => {
+                return Ok(Self::Flac(FlacEncoder::new(STREAM_RATE, PACKET_FRAMES)?));
+            }
         };
         let failed = |error| format!("Opus encoder: {error:?}");
         let mut encoder =
@@ -134,26 +142,50 @@ impl Encoder {
         Ok(Self::Opus(encoder))
     }
 
-    /// Adds the data of one packet to `output`.
-    fn encode(&mut self, frames: &[[f32; 2]], output: &mut Vec<u8>) -> Result<(), Error> {
+    /// Data of the oldest block that is ready. It is empty if no block is ready.
+    fn encode(&mut self, block: &[[f32; 2]]) -> Result<Vec<u8>, Error> {
         /// Highest length in RFC 6716 for 40 ms.
         const MAX_OPUS: usize = 2 * 1275 + 7;
         match self {
             Self::Opus(encoder) => {
-                let start = output.len();
-                output.resize(start + MAX_OPUS, 0);
+                let mut output = vec![0; MAX_OPUS];
                 let length = encoder
-                    .encode_float_to_slice(frames.as_flattened(), &mut output[start..])
+                    .encode_float_to_slice(block.as_flattened(), &mut output)
                     .map_err(|error| format!("Opus encoder: {error:?}"))?;
-                output.truncate(start + length);
+                output.truncate(length);
+                Ok(output)
             }
             Self::Flac(encoder) => {
                 let sample = |x: f32| (x * 32767.0).round() as i32;
-                let samples: Vec<[i32; 2]> = frames.iter().map(|f| f.map(sample)).collect();
-                encoder.encode(&samples, output);
+                let samples: Vec<[i32; 2]> = block.iter().map(|f| f.map(sample)).collect();
+                encoder.encode(&samples)
             }
         }
-        Ok(())
+    }
+}
+
+impl Encoder {
+    fn new(format: AudioFormat) -> Result<Self, Error> {
+        Ok(Self {
+            codec: Codec::new(format)?,
+            times: VecDeque::new(),
+        })
+    }
+
+    /// Adds a block, and gives the message with the oldest block that is ready.
+    fn encode(&mut self, block: &[[f32; 2]], time: f64) -> Result<Option<Vec<u8>>, Error> {
+        self.times.push_back(time);
+        let data = self.codec.encode(block)?;
+        if data.is_empty() {
+            return Ok(None);
+        }
+        let time = self.times.pop_front().unwrap_or(time);
+        let mut message = Vec::with_capacity(16 + data.len());
+        message.extend((Stream::Listen as u8 as f32).to_le_bytes());
+        message.extend([0; 4]);
+        message.extend(time.to_le_bytes());
+        message.extend(data);
+        Ok(Some(message))
     }
 }
 
@@ -202,12 +234,9 @@ impl AudioStreamer {
         for (n, block) in blocks.iter().enumerate() {
             let time = start + (n * PACKET_FRAMES) as f64 / f64::from(STREAM_RATE);
             for (&format, encoder) in &mut self.encoders {
-                let mut bytes = Vec::with_capacity(4096);
-                bytes.extend((Stream::Listen as u8 as f32).to_le_bytes());
-                bytes.extend([0; 4]);
-                bytes.extend(time.to_le_bytes());
-                encoder.encode(block, &mut bytes)?;
-                packets.push(AudioPacket { format, bytes });
+                if let Some(bytes) = encoder.encode(block, time)? {
+                    packets.push(AudioPacket { format, bytes });
+                }
             }
         }
         self.waiting = rest.to_vec();
