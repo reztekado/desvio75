@@ -1,7 +1,7 @@
 # MPX analyzer
 
 Software for measurements on FM broadcast signals with an RTL-SDR Blog V3 receiver.
-The main goals are accuracy first, then speed. The targets are Fedora 44/45 and Windows 10/11.
+The main goals are accuracy first, then speed. The targets are all supported Fedora versions and Windows 10/11.
 
 **Status: phase 4 of 6.** The graphical display and all measurements operate with an RTL-SDR dongle, a
 sound card, a file or a simulated station. The measurements were tested with an RTL-SDR Blog V3. The

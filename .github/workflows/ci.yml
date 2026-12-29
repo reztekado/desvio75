@@ -21,11 +21,24 @@ env:
   IS_RELEASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 jobs:
-  draft:
+  prepare:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      fedora: ${{ steps.fedora.outputs.releases }}
     steps:
+      # The release system of Fedora gives all versions that are released and have support. Thus a new
+      # version comes automatically, and an old one goes at the end of its support.
+      - id: fedora
+        run: |
+          releases="$(curl --silent --show-error --fail --retry 5 --retry-all-errors --max-time 30 \
+            "https://bodhi.fedoraproject.org/releases/?state=current&rows_per_page=100" |
+            jq --compact-output --exit-status \
+              '[.releases[] | select(.id_prefix == "FEDORA" and .state == "current") | .version | tonumber]
+               | sort | select(length > 0)')"
+          echo "Fedora versions: $releases"
+          echo "releases=$releases" >> "$GITHUB_OUTPUT"
       - if: env.IS_RELEASE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -34,13 +47,13 @@ jobs:
             --title "Build $GITHUB_RUN_NUMBER (not complete)" --notes "Commit $GITHUB_SHA"
 
   fedora:
-    needs: draft
+    needs: prepare
     permissions:
       contents: write
     strategy:
       fail-fast: false
       matrix:
-        release: [44, 45]
+        release: ${{ fromJSON(needs.prepare.outputs.fedora) }}
     runs-on: ubuntu-latest
     container: registry.fedoraproject.org/fedora:${{ matrix.release }}
     env:
@@ -75,7 +88,7 @@ jobs:
         run: gh release upload "$BUILD" "$NAME.tar.gz" --clobber
 
   windows:
-    needs: draft
+    needs: prepare
     permissions:
       contents: write
     runs-on: windows-latest
@@ -112,13 +125,14 @@ jobs:
 
   # Runs only if all tests passed. A release that is not a draft any more stays.
   complete:
-    needs: [fedora, windows]
+    needs: [prepare, fedora, windows]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      FEDORA: ${{ join(fromJSON(needs.prepare.outputs.fedora), ', ') }}
     steps:
       - run: |
           gh release download "$BUILD" --dir files
@@ -126,7 +140,7 @@ jobs:
           sha256sum mpx-* > SHA256SUMS
           gh release upload "$BUILD" SHA256SUMS --clobber
           gh release edit "$BUILD" --draft --title "Build $GITHUB_RUN_NUMBER ($(echo "$GITHUB_SHA" | cut -c1-7))" \
-            --notes "Commit $GITHUB_SHA. All tests passed on Fedora 44, Fedora 45 and Windows."
+            --notes "Commit $GITHUB_SHA. All tests passed on Fedora ($FEDORA) and Windows."
           gh release list --limit 100 --json tagName,isDraft --jq \
             '.[] | select(.isDraft and (.tagName | startswith("build-")) and .tagName != env.BUILD) | .tagName' |
             while read -r old; do gh release delete "$old" --yes; done
