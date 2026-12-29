@@ -736,13 +736,18 @@ mod tests {
                 thread::sleep(Duration::from_millis(20));
             };
             stream.set_nonblocking(false).unwrap();
-            let mut received = [0; 13];
             thread::sleep(Duration::from_millis(50));
             uecp.update(&settings, &data, 0.1);
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
-            stream.read_exact(&mut received).unwrap();
+            // The length is not constant, because some values need two bytes.
+            let mut received = Vec::new();
+            while received.last() != Some(&STOP) {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                received.extend(byte);
+            }
             assert_eq!(decode(&received).2, [1, 0, 0, 0xB0, 0x45]);
         }
     }
