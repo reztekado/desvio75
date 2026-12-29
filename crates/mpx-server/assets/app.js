@@ -804,8 +804,9 @@ const scopeCurves = (values) => {
 
 /** Vertical or horizontal bar with colors from blue to red. */
 class ColorBar {
-  constructor({ name, min, max, vertical = false }) {
-    Object.assign(this, { min, max, vertical });
+  /** `position` gives the place of a value in percent. The usual scale is linear. */
+  constructor({ name, min, max, vertical = false, position = (x) => (100 * (x - min)) / (max - min) }) {
+    Object.assign(this, { position, vertical });
     this.amount = element("div", { className: "amount" });
     this.mark = element("div", { className: "mark", hidden: true });
     this.value = element("b", { textContent: "–" });
@@ -816,13 +817,56 @@ class ColorBar {
   }
 
   show(value, mark = null, text = "") {
-    const part = (x) => 100 * Math.max(0, Math.min(1, (x - this.min) / (this.max - this.min) || 0));
+    const part = (x) => Math.max(0, Math.min(100, this.position(x) || 0));
     const rest = 100 - (Number.isFinite(value) && value !== null ? part(value) : 0);
     this.amount.style.clipPath = this.vertical ? `inset(${rest}% 0 0 0)` : `inset(0 ${rest}% 0 0)`;
     this.mark.hidden = mark === null || !Number.isFinite(mark);
     this.mark.style.left = `${part(mark)}%`;
     this.value.textContent = text || "–";
   }
+}
+
+/**
+ * Level bars in dB. The scale has a level and its place in percent for each point, and is linear between
+ * two points. Low levels have less space. Each zone has its lower end and its color.
+ */
+const AUDIO_LEVELS = {
+  scale: [[-60, 0], [-30, 18], [-24, 25], [3, 100]],
+  lines: [-60, -50, -40, -30, -24, -20, -16, -12, -8, -4, 0],
+  withoutNumber: [-50, -30],
+  zones: [[-60, "good"], [-12, "warning"], [-8, "critical"]],
+};
+
+function levelPosition(db) {
+  const { scale } = AUDIO_LEVELS;
+  const next = Math.max(1, scale.findIndex(([level]) => db <= level));
+  const [[low, start], [high, end]] = db > scale.at(-1)[0] ? scale.slice(-2) : [scale[next - 1], scale[next]];
+  return start + ((end - start) * (db - low)) / (high - low);
+}
+
+/** Marks at some levels, as children of a scale or a bar. */
+const levelMarks = (levels, className, text = () => "") => levels.map((db) => {
+  const mark = element("span", { className, textContent: text(db) });
+  mark.style.left = `${levelPosition(db)}%`;
+  return mark;
+});
+
+/** A horizontal bar with color zones. The part above the level is dark, and lines divide the bar. */
+function levelBar(name) {
+  const { lines, zones } = AUDIO_LEVELS;
+  const bar = new ColorBar({ name, position: levelPosition });
+  const colors = zones.map(([start, color], n) => `var(--${color}) ${levelPosition(start)}% ${n + 1 < zones.length ? levelPosition(zones[n + 1][0]) : 100}%`);
+  bar.node.style.setProperty("--zones", `linear-gradient(to right, ${colors.join(", ")})`);
+  bar.amount.after(...levelMarks(lines, "line"));
+  return bar;
+}
+
+/** The numbers and the marks above the bars, with a mark for each 1 dB in the wide part. */
+function levelScale() {
+  const { lines } = AUDIO_LEVELS;
+  const small = [...steps(-55, -35, 10), ...steps(-23, 3, 1)].filter((db) => !lines.includes(db));
+  return element("div", { className: "bar-scale" },
+    ...levelMarks(lines.filter((db) => !AUDIO_LEVELS.withoutNumber.includes(db)), "number", (db) => number(db, 0)), ...levelMarks(lines, "tick large"), ...levelMarks(small, "tick"));
 }
 
 /** All important data on one page without scrolling. */
@@ -864,16 +908,11 @@ function monitor() {
     modulation: tile("+ Mod −", unit().name, "wide", "Positive and negative peak deviation"),
     pilot: tile("Pilot", unit().name, "", "Deviation of the 19 kHz pilot"),
     rds: tile("RDS", unit().name, "", "Deviation of the RDS subcarrier"),
-    channels: tile("L  R", unit().name, "wide", "Peaks of the left and right channel without de-emphasis"),
+    channels: tile("De-mod", unit().name, "wide", "Peaks of the left and right channel without de-emphasis"),
   };
-  const levels = ["left", "right"].map((key) => ({ key, rms: null, bar: new ColorBar({ name: key === "left" ? "L" : "R", min: -40, max: 6 }) }));
-  const loudness = tile("LUFS", "3 s", "", "Short-term loudness");
+  const levels = ["left", "right"].map((key) => ({ key, bar: levelBar(key === "left" ? "L" : "R") }));
+  const loudness = tile("LUFS-S", "", "", "Short-term loudness of EBU R 128: 3 s, without a gate");
   const psr = tile("PSR", "dB", "", "Peak to short-term loudness ratio");
-  const scale = element("div", { className: "bar-scale" }, ...[-36, -30, -24, -18, -12, -6, 0].map((db) => {
-    const mark = element("span", { textContent: number(db, 0) });
-    mark.style.left = `${(100 * (db + 40)) / 46}%`;
-    return mark;
-  }));
 
   const margin = { left: 4, right: 32, top: 20, bottom: 4 };
   const decibels = () => ({ min: -90, max: 0, ticks: steps(-84, 0, 12), opposite: true });
@@ -926,8 +965,8 @@ function monitor() {
     element("section", { className: "panel numbers" },
       element("div", { className: "readings" }, ...Object.values(tiles).map((t) => t.node)),
       element("div", { className: "loudness" },
-        element("div", { className: "levels", title: "Audio level after the de-emphasis. The line is the peak without de-emphasis. 0 dB is 75 kHz (100%)." },
-          scale, ...levels.map(({ bar }) => bar.node)),
+        element("div", { className: "levels", title: "Audio after the de-emphasis. Bar: RMS level of 600 ms. Line: peak. 0 dB is 75 kHz (100%). Green to −12 dB, yellow to −8 dB, red above." },
+          levelScale(), ...levels.map(({ bar }) => bar.node)),
         loudness.node, psr.node)),
     panel(loudnessGraph, "bottom right", "Short-term loudness"),
     panel(rf, "bottom left", "RF spectrum"),
@@ -950,7 +989,7 @@ function monitor() {
   applyOptions(scopeOptions());
   return {
     get streams() {
-      return ["rf", "spectrum", "vector", "audio", ...(scopeOptions().style === "phosphor" ? ["phosphor", "phosphor2"] : ["scope", "quadrature"])];
+      return ["rf", "spectrum", "audio", ...(scopeOptions().style === "phosphor" ? ["phosphor", "phosphor2"] : ["scope", "quadrature"])];
     },
     node,
     scopeOptions: applyOptions,
@@ -1008,7 +1047,7 @@ function monitor() {
       tiles.channels.show(["left", "right"].map((key) => number(inUnit(stereo[key].peak), 0)).join(" "));
       loudness.show(number(r.loudness.short_term));
       psr.show(number(r.loudness.psr), psrState(r.loudness.psr));
-      for (const { key, rms, bar } of levels) bar.show(rms, 20 * Math.log10(stereo[key].peak / FULL_DEVIATION));
+      for (const { key, bar } of levels) bar.show(stereo[key].bar_db, stereo[key].peak_deemphasized_db);
     },
     history(points) {
       const minutes = -loudnessGraph.x.min;
@@ -1061,12 +1100,6 @@ function monitor() {
           return { name, color: curveColor(name), x0, dx, y: levels.map((level, k) => level + (AUDIO_SLOPE - 3) * (x0 + k * dx - log(1e3))) };
         };
         audioSpectrum.show(audioCurves.map(curve).reverse());
-      } else if (stream === STREAMS.vector) {
-        levels.forEach((level, side) => {
-          let sum = 0;
-          for (let n = side; n < values.length; n += 2) sum += values[n] ** 2;
-          level.rms = 10 * Math.log10((2 * sum) / (values.length / 2));
-        });
       }
     },
   };
@@ -1440,7 +1473,7 @@ function audio() {
     const value = element("div", { className: "value", textContent: "–" });
     return { value, node: element("div", { className: "tile" }, element("div", { className: "muted", textContent: name }), value) };
   };
-  const tiles = { momentary: tile("Momentary (0.4 s)"), short_term: tile("Short-term (3 s)"), ten_seconds: tile("Long (10 s)"), psr: tile("PSR (dB)") };
+  const tiles = { momentary: tile("LUFS-M (0.4 s)"), short_term: tile("LUFS-S (3 s)"), long_term: tile("LUFS-L (10 s)"), integrated: tile("LUFS-I (all)"), psr: tile("PSR (dB)") };
   const meters = ["left", "right"].map((key) => ({
     key,
     meter: new Meter({ name: key === "left" ? "Left, peak" : "Right, peak", unit: unit().name, min: 0, max: unit().large, limit: inUnit(FULL_DEVIATION) }),
@@ -1456,14 +1489,14 @@ function audio() {
     streams: ["vector"],
     node: element("div", { className: "screen" },
       element("div", { className: "toolbar" },
-        button("Reset", () => send({ command: "reset" }), "Starts the held peak of the PSR and all statistics again"),
+        button("Reset", () => send({ command: "reset" }), "Starts LUFS-L, LUFS-I, the held peak of the PSR and all statistics again"),
         select("Vector gain", [[1, "× 1"], [2, "× 2"], [5, "× 5"], [10, "× 10"]], 1, (gain) => { vector.gain = gain; }),
         element("span", { className: "muted", textContent: "0 LUFS refers to 75 kHz deviation after the de-emphasis" })),
       element("div", { className: "columns" },
         element("div", { className: "screen" },
-          card(["Loudness in LUFS, and PSR ", element("small", { textContent: "BS.1770-4, AES e-Brief 373" })],
+          card(["Loudness in LUFS, and PSR ", element("small", { textContent: "EBU R 128, AES e-Brief 373" })],
             element("div", { className: "tiles" }, ...Object.values(tiles).map((t) => t.node)),
-            element("p", { className: "muted", textContent: "PSR: sample peak (decay 0.5 dB/s) minus the short-term loudness. A low value shows strong compression." })),
+            element("p", { className: "muted", textContent: "LUFS-L and LUFS-I: mean value of 10 s and since the last reset, without the quiet parts. PSR: sample peak (decay 0.5 dB/s) minus the short-term loudness. A low value shows strong compression." })),
           card("Levels", ...meters.map(({ meter }) => meter.node), correlation.node),
           card("Audio output", output.node, element("div", { className: "actions" },
             button("Set 0 dB to the highest deviation", () => app.report && fit(), "Uses the highest deviation since the last reset")))),
@@ -2088,9 +2121,12 @@ function remote() {
 }
 
 /** Stations of the band, changes since a reference, and harmonics of the active station. */
+/** The FM band with the extended range of Brazil, from 76.1 MHz. */
+const DEFAULT_SCAN = { start_mhz: 76.1, stop_mhz: 108, seconds: 5 };
+
 function scan() {
   const mhzInput = (id) => element("input", { id, type: "number", min: 64, max: 108, step: 0.1, required: true });
-  const saved = store.get("scan", { start_mhz: 87.5, stop_mhz: 108, seconds: 5 });
+  const saved = store.get("scan_plan", DEFAULT_SCAN);
   const [from, to] = [mhzInput("scan-start"), mhzInput("scan-stop")];
   [from.value, to.value] = [saved.start_mhz, saved.stop_mhz];
   let { seconds } = saved;
@@ -2106,11 +2142,11 @@ function scan() {
     event.preventDefault();
     showMessage(null);
     const plan = { start_mhz: Number(from.value), stop_mhz: Number(to.value), seconds };
-    store.set("scan", plan);
+    store.set("scan_plan", plan);
     send({ command: "test_receiver", test: { scan: plan } });
   };
 
-  const plot = new Plot({ x: { min: 87.5, max: 108, label: "Frequency (MHz)" }, y: { min: -110, max: -30, label: "Level (dB)" }, unit: "dB", xUnit: "MHz",
+  const plot = new Plot({ x: { min: DEFAULT_SCAN.start_mhz, max: DEFAULT_SCAN.stop_mhz, label: "Frequency (MHz)" }, y: { min: -110, max: -30, label: "Level (dB)" }, unit: "dB", xUnit: "MHz",
     onPick: (mhz) => {
       const station = nearest(mhz);
       if (station && !testing) tune(station.frequency_mhz);
@@ -2992,6 +3028,7 @@ function openScreen(name) {
     const tab = button(title, () => openScreen(title));
     tab.role = "tab";
     tab.ariaSelected = String(title === app.screenName);
+    tab.tabIndex = title === app.screenName ? 0 : -1;
     return tab;
   }));
   byId("screen").replaceChildren(app.screen.node);
@@ -3003,6 +3040,16 @@ function openScreen(name) {
   if (app.reading) app.screen.reading?.(app.reading);
   subscribe();
 }
+
+/** The arrow keys change between the tabs. */
+byId("tabs").addEventListener("keydown", (event) => {
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  const names = Object.keys(SCREENS);
+  openScreen(names.at((names.indexOf(app.screenName) + step) % names.length));
+  byId("tabs").querySelector('[aria-selected="true"]').focus();
+});
 
 /** Uses the stored data, which come with the first state of the program. */
 function startScreen() {

@@ -43,7 +43,7 @@ frequency.
 | Mask | Spectrum mask of ITU-R SM.1268-5, Annex 1 |
 | Statistics | Deviation statistics of ITU-R SM.1268-5, Annex 2, and graphs of up to one hour |
 | RDS | All RDS data, group types and raw groups |
-| Audio | Loudness (BS.1770-4), PSR, levels, correlation and stereo image |
+| Audio | Loudness (EBU R 128), PSR, levels, correlation and stereo image |
 | Receiver | Load of the converter, quality of the measurement location, and processor |
 | Dongle | Tests of the dongle, its USB connection and its signal |
 | Calibration | Clock error (ppm) and input level in dBµV. See [calibration.md](calibration.md) |
@@ -77,8 +77,13 @@ the SCA subcarriers stay in kHz.
 - **Deviation:** the measurement uncertainty in ITU-R SM.1268 is 2 kHz. Thus the deviation and the lamp
   *> 75 kHz* are yellow from 73 to 77 kHz: it is not sure that the station has too much deviation. They
   are red only above 77 kHz with good reception. If *Measure deviation up to* is below 100 kHz, its value is below the numbers.
-- **Level bars:** RMS of L and R after the de-emphasis. The line is the peak without de-emphasis. 0 dB is
-  75 kHz deviation.
+- **De-mod:** peaks of L and R in the last second, without de-emphasis.
+- **Level bars:** L and R after the de-emphasis. 0 dB is 75 kHz deviation. The colors are green up to −12 dB, yellow
+  from −12 to −8 dB, and red above. They are only a help to read the level, and not a limit of a standard. The
+  scale is linear from −24 to +3 dB. Below, to −60 dB, it is compressed. The bar is the RMS level of the last
+  600 ms, which moves almost as a VU meter. The line is the peak. It rises immediately and falls by 20 dB in 1.7 s,
+  as in IEC 60268-18. The standard VU meter (IEC 60268-17) has a rise time of 300 ms and shows the mean value, not
+  the RMS value.
 - **Short-term loudness:** the last 10 minutes, with the time of your computer.
 - **RF spectrum:** the full range of the receiver. Each field of the grid is one FM channel of 200 kHz, and
   the active station is in the center of its field. Click on a station to tune to it. The bright part is
@@ -210,8 +215,15 @@ No other program can use this input during the measurement.
   starts at 74 kHz.
 - **C/N:** this is an estimate from the noise in the RDS band. In the simulation, its error is less
   than 1.5 dB.
-- **Loudness:** the values are the mean of 0.4 s, 3 s and 10 s, without a gate. 0 LUFS refers to a 1 kHz sine
-  wave with 75 kHz deviation in both channels after the de-emphasis. This is not the loudness in the studio.
+- **Loudness:** the program measures as EBU R 128 and ITU-R BS.1770 specify. LUFS-M (momentary) is the mean value of
+  0.4 s and LUFS-S (short-term) of 3 s. The standard has no gate for these two values. LUFS-I (integrated) is the
+  mean value since the last reset, with the two gates of the standard: parts below −70 LUFS, and parts more than
+  10 LU below the mean value, have no effect. LUFS-L (long-term) is the same for the last 10 s. It is not a part of
+  EBU R 128, and comes from the program LSP Referencer. LUFS-I passes the cases 3, 4 and 5 of EBU Tech 3341. With an
+  irregular signal of 90 s, the values agree with those of [libebur128](https://github.com/jiixyj/libebur128): the
+  largest difference is 0.02 LU.
+  0 LUFS refers to a 1 kHz sine wave with 75 kHz deviation in both channels after the de-emphasis. This is not the
+  loudness in the studio, thus the target of −23 LUFS in EBU R 128 is not a limit for these values.
 - **PSR:** the peak to short-term loudness ratio of AES Convention e-Brief 373. This is the sample peak of
   the two channels, with an instant rise and a decay of 0.5 dB/s, minus the short-term loudness (3 s).
   Negative values are 0. The program measures it after the de-emphasis.

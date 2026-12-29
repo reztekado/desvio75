@@ -43,9 +43,10 @@ pub struct ScanPlan {
 }
 
 impl Default for ScanPlan {
+    /// The FM band with the extended range of Brazil.
     fn default() -> Self {
         Self {
-            start_mhz: 87.5,
+            start_mhz: 76.1,
             stop_mhz: 108.0,
             seconds: 5.0,
         }
@@ -622,7 +623,7 @@ mod tests {
 
     #[test]
     fn groups_cover_all_stations() {
-        let stations: Vec<f64> = (0..=205).map(|n| 87.5e6 + f64::from(n) * RASTER).collect();
+        let stations: Vec<f64> = (0..=319).map(|n| 76.1e6 + f64::from(n) * RASTER).collect();
         for step in [1, 2, 3, 4, 7, 40] {
             let wanted: Vec<f64> = stations.iter().copied().step_by(step).collect();
             let groups = make_groups(&wanted);
@@ -630,7 +631,7 @@ mod tests {
             found.sort_by(f64::total_cmp);
             assert_eq!(found, wanted);
             println!("{} stations: {} groups", wanted.len(), groups.len());
-            assert!(groups.len() <= 26);
+            assert!(groups.len() <= 41);
         }
     }
 
@@ -644,7 +645,7 @@ mod tests {
             };
             plan.check().is_ok()
         };
-        assert!(check(87.5, 108.0, 5.0) && check(76.0, 95.0, 2.0));
+        assert!(check(87.5, 108.0, 5.0) && check(76.1, 108.0, 2.0));
         assert!(!check(108.0, 87.5, 5.0) && !check(87.5, 200.0, 5.0));
         assert!(!check(87.5, 108.0, 100.0) && !check(f64::NAN, 108.0, 5.0));
     }
