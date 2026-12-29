@@ -1,0 +1,17 @@
+[package]
+name = "mpx-scan"
+description = "Scan of the FM band and search for harmonics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mpx-dsp.workspace = true
+mpx-input.workspace = true
+mpx-meter.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+mpx-sim.workspace = true

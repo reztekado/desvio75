@@ -1,11 +1,14 @@
 //! Live values and tests of the receiver and its USB connection.
 
 use crate::display::{Frame, Stream};
+use crate::settings::Settings;
+use crate::source::TunerSource;
 use mpx_dsp::Kernels;
 use mpx_input::{
     ConnectionResult, ConnectionTest, Error, GainResult, GainTest, SignalMeter, SignalReport, Tuner,
 };
 use mpx_rtlsdr::LinkReport;
+use mpx_scan::{BandScan, HarmonicResult, HarmonicSearch, ScanOptions, ScanPlan, ScanResult};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -101,32 +104,65 @@ impl ReceiverMeter {
 pub enum TestKind {
     Connection,
     Gains,
+    Scan(ScanPlan),
+    Harmonics,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct TestResults {
     connection: Option<ConnectionResult>,
     gains: Option<GainResult>,
+    pub scan: Option<ScanResult>,
+    harmonics: Option<HarmonicResult>,
 }
 
 pub enum ReceiverTest {
     Connection(ConnectionTest),
     Gains(Box<GainTest>),
+    Scan(Box<BandScan>),
+    Harmonics(Box<HarmonicSearch>),
 }
 
 impl ReceiverTest {
-    /// `station` is its frequency relative to the center of the receiver.
-    pub fn new(kind: TestKind, kernels: Kernels, station: f64) -> Self {
-        match kind {
+    pub fn new(
+        kind: TestKind,
+        kernels: Kernels,
+        source: &TunerSource,
+        settings: &Settings,
+    ) -> Result<Self, Error> {
+        let station = source.carrier_offset;
+        let correct_rtl_filter = settings.front_end().correct_rtl_filter;
+        Ok(match kind {
             TestKind::Connection => Self::Connection(ConnectionTest::default()),
             TestKind::Gains => Self::Gains(Box::new(GainTest::new(kernels, station))),
-        }
+            TestKind::Scan(plan) => {
+                plan.check()?;
+                let options = ScanOptions {
+                    correct_rtl_filter,
+                    clock_ppm: source.ppm(),
+                    gain: match settings.gain {
+                        Some(gain) => Some(source.nearest_gain(gain)?),
+                        None => None,
+                    },
+                    level: source.profile.level.clone(),
+                    loss_db: settings.loss_db,
+                };
+                Self::Scan(Box::new(BandScan::new(kernels, plan, options)))
+            }
+            TestKind::Harmonics => {
+                let frequency = settings.frequency_mhz * 1e6;
+                let search = HarmonicSearch::new(kernels, frequency, correct_rtl_filter);
+                Self::Harmonics(Box::new(search))
+            }
+        })
     }
 
     pub fn progress(&self) -> f64 {
         match self {
             Self::Connection(test) => test.progress(),
             Self::Gains(test) => test.progress(),
+            Self::Scan(test) => test.progress(),
+            Self::Harmonics(test) => test.progress(),
         }
     }
 
@@ -143,6 +179,17 @@ impl ReceiverTest {
             Self::Gains(test) => test
                 .advance(tuner)?
                 .map(|result| results.gains = Some(result)),
+            // The display also shows the results before the end.
+            Self::Scan(test) => {
+                let is_complete = test.advance(tuner)?;
+                results.scan = Some(test.result().clone());
+                is_complete.then_some(())
+            }
+            Self::Harmonics(test) => {
+                let is_complete = test.advance(tuner)?;
+                results.harmonics = Some(test.result().clone());
+                is_complete.then_some(())
+            }
         }
         .is_some())
     }

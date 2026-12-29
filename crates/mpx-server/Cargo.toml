@@ -14,6 +14,7 @@ mpx-dsp.workspace = true
 mpx-input.workspace = true
 mpx-meter.workspace = true
 mpx-rtlsdr.workspace = true
+mpx-scan.workspace = true
 mpx-sim.workspace = true
 mpx-sound.workspace = true
 opusic-c = "1.6"

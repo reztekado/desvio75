@@ -8,7 +8,7 @@ use crate::remote::{RemoteSettings, RemoteStatus};
 use crate::settings::Settings;
 use crate::source::{Samples, Source, TunerSource, duration};
 use crate::speaker::{self, Speaker};
-use crate::storage::Storage;
+use crate::storage::{Reference, Storage};
 use mpx_dsp::{FrontEndConfig, Kernels};
 use mpx_input::{
     AdcMeter, CalibrationProgress, Error, InputStatus, LevelCalibrator, LevelPlan, Profile,
@@ -18,6 +18,7 @@ use mpx_meter::{
     Analyzer, AnalyzerConfig, BlockSignals, MASK_SECONDS, MaskReport, Monitor, Report,
 };
 use mpx_rtlsdr::devices;
+use mpx_scan::{Change, KnownStation, compare};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -79,6 +80,9 @@ pub enum Command {
         test: TestKind,
     },
     CancelTest,
+    /// Stores the stations of the last scan. The next scans show the changes.
+    StoreReference,
+    DeleteReference,
     /// Starts the measurement of the USB connection again.
     ResetLink,
     DeleteLevelCalibration,
@@ -171,6 +175,9 @@ enum Text<'a> {
         profile: Option<&'a Profile>,
         remote: RemoteStatus<'a>,
         plan: &'a Plan,
+        /// Date of the reference for the scan, and the changes since then.
+        reference_date: Option<&'a str>,
+        changes: Vec<Change>,
     },
     Report {
         time: f64,
@@ -547,7 +554,31 @@ impl Engine {
             profile: name.and_then(|name| contents.receivers.get(name)),
             remote: contents.remote.status(),
             plan: &contents.inspection,
+            reference_date: contents.reference.as_ref().map(|r| r.date.as_str()),
+            changes: self.changes(),
         });
+    }
+
+    /// Differences between the last complete scan and the reference.
+    fn changes(&self) -> Vec<Change> {
+        let scan = self.state.tests.scan.as_ref().filter(|s| s.is_complete);
+        let reference = self.storage.contents.reference.as_ref();
+        scan.zip(reference).map_or(Vec::new(), |(scan, reference)| {
+            let range = (scan.start_mhz, scan.stop_mhz);
+            compare(&reference.stations, &scan.stations, range)
+        })
+    }
+
+    fn store_reference(&mut self) -> Result<(), Error> {
+        let scan = self.state.tests.scan.as_ref().filter(|s| s.is_complete);
+        let scan = scan.ok_or("There is no complete scan.")?;
+        let real = |s: &&mpx_scan::Station| s.is_receiver_product != Some(true);
+        let stations = scan.stations.iter().filter(real);
+        self.storage.contents.reference = Some(Reference {
+            date: today(),
+            stations: stations.map(KnownStation::from).collect(),
+        });
+        Ok(())
     }
 
     /// The error comes last, because a new state removes the message of an old error.
@@ -641,7 +672,9 @@ impl Engine {
             },
             Command::Start => self.start(),
             Command::Stop => self.stop(None),
-            Command::Reset | Command::ResetMask if self.has_inspection() => {
+            Command::Reset | Command::ResetMask | Command::TestReceiver { .. }
+                if self.has_inspection() =>
+            {
                 self.reject(&"First, cancel the inspection.".into());
             }
             Command::Reset => {
@@ -692,6 +725,18 @@ impl Engine {
                 if self.test.is_some() {
                     self.start();
                 }
+            }
+            Command::StoreReference => match self.store_reference() {
+                Ok(()) => {
+                    self.save();
+                    self.send_state();
+                }
+                Err(error) => self.reject(&error),
+            },
+            Command::DeleteReference => {
+                self.storage.contents.reference = None;
+                self.save();
+                self.send_state();
             }
             Command::ResetLink => {
                 if let Some(Source::Tuner(source)) = self.active.as_mut().map(|a| &mut a.source) {
@@ -902,7 +947,14 @@ impl Engine {
             },
             None => return Err("Start a receiver first.".into()),
         };
-        let test = ReceiverTest::new(kind, self.kernels, source.carrier_offset);
+        let settings = &self.storage.contents.settings;
+        let test = match ReceiverTest::new(kind, self.kernels, &source, settings) {
+            Ok(test) => test,
+            Err(error) => {
+                self.activate(Source::Tuner(source));
+                return Err(error);
+            }
+        };
         self.test = Some((source, test));
         self.state.running = false;
         self.state.test_progress = Some(0.0);

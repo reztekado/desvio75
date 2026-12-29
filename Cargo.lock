@@ -1248,6 +1248,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mpx-scan"
+version = "0.1.0"
+dependencies = [
+ "mpx-dsp",
+ "mpx-input",
+ "mpx-meter",
+ "mpx-sim",
+ "serde",
+]
+
+[[package]]
 name = "mpx-server"
 version = "0.1.0"
 dependencies = [
@@ -1262,6 +1273,7 @@ dependencies = [
  "mpx-input",
  "mpx-meter",
  "mpx-rtlsdr",
+ "mpx-scan",
  "mpx-sim",
  "mpx-sound",
  "opusic-c",

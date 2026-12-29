@@ -6,6 +6,7 @@ use crate::inspection::Plan;
 use crate::remote::Remote;
 use crate::settings::Settings;
 use mpx_input::{Error, Profile};
+use mpx_scan::KnownStation;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -35,6 +36,14 @@ pub struct Contents {
     pub remote: Remote,
     /// Data of the last inspection, for the next one.
     pub inspection: Plan,
+    /// Known stations, to find changes with a scan of the band.
+    pub reference: Option<Reference>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reference {
+    pub date: String,
+    pub stations: Vec<KnownStation>,
 }
 
 /// Reads the file at the start and writes it after each change.

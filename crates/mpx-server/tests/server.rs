@@ -245,6 +245,43 @@ fn receiver_can_be_tested_on_the_web_page() {
     wait(&mut socket, |m| json(m, "report"));
 }
 
+/// The scan finds the simulated stations, and the reference shows no changes after that.
+#[test]
+fn band_can_be_scanned_on_the_web_page() {
+    let server = TestServer::start("scan");
+    let mut socket = connect(&server.url, server.url.trim_end_matches('/')).unwrap();
+    let send = |socket: &mut WebSocket<TcpStream>, request: serde_json::Value| {
+        socket.send(Message::text(request.to_string())).unwrap();
+    };
+    wait(&mut socket, |m| {
+        json(m, "state").filter(|s| s["running"] == true)
+    });
+    let plan = serde_json::json!({"start_mhz": 91.0, "stop_mhz": 91.6, "seconds": 2.0});
+    let request = serde_json::json!({"command": "test_receiver", "test": {"scan": plan}});
+    send(&mut socket, request);
+    let state = wait(&mut socket, |m| {
+        json(m, "state")
+            .filter(|s| s["running"] == true && s["tests"]["scan"]["is_complete"] == true)
+    });
+    let stations = state["tests"]["scan"]["stations"].as_array().unwrap();
+    assert_eq!(stations.len(), 1);
+    assert_eq!(stations[0]["frequency_mhz"], 91.3);
+    assert_eq!(stations[0]["pi"], 0xB103);
+    send(
+        &mut socket,
+        serde_json::json!({"command": "store_reference"}),
+    );
+    let state = wait(&mut socket, |m| {
+        json(m, "state").filter(|s| s["reference_date"].is_string())
+    });
+    assert_eq!(state["changes"], serde_json::json!([]));
+    // A wrong plan does not stop the measurements.
+    let request = serde_json::json!({"command": "test_receiver", "test": {"scan": {"seconds": 0}}});
+    send(&mut socket, request);
+    wait(&mut socket, |m| json(m, "error"));
+    wait(&mut socket, |m| json(m, "report"));
+}
+
 /// Connects to the port with encrypted connections. The client accepts only the correct certificate.
 fn connect_tls(port: u16, remote: &Remote) -> StreamOwned<ClientConnection, TcpStream> {
     let stored = serde_json::to_value(remote).unwrap();

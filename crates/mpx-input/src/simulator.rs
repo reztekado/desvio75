@@ -18,11 +18,19 @@ const TUNER_NOISE_DBUV: f64 = 3.0;
 const CONVERTER_NOISE_DBFS: f64 = -55.0;
 const BLOCK_LEN: usize = 65_536;
 
-/// A dongle that receives one signal.
+/// A station in addition to the main signal.
+struct Station {
+    frequency: f64,
+    input_dbuv: f64,
+    mpx: MpxConfig,
+}
+
+/// A dongle that receives one signal, and optionally more stations.
 pub struct SimulatedTuner {
     frequency: f64,
     input_dbuv: f64,
     mpx: MpxConfig,
+    others: Vec<Station>,
     center: f64,
     /// Real error of the simulated clock in parts per million.
     clock_error: f64,
@@ -32,8 +40,8 @@ pub struct SimulatedTuner {
     seed: u64,
     /// Next value of the counter in the test mode.
     counter: Option<u8>,
-    /// `None` after a change of the settings.
-    generator: Option<FmGenerator>,
+    /// One for each signal in the range of the receiver. Empty after a change of the settings.
+    generators: Vec<FmGenerator>,
 }
 
 impl SimulatedTuner {
@@ -43,13 +51,14 @@ impl SimulatedTuner {
             frequency,
             input_dbuv,
             mpx,
+            others: Vec::new(),
             center: frequency - 300e3,
             clock_error: 0.0,
             ppm: 0.0,
             gain: 0,
             seed: 0,
             counter: None,
-            generator: None,
+            generators: Vec::new(),
         }
     }
 
@@ -61,10 +70,20 @@ impl SimulatedTuner {
         }
     }
 
+    /// Adds a station.
+    pub fn with_station(mut self, frequency: f64, input_dbuv: f64, mpx: MpxConfig) -> Self {
+        self.others.push(Station {
+            frequency,
+            input_dbuv,
+            mpx,
+        });
+        self
+    }
+
     /// Changes the signal at the input.
     pub fn set_input(&mut self, frequency: f64, input_dbuv: f64) {
         (self.frequency, self.input_dbuv) = (frequency, input_dbuv);
-        self.generator = None;
+        self.generators.clear();
     }
 
     /// The real gain is not the nominal gain.
@@ -77,31 +96,51 @@ impl SimulatedTuner {
         0.04 * (frequency - 98e6) / 1e6
     }
 
+    /// Level of the main signal.
     pub fn level_dbfs(&self) -> f64 {
-        self.input_dbuv - FULL_SCALE_DBUV
-            + Self::real_gain(self.gain)
-            + Self::response(self.frequency)
+        self.level_of(self.frequency, self.input_dbuv)
     }
 
-    fn start_generator(&mut self) -> FmGenerator {
+    fn level_of(&self, frequency: f64, input_dbuv: f64) -> f64 {
+        input_dbuv - FULL_SCALE_DBUV + Self::real_gain(self.gain) + Self::response(frequency)
+    }
+
+    fn start_generators(&mut self) {
+        /// The filter of a real receiver removes the signals at a larger distance.
+        const RANGE: f64 = 1.1e6;
+        /// A carrier with this level is not visible. It only supplies the noise.
+        const NO_SIGNAL: f64 = -120.0;
         self.seed += 1;
         let power = |db: f64| 10f64.powf(db / 10.0);
-        let level = self.level_dbfs();
-        let tuner_noise = level - self.input_dbuv + TUNER_NOISE_DBUV;
+        let tuner_noise = self.level_of(self.center, TUNER_NOISE_DBUV);
         let noise = 10.0 * (power(tuner_noise) + power(CONVERTER_NOISE_DBFS)).log10();
-        FmGenerator::new(&FmConfig {
-            sample_rate: INPUT_RATE,
-            carrier_offset: self.frequency - self.center,
-            level_dbfs: level,
-            noise: Some(Noise {
-                cnr: level - noise,
-                bandwidth: 250e3,
-                seed: self.seed,
-            }),
-            echo: None,
-            am: None,
-            mpx: self.mpx.clone(),
-        })
+        let main = (self.frequency, self.input_dbuv, &self.mpx);
+        let others = self.others.iter();
+        let mut signals: Vec<(f64, f64, MpxConfig)> = std::iter::once(main)
+            .chain(others.map(|s| (s.frequency, s.input_dbuv, &s.mpx)))
+            .filter(|(frequency, ..)| (frequency - self.center).abs() < RANGE)
+            .map(|(f, dbuv, mpx)| (f - self.center, self.level_of(f, dbuv), mpx.clone()))
+            .collect();
+        if signals.is_empty() {
+            signals.push((0.0, NO_SIGNAL, MpxConfig::default()));
+        }
+        let generator = |(n, (carrier_offset, level_dbfs, mpx))| {
+            FmGenerator::new(&FmConfig {
+                sample_rate: INPUT_RATE,
+                carrier_offset,
+                level_dbfs,
+                // The first signal has the noise of the receiver.
+                noise: (n == 0).then_some(Noise {
+                    cnr: level_dbfs - noise,
+                    bandwidth: 250e3,
+                    seed: self.seed,
+                }),
+                echo: None,
+                am: None,
+                mpx,
+            })
+        };
+        self.generators = signals.into_iter().enumerate().map(generator).collect();
     }
 }
 
@@ -111,7 +150,7 @@ impl Tuner for SimulatedTuner {
         const STEP: f64 = 27.0;
         let setting = (corrected_frequency(frequency, self.ppm) / STEP).floor() * STEP;
         self.center = setting * (1.0 + self.clock_error * 1e-6);
-        self.generator = None;
+        self.generators.clear();
         Ok(setting * (1.0 + self.ppm * 1e-6))
     }
 
@@ -121,7 +160,7 @@ impl Tuner for SimulatedTuner {
 
     fn set_gain(&mut self, index: usize) -> Result<(), Error> {
         self.gain = index;
-        self.generator = None;
+        self.generators.clear();
         Ok(())
     }
 
@@ -139,13 +178,20 @@ impl Tuner for SimulatedTuner {
             };
             return Ok(std::iter::repeat_with(next).take(BLOCK_LEN).collect());
         }
-        let mut generator = match self.generator.take() {
-            Some(generator) => generator,
-            None => self.start_generator(),
-        };
+        if self.generators.is_empty() {
+            self.start_generators();
+        }
         let mut block = vec![0; BLOCK_LEN];
-        generator.fill_u8(&mut block);
-        self.generator = Some(generator);
+        if let [generator] = self.generators.as_mut_slice() {
+            generator.fill_u8(&mut block);
+            return Ok(block);
+        }
+        for pair in block.as_chunks_mut::<2>().0 {
+            let samples = self.generators.iter_mut().map(FmGenerator::next_sample);
+            let sum = samples.fold([0.0; 2], |[i, q], [x, y]| [i + x, q + y]);
+            // The conversion to u8 also limits the value, as a converter does.
+            *pair = sum.map(|x| (x * 127.5 + 127.5).round() as u8);
+        }
         Ok(block)
     }
 

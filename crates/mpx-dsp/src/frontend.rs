@@ -99,7 +99,7 @@ impl FrontEndConfig {
 
 /// Gain of the filter in the RTL2832U chip. It operates at the clock frequency of 28.8 MHz, and the
 /// driver sets these symmetrical coefficients (`fir_default` in `librtlsdr.c`).
-fn rtl_filter_gain(frequency: f64) -> f64 {
+pub fn rtl_filter_gain(frequency: f64) -> f64 {
     const HALF: [f64; 16] = [
         -54.0, -36.0, -41.0, -40.0, -32.0, -14.0, 14.0, 53.0, 101.0, 156.0, 215.0, 273.0, 327.0,
         372.0, 404.0, 421.0,

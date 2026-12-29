@@ -1797,6 +1797,168 @@ function remote() {
   };
 }
 
+/** Stations of the band, changes since a reference, and harmonics of the active station. */
+function scan() {
+  const mhzInput = (id) => element("input", { id, type: "number", min: 64, max: 108, step: 0.1, required: true });
+  const saved = store.get("scan", { start_mhz: 87.5, stop_mhz: 108, seconds: 5 });
+  const [from, to] = [mhzInput("scan-start"), mhzInput("scan-stop")];
+  [from.value, to.value] = [saved.start_mhz, saved.stop_mhz];
+  let { seconds } = saved;
+  const time = select("Time for each group", [2, 3, 5, 10, 20].map((s) => [s, `${s} s`]), seconds, (value) => { seconds = value; });
+  time.title = "The program measures the stations of a group at the same time. A longer time finds more RDS names.";
+  const begin = element("button", { className: "primary", textContent: "Start the scan" });
+  const cancel = button("Cancel", () => send({ command: "cancel_test" }));
+  const progress = element("progress", { max: 1, value: 0 });
+  const progressText = element("p", { className: "muted" });
+  const form = element("form", { className: "toolbar" },
+    element("label", { htmlFor: from.id }, "From", from, "to", to, "MHz"), time, begin, cancel);
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    showMessage(null);
+    const plan = { start_mhz: Number(from.value), stop_mhz: Number(to.value), seconds };
+    store.set("scan", plan);
+    send({ command: "test_receiver", test: { scan: plan } });
+  };
+
+  const plot = new Plot({ x: { min: 87.5, max: 108, label: "Frequency (MHz)" }, y: { min: -110, max: -30, label: "Level (dB)" }, unit: "dB", xUnit: "MHz",
+    onPick: (mhz) => {
+      const station = nearest(mhz);
+      if (station && !testing) tune(station.frequency_mhz);
+    } });
+  plot.canvas.title = "Click a station to tune to it";
+  let stations = [];
+  let testing = false;
+  const nearest = (mhz) => stations.toSorted((a, b) => Math.abs(a.frequency_mhz - mhz) - Math.abs(b.frequency_mhz - mhz))[0];
+
+  const summary = element("p", { className: "muted" });
+  const rows = element("tbody");
+  const carriers = element("p", { className: "muted" });
+  const table = element("table", { className: "list" },
+    element("thead", {}, element("tr", {}, ...["MHz", "Name", "PI", "Program type", "Level", "C/N", "Peak", "Pilot", "RDS", "Offset", "Remarks", ""].map((name) => element("th", { textContent: name })))),
+    rows);
+
+  const levelText = ({ dbuv, level }) => (dbuv === null ? `${number(level)} dB` : `${number(dbuv)} dBµV`);
+  const piText = (pi) => (pi === null ? "–" : pi.toString(16).toUpperCase().padStart(4, "0"));
+  const nameOf = ({ ps, pi }) => ps?.trim() || (pi === null ? "no RDS" : `PI ${piText(pi)}`);
+  /** Each remark has a state and a text. */
+  const remarks = (s) => [
+    s.is_receiver_product && ["critical", "Made in the dongle"],
+    s.same_audio_mhz !== null && ["warning", `Same audio as ${number(s.same_audio_mhz)} MHz`],
+    s.is_overloaded && ["warning", "Converter overload"],
+    s.is_receiver_product === null && ["", "Origin not checked"],
+  ].filter(Boolean);
+
+  function row(s) {
+    const noise = element("td", { className: `status ${noiseState(s.carrier_to_noise)}`, textContent: s.carrier_to_noise === null ? "–" : `${number(s.carrier_to_noise, 0)} dB` });
+    const peak = element("td", { className: `status ${deviationState(s.peak)}`, textContent: withUnit(s.peak) });
+    const name = element("td", { className: "text" }, element("strong", { textContent: s.ps?.trim() || "–", title: s.radio_text ?? "" }));
+    const hasRds = s.pi !== null;
+    return element("tr", {}, element("td", { className: "text", textContent: number(s.frequency_mhz, 1) }), name,
+      element("td", { className: "text", textContent: piText(s.pi) }),
+      element("td", { className: "text", textContent: (s.pty !== null && PROGRAM_TYPES[s.pty]) || "–" }),
+      element("td", { textContent: levelText(s) }), noise, peak,
+      element("td", { textContent: s.is_stereo ? withUnit(s.pilot) : "Mono" }),
+      element("td", { textContent: hasRds ? withUnit(s.rds) : "–" }),
+      element("td", { textContent: `${signed(s.carrier_offset, 0)} Hz` }),
+      element("td", { className: "text" }, ...remarks(s).map(([state, text]) => element("div", { className: `status ${state}`, textContent: text }))),
+      element("td", { className: "text" }, button("Tune", () => tune(s.frequency_mhz))));
+  }
+
+  const csv = button("Save as CSV", () => {
+    const columns = ["frequency_mhz", "ps", "pi", "pty", "level", "dbuv", "carrier_to_noise", "carrier_offset", "is_stereo", "peak", "pilot", "rds", "radio_text", "is_receiver_product", "same_audio_mhz"];
+    const cell = (value, name) => {
+      const text = name === "pi" && value !== null ? piText(value) : String(value ?? "");
+      // Spreadsheets execute a text that starts with one of these characters. A station can send any text.
+      return `"${(typeof value === "string" ? text.replace(/^[=+\-@\t\r]/, "'$&") : text).replaceAll('"', '""')}"`;
+    };
+    const lines = [columns.join(","), ...stations.map((s) => columns.map((name) => cell(s[name], name)).join(","))];
+    const url = URL.createObjectURL(new Blob([`\ufeff${lines.join("\r\n")}`], { type: "text/csv" }));
+    element("a", { href: url, download: "desvio75_scan.csv" }).click();
+    URL.revokeObjectURL(url);
+  });
+
+  const reference = element("p", { className: "muted" });
+  const changes = element("ul", { className: "changes" });
+  const useAsReference = button("Use this scan as the reference", () => send({ command: "store_reference" }));
+  const removeReference = button("Delete the reference", () => { if (confirm("Delete the reference?")) send({ command: "delete_reference" }); });
+  const changeText = (c) => {
+    const known = stations.find((s) => s.frequency_mhz === c.frequency_mhz);
+    const label = known && `${number(c.frequency_mhz)} MHz (${nameOf(known)})`;
+    switch (c.change) {
+      case "new": return ["critical", `New: ${label}`];
+      case "missing": return ["warning", `Missing: ${number(c.station.frequency_mhz)} MHz (${nameOf(c.station)})`];
+      case "identification": return ["critical", `Different station: ${label}, PI ${piText(c.before)} before`];
+      default: return ["warning", `Level: ${label}, ${signed(c.difference, 0)} dB`];
+    }
+  };
+
+  const findHarmonics = button("Search for harmonics", () => send({ command: "test_receiver", test: "harmonics" }));
+  const harmonicText = element("p", { className: "muted" });
+  const harmonicRows = element("tbody");
+  const harmonicTable = element("table", { className: "list" },
+    element("thead", {}, element("tr", {}, ...["", "Frequency", "Level", "Result"].map((name) => element("th", { textContent: name })))), harmonicRows);
+  const ORIGINS = {
+    none: ["", "No signal found"], station: ["critical", "Harmonic of the station"],
+    receiver: ["warning", "Made in the dongle"], unknown: ["warning", "Different transmitter, or too weak to identify"],
+  };
+
+  function showHarmonics(h) {
+    harmonicTable.hidden = !h || h.is_too_weak;
+    harmonicText.textContent = !h ? "The search takes approximately 15 s. It uses the station that is active now."
+      : h.is_too_weak ? `${number(h.frequency_mhz)} MHz is too weak for this search.`
+        : `Station: ${number(h.frequency_mhz)} MHz. The levels are relative to the station. "Below" is the limit of the dongle, thus it does not prove that there is no harmonic with a lower level.`;
+    harmonicRows.replaceChildren(...(h?.harmonics ?? []).map((x) => element("tr", {},
+      element("td", { className: "text", textContent: `${x.number}.` }),
+      element("td", { className: "text", textContent: `${number(x.frequency_mhz)} MHz` }),
+      element("td", { className: "text", textContent: `${x.origin === "none" ? "below " : ""}${number(x.level, 0)} dB` }),
+      element("td", { className: `text status ${ORIGINS[x.origin][0]}`, textContent: ORIGINS[x.origin][1] + (x.pilot_ratio === null ? "" : ` (pilot × ${number(x.pilot_ratio, 2)})`) }))));
+  }
+
+  function showScan(result) {
+    stations = result?.stations ?? [];
+    csv.disabled = useAsReference.disabled = !result?.is_complete;
+    summary.textContent = !result ? "The scan interrupts the measurements for approximately two minutes."
+      : `${stations.length} stations from ${number(result.start_mhz)} to ${number(result.stop_mhz)} MHz${result.is_complete ? "" : ". The scan is not complete"}`;
+    rows.replaceChildren(...stations.map(row));
+    table.hidden = !stations.length;
+    carriers.textContent = !result?.is_complete ? "" : !result.carriers.length ? "No other carriers."
+      : `Other carriers: ${result.carriers.map((c) => `${number(c.frequency_mhz, 3)} MHz (${number(c.level, 0)} dB${c.is_dongle_clock ? ", clock of the dongle" : ""})`).join(", ")}`;
+    if (!result?.curve.length) return;
+    Object.assign(plot.x, { min: result.start_mhz, max: result.stop_mhz });
+    const values = result.curve.filter((v) => v > -149);
+    Object.assign(plot.y, { min: Math.floor(Math.min(...values) / 10) * 10, max: Math.ceil(Math.max(...values) / 10) * 10 });
+    plot.show([{ name: "Level", color: "series-1", x0: result.start_mhz, dx: result.curve_step_mhz, y: result.curve, thin: true, fill: true }]);
+  }
+
+  let last = "";
+  return {
+    node: element("div", { className: "screen" },
+      card("Band scan", form, progress, progressText),
+      element("div", { className: "diagrams single" }, card(["Levels ", element("small", { textContent: "in 20 kHz, relative to the converter and minus the gain" })], plot.node)),
+      card("Stations", summary, element("div", { className: "wide-table" }, table), carriers, element("div", { className: "actions" }, csv)),
+      card(["Changes ", element("small", { textContent: "new, missing and different stations" })], reference, changes, element("div", { className: "actions" }, useAsReference, removeReference)),
+      card(["Harmonics ", element("small", { textContent: "of the active station" })], harmonicText, element("div", { className: "wide-table" }, harmonicTable), element("div", { className: "actions" }, findHarmonics))),
+    state({ tests, test_progress: part, running, changes: list, reference_date: date }) {
+      testing = part !== null;
+      begin.disabled = findHarmonics.disabled = testing || !running;
+      cancel.hidden = progress.hidden = !testing;
+      progress.value = part ?? 0;
+      progressText.textContent = testing ? `${number(100 * part, 0)}%. The measurements are interrupted.` : "";
+      // The table must not change without new data, because the user can click a button.
+      const data = JSON.stringify([tests.scan, tests.harmonics, date, list, testing]);
+      if (data === last) return;
+      last = data;
+      showScan(tests.scan);
+      showHarmonics(tests.harmonics);
+      reference.textContent = !date ? "There is no reference. Store a scan as the reference. After each new scan, this list then shows the changes."
+        : !tests.scan?.is_complete ? `Reference of ${date}. Start a scan to see the changes.`
+          : `Reference of ${date}: ${list.length ? `${list.length} changes` : "no changes"}.`;
+      removeReference.hidden = !date;
+      changes.replaceChildren(...list.map(changeText).map(([state, text]) => element("li", { className: `status ${state}`, textContent: text })));
+    },
+  };
+}
+
 const CHECK_RESULTS = {
   pass: ["good", "Pass"], fail: ["critical", "Fail"], not_sure: ["warning", "Not sure"], not_valid: ["critical", "Not valid"],
   not_measured: ["", "No signal"], information: ["", "Information"],
@@ -1913,7 +2075,7 @@ function inspection() {
   };
 }
 
-const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, Report: inspection, RDS: rds, Audio: audio, Receiver: receiver, Dongle: dongle, Calibration: calibration, Remote: remote, Settings: settings };
+const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, Report: inspection, Scan: scan, RDS: rds, Audio: audio, Receiver: receiver, Dongle: dongle, Calibration: calibration, Remote: remote, Settings: settings };
 
 function openScreen(name) {
   app.screenName = SCREENS[name] ? name : "Monitor";

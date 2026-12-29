@@ -8,6 +8,7 @@ use mpx_input::sound_card::SoundCard;
 use mpx_input::{Error, Profile, RtlSdr, SimulatedTuner, Tuner, select_gain};
 use mpx_rtlsdr::devices;
 use mpx_sim::Preset;
+use mpx_sim::rds::Program;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::thread::sleep;
@@ -76,6 +77,38 @@ impl Pace {
     }
 }
 
+/// The simulated station at the selected frequency, and some others for the scan of the band.
+fn simulated_band(frequency: f64) -> SimulatedTuner {
+    const OTHERS: [(f64, f64, u16, &str, f64); 6] = [
+        (89.1e6, 52.0, 0xB101, "RADIO A", 300.0),
+        (90.7e6, 38.0, 0xB102, "RADIO B", 500.0),
+        (91.3e6, 61.0, 0xB103, "RADIO C", 700.0),
+        (96.9e6, 44.0, 0xB104, "RADIO D", 900.0),
+        (97.3e6, 57.0, 0xB105, "RADIO E", 1100.0),
+        (101.7e6, 28.0, 0xB106, "RADIO F", 1300.0),
+    ];
+    let mpx = Preset::find("station").map(Preset::config);
+    let mpx = mpx.unwrap_or_default();
+    let tuner = SimulatedTuner::new(frequency, SIMULATED_LEVEL, mpx.clone());
+    // The selected station replaces the ones near it.
+    let is_free = |other: f64| (other - frequency).abs() > 350e3;
+    let others = OTHERS.into_iter().filter(|station| is_free(station.0));
+    others.fold(tuner, |tuner, (frequency, dbuv, pi, ps, tone)| {
+        let mut mpx = mpx.clone();
+        for tone_of_channel in mpx.left.iter_mut().chain(&mut mpx.right) {
+            tone_of_channel.frequency = tone;
+        }
+        for rds in &mut mpx.rds {
+            rds.program = Program {
+                pi,
+                ps,
+                ..Default::default()
+            };
+        }
+        tuner.with_station(frequency, dbuv, mpx)
+    })
+}
+
 impl Source {
     /// `profiles` has the calibration of all receivers.
     pub fn open(settings: &Settings, profiles: &BTreeMap<String, Profile>) -> Result<Self, Error> {
@@ -109,10 +142,7 @@ impl Source {
                 })
             }
             SourceKind::Simulator => {
-                let mpx = Preset::find("station").map(Preset::config);
-                let frequency = settings.frequency_mhz * 1e6;
-                let tuner =
-                    SimulatedTuner::new(frequency, SIMULATED_LEVEL, mpx.unwrap_or_default());
+                let tuner = simulated_band(settings.frequency_mhz * 1e6);
                 let mut source =
                     TunerSource::new(Box::new(tuner), SIMULATOR, profile(SIMULATOR), settings)?;
                 source.pace = Some(Pace::new());
@@ -196,11 +226,7 @@ impl TunerSource {
         let index = match settings.gain {
             None => select_gain(self.tuner.as_mut())?,
             Some(wanted) => {
-                let gains = self.tuner.gains();
-                let distance = |n: usize| (gains[n] - wanted).abs();
-                let index = (0..gains.len())
-                    .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
-                    .ok_or("the receiver has no gain settings")?;
+                let index = self.nearest_gain(wanted)?;
                 self.tuner.set_gain(index)?;
                 self.tuner.settle()?;
                 index
@@ -212,6 +238,15 @@ impl TunerSource {
             self.pace = Some(Pace::new());
         }
         Ok(())
+    }
+
+    /// Index of the available gain that is nearest to a value in dB.
+    pub fn nearest_gain(&self, wanted: f64) -> Result<usize, Error> {
+        let gains = self.tuner.gains();
+        let distance = |n: usize| (gains[n] - wanted).abs();
+        (0..gains.len())
+            .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+            .ok_or_else(|| "the receiver has no gain settings".into())
     }
 
     pub fn gains(&self) -> &[f64] {

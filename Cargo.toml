@@ -6,6 +6,7 @@ members = [
     "crates/mpx-rtlsdr",
     "crates/mpx-input",
     "crates/mpx-server",
+    "crates/mpx-scan",
     "crates/mpx-sim",
     "crates/mpx-sound",
     "crates/mpx-cli",
@@ -23,6 +24,7 @@ mpx-dsp = { path = "crates/mpx-dsp" }
 mpx-meter = { path = "crates/mpx-meter" }
 mpx-rtlsdr = { path = "crates/mpx-rtlsdr" }
 mpx-input = { path = "crates/mpx-input" }
+mpx-scan = { path = "crates/mpx-scan" }
 mpx-server = { path = "crates/mpx-server" }
 mpx-sim = { path = "crates/mpx-sim" }
 mpx-sound = { path = "crates/mpx-sound" }
