@@ -3,7 +3,7 @@
 **FM modulation monitor.** Software for measurements on FM broadcast signals with an RTL-SDR Blog V3 receiver.
 The main goals are accuracy first, then speed. The targets are all supported Fedora versions and Windows 10/11.
 
-**Status: phase 5 of 6 is complete.** The graphical display and all measurements operate with an RTL-SDR dongle, a
+**Status: all 6 phases are complete.** The graphical display and all measurements operate with an RTL-SDR dongle, a
 sound card, a file or a simulated station. The measurements were tested with an RTL-SDR Blog V3. The
 level calibration was tested only with a simulated dongle.
 
@@ -19,13 +19,23 @@ level calibration was tested only with a simulated dongle.
 | | Recording, condition of the signal, comparison, ERP estimate | Done |
 | | Adjustment of the output level and the tilt with test tones | Done |
 | | RDS data for encoders (UECP) | Done |
-| 6 | Fedora and Windows packages, user guide | - |
+| 6 | Fedora and Windows packages, user guide | Done |
 
 ## Use
 
+Start with the [user guide](docs/guide.md). It explains the installation, the first measurement and the solution of
+problems. The program also shows it: click *Guide* at the top of the web page.
+
+| File | Installation |
+|---|---|
+| `desvio75-….fc43.x86_64.rpm` | Package for Fedora 43. There is one for each supported version |
+| `desvio75-windows-setup.exe` | Installer for Windows |
+| `desvio75-fedora-….tar.gz`, `desvio75-windows.zip` | Without an installation |
+
 **Portable use:** the program keeps all its data in one file, `desvio75-settings.json`, in its own directory:
 settings, calibrations and stored frequencies. You can keep the directory on a USB flash drive. For a new
-version, replace the program and keep this file.
+version, replace the program and keep this file. Only the Fedora package uses a different directory,
+`~/.local/share/desvio75`, because users cannot write into the directory of the program.
 
 The examples below use `./target/release/desvio75`, which is the program after a build on your computer.
 
@@ -51,7 +61,7 @@ it, you can listen in the browser. A test checks this for each build.
 
 ## Prepare the dongle
 
-**Linux:** permit the access to the dongle, then connect it again:
+**Linux:** the Fedora package does this. Without the package, permit the access to the dongle, then connect it again:
 
 ```bash
 sudo cp packaging/linux/60-desvio75.rules /etc/udev/rules.d/

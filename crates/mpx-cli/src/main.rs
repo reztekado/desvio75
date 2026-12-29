@@ -41,7 +41,8 @@ struct ServerArguments {
     /// Port of the web page on this computer
     #[arg(long, default_value_t = DEFAULT_PORT)]
     port: u16,
-    /// File with all settings [default: desvio75-settings.json in the directory of the program]
+    /// File with all settings [default: desvio75-settings.json in the directory of the program, or in
+    /// ~/.local/share/desvio75 if a Linux package installed it]
     #[arg(long)]
     settings: Option<PathBuf>,
 }
@@ -56,7 +57,8 @@ enum Command {
         /// Port for other computers
         #[arg(long)]
         port: Option<u16>,
-        /// File with all settings [default: desvio75-settings.json in the directory of the program]
+        /// File with all settings [default: desvio75-settings.json in the directory of the program, or in
+        /// ~/.local/share/desvio75 if a Linux package installed it]
         #[arg(long)]
         settings: Option<PathBuf>,
     },

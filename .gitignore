@@ -6,3 +6,5 @@ desvio75-settings.json
 desvio75-logs/
 desvio75-reports/
 desvio75-recordings/
+/rpms/
+/desvio75-windows-setup.exe

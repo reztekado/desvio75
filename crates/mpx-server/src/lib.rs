@@ -7,6 +7,7 @@ mod audio;
 mod display;
 mod engine;
 mod flac;
+mod guide;
 mod inspection;
 mod log;
 mod monitoring;

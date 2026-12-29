@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Desvio75
+GenericName=FM Modulation Monitor
+Comment=Measure FM broadcast signals with an RTL-SDR receiver
+Exec=desvio75
+Icon=desvio75
+Terminal=true
+Categories=AudioVideo;Audio;HamRadio;
+Keywords=FM;RDS;MPX;SDR;Deviation;

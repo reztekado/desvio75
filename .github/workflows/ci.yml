@@ -79,7 +79,7 @@ jobs:
     env:
       NAME: desvio75-fedora-${{ matrix.release }}
     steps:
-      - run: dnf -y install git-core gcc alsa-lib-devel pipewire-devel clang-devel cmake cargo rust rustfmt clippy tar gzip gh
+      - run: dnf -y install git-core gcc alsa-lib-devel pipewire-devel clang-devel cmake cargo rust rustfmt clippy tar gzip gh rpm-build systemd-rpm-macros desktop-file-utils
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -105,10 +105,24 @@ jobs:
           mkdir "$NAME"
           cp -r target/release/desvio75 README.md LICENSE docs packaging/linux/60-desvio75.rules "$NAME"
           tar -czf "$NAME.tar.gz" "$NAME"
+      # The number of the build makes each package newer than the one before it.
+      - run: |
+          desktop-file-validate packaging/linux/desvio75.desktop
+          version="$(cargo pkgid -p mpx-cli | sed 's/.*[#@]//')"
+          rpmbuild -bb packaging/linux/desvio75.spec --build-in-place \
+            --define "app_version $version" --define "build $GITHUB_RUN_NUMBER" --define "_rpmdir $PWD/rpms"
+          dnf -y install rpms/x86_64/desvio75-*.rpm
+          # An installed program keeps its data in the directory of the user.
+          HOME="$PWD/test-home" desvio75 &
+          curl --silent --show-error --fail --retry 10 --retry-connrefused --retry-delay 1 \
+            http://127.0.0.1:8073/guide/guide.md | grep "User guide"
+          kill -INT $!
+          wait $!
+          test -s test-home/.local/share/desvio75/desvio75-settings.json
       - if: env.IS_RELEASE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$BUILD" "$NAME.tar.gz" --clobber
+        run: gh release upload "$BUILD" "$NAME.tar.gz" rpms/x86_64/desvio75-*.rpm --clobber
 
   windows:
     needs: prepare
@@ -141,10 +155,30 @@ jobs:
           New-Item -ItemType Directory desvio75-windows
           Copy-Item -Recurse target/release/desvio75.exe, README.md, LICENSE, docs desvio75-windows
           Compress-Archive desvio75-windows desvio75-windows.zip
+      - run: |
+          choco install nsis --yes --no-progress
+          $version = (cargo +stable pkgid -p mpx-cli) -replace '.*[#@]'
+          & "${env:ProgramFiles(x86)}/NSIS/makensis.exe" -WX "-DVERSION=$version" `
+            "-DPROGRAM=target\release\desvio75.exe" packaging/windows/desvio75.nsi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # The installation, a second one, and the removal, which must keep the settings.
+      - run: |
+          $directory = "$env:LOCALAPPDATA/Programs/Desvio75"
+          foreach ($n in 1, 2) {
+            $setup = Start-Process ./desvio75-windows-setup.exe /S -Wait -PassThru
+            if ($setup.ExitCode) { throw "The installer failed" }
+          }
+          & "$directory/desvio75.exe" --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Set-Content "$directory/desvio75-settings.json" "{}"
+          # With this option, the program does not continue in a copy of itself.
+          Start-Process "$directory/uninstall.exe" "/S _?=$((Get-Item $directory).FullName)" -Wait
+          if (Test-Path "$directory/desvio75.exe") { throw "The program is still there" }
+          Get-Item "$directory/desvio75-settings.json"
       - if: env.IS_RELEASE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload $env:BUILD desvio75-windows.zip --clobber
+        run: gh release upload $env:BUILD desvio75-windows.zip desvio75-windows-setup.exe --clobber
 
   # Runs only if all tests passed. A release that is not a draft any more stays.
   complete:
