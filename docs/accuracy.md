@@ -6,7 +6,8 @@ values. The errors of a real receiver, the antenna and the propagation path are 
 ## Signal path
 
 1. Receiver samples at 2.4 MS/s, with the carrier 300 kHz from the center. Thus the DC error of
-   the receiver is not in the channel.
+   the receiver is not in the channel. This distance is a setting (*Frequency offset*). The simulated
+   results are the same from −850 to +850 kHz, but a real dongle can be better with a different value.
 2. Frequency shift and first filter, to 1.2 MS/s.
 3. Channel filter with linear phase, to 600 kS/s.
 4. FM demodulator: phase difference between adjacent samples. A phase difference is the mean

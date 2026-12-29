@@ -136,6 +136,20 @@ center digitally. With an offset of +600 kHz and a station at 104.5 MHz, the don
   then disturb the measurement.
 - The filter in the receiver chip is not flat at a large offset (0.4 dB between 450 and 750 kHz). The
   program corrects this.
+- With more than 450 kHz, the receiver range ends before +600 kHz from the station. The emission check of
+  the ANATEL report is then not complete, and shows *Not sure*. All other measurements are the same.
+
+**Which value is the best?** The software has the same accuracy with all values, but the dongle and the
+signals around your station can make a difference:
+
+- The I/Q error of the dongle makes a weak copy of each signal on the other side of the center. With +300 kHz,
+  a station 600 kHz below your station falls into its channel. With +600 kHz, this is the frequency 1.2 MHz
+  below.
+- Interference and noise of the dongle are not the same at all frequencies.
+
+Thus try some values, for example ±300, ±450 and ±600 kHz, and compare the C/N, the RDS errors and the AM
+noise. The screen *Condition* can store the values for this comparison. Keep the gain at a fixed value during
+the test.
 
 ## Files as source
 

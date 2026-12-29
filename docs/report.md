@@ -55,6 +55,8 @@ Three interpretations of the program are important:
   peak above 75 kHz, and uses the minute with the largest number.
 - Item 2.2 does not permit frequent peaks above 100%, but item 1.1.8 e) permits peaks to 110% with a
   secondary channel. In this case, frequent peaks give *Not sure*, and not *Fail*.
+- The receiver sees ± 1.05 MHz around its center. With a frequency offset of more than 450 kHz, one side of
+  the station is not measured to 600 kHz. The check is then *Not sure*, and shows the measured range.
 - The Ato does not define a bandwidth for the emissions. The program uses 1 kHz, as EN 302 018-2 does,
   and the highest mean value of one second.
 

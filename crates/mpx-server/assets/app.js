@@ -1808,7 +1808,7 @@ function settings() {
         field("Gain", choice("gain", [[null, "Automatic"], ...gains], s.gain),
           "Amplification in the dongle. Automatic finds the best value each time you tune to a station. If you select a value, a gain that is too high overloads the converter, and a gain that is too low adds noise."),
         field("Frequency offset (kHz)", numeric("offset_khz", s.offset_khz),
-          "The dongle is tuned below the station by this value. With +600 kHz and 104.5 MHz, it is tuned to 103.9 MHz. Change it if a strong station or an interference disturbs the measurement. Do not use −200 to +200 kHz: the center of the receiver is then in the channel, and its error disturbs the measurement."),
+          "The dongle is tuned below the station by this value. With +600 kHz and 104.5 MHz, it is tuned to 103.9 MHz. Change it if a strong station or an interference disturbs the measurement. For the emissions in the ANATEL report, use 450 kHz or less. Do not use −200 to +200 kHz: the center of the receiver is then in the channel, and its error disturbs the measurement."),
         field("Channel filter (kHz)", numeric("bandwidth_khz", s.bandwidth_khz),
           "Width of the filter around the station, from 50 to 400 kHz. 300 kHz is best. A lower value removes a strong adjacent station, but the peak deviation is then too low."),
         field("Loss before the dongle (dB)", numeric("loss_db", s.loss_db),

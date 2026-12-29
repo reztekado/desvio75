@@ -44,6 +44,21 @@ pub struct EmissionReport {
     pub levels: Vec<Option<f32>>,
 }
 
+impl EmissionReport {
+    /// Lowest and highest frequency offset that the receiver measured, in Hz.
+    pub fn range(&self) -> Option<(f64, f64)> {
+        let offset = |n: usize| self.start + n as f64 * self.step;
+        let first = self.levels.iter().position(Option::is_some)?;
+        let last = self.levels.iter().rposition(Option::is_some)?;
+        Some((offset(first), offset(last)))
+    }
+
+    /// True if there are results on both sides to the end of the limits.
+    pub fn is_complete(&self) -> bool {
+        self.range() == Some((-SPAN, SPAN))
+    }
+}
+
 /// Measures the mean spectrum of each second, and keeps the highest level at each frequency.
 pub struct EmissionMeter {
     spectrum: PowerSpectrum,
@@ -171,7 +186,19 @@ mod tests {
             let report = measure(station, offset, level);
             assert!((report.margin - margin).abs() < 0.2, "{}", report.margin);
             assert_eq!(report.margin_offset, offset);
+            assert!(report.is_complete());
         }
+    }
+
+    /// With a station far from the center, the receiver range ends before the limits.
+    #[test]
+    fn a_part_without_results_is_reported() {
+        assert!(measure(449.5e3, 200e3, -20.0).is_complete());
+        let report = measure(601.5e3, -400e3, -38.0);
+        assert!(!report.is_complete());
+        // The center of the receiver is 601.5 kHz below the station, thus it has no result.
+        assert_eq!(report.range(), Some((-598e3, 448e3)));
+        assert!((report.margin - 3.0).abs() < 0.2);
     }
 
     #[test]

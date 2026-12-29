@@ -113,7 +113,17 @@ fn station_with_8_bit_receiver() {
 /// The position of the station in the receiver signal must not change the results.
 #[test]
 fn frequency_offset_has_no_effect() {
-    for offset in [600e3, -600e3, 850e3] {
+    for offset in [300e3, 600e3, -600e3, 850e3] {
+        // Also the peak and the stereo separation, without noise.
+        let mut receiver = Receiver::rtl_sdr();
+        receiver.front_end.carrier_offset = offset;
+        let preset = Preset::find("left-10k").unwrap();
+        let config = AnalyzerConfig::default();
+        let report = measure(&receiver, &config, &preset.config(), 2.0);
+        let total = report.deviation.peak / PERCENT;
+        near("total peak", total, preset.total.unwrap(), 0.25);
+        assert!(report.stereo.separation_db < -66.0);
+
         let mut receiver = with_noise(45.0);
         receiver.front_end.carrier_offset = offset;
         let report = measure(&receiver, &AnalyzerConfig::default(), &station(), 3.0);

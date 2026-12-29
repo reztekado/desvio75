@@ -732,20 +732,32 @@ fn rds_checks(r: &Results, is_anatel: bool, is_stereo: bool) -> Vec<Check> {
 
 fn emission_check(r: &Results) -> Check {
     let result = r.emission.as_ref().map(|emission| {
-        let text = format!(
+        let mut text = format!(
             "{:+.1} dB margin at {:+.0} kHz",
             emission.margin,
             emission.margin_offset / 1e3
         );
-        (text, pass_or(emission.margin >= 0.0, Status::NotSure))
+        // A range without a measurement cannot pass.
+        if let Some((low, high)) = emission.range().filter(|_| !emission.is_complete()) {
+            text += &format!(", only {:.0} to {:+.0} kHz", low / 1e3, high / 1e3);
+        }
+        let is_good = emission.margin >= 0.0 && emission.is_complete();
+        (text, pass_or(is_good, Status::NotSure))
     });
+    let is_partial = r.emission.as_ref().is_some_and(|e| !e.is_complete());
+    let note = if is_partial {
+        "The receiver range ends before 600 kHz on one side. Select a frequency offset from -450 to \
+         450 kHz in Settings for a full measurement."
+    } else {
+        "Relative to the carrier without modulation, with a bandwidth of 1 kHz. An antenna also \
+         receives the stations on the adjacent channels, thus a level above the limit is no proof."
+    };
     check(
         "Unwanted emissions to \u{b1} 600 kHz",
         result,
         "-25 dB from 120 kHz, -35 dB from 240 kHz",
         "Anexo I, 1.1.6",
-        "Relative to the carrier without modulation, with a bandwidth of 1 kHz. An antenna also \
-         receives the stations on the adjacent channels, thus a level above the limit is no proof.",
+        note,
     )
 }
 
@@ -810,6 +822,9 @@ mod tests {
             lost_seconds: 0.0,
             emission: Some(EmissionReport {
                 margin: 10.0,
+                start: -600e3,
+                step: 2e3,
+                levels: vec![Some(-60.0); 601],
                 ..Default::default()
             }),
             mask: Some((5.0, 100e3)),
@@ -821,12 +836,18 @@ mod tests {
     fn verdicts() {
         type Change = fn(&mut Results);
         // The results for ANATEL and for the ITU.
-        let cases: [(Change, Verdict, Verdict); 9] = [
+        let cases: [(Change, Verdict, Verdict); 10] = [
             (|_| {}, Verdict::Pass, Verdict::Pass),
             (
                 |r| r.pilot_deviation = constant(5000.0),
                 Verdict::Fail,
                 Verdict::Fail,
+            ),
+            // Only ANATEL has limits to 600 kHz, and a part of this range has no results.
+            (
+                |r| r.emission.as_mut().unwrap().levels[530..].fill(None),
+                Verdict::NotSure,
+                Verdict::Pass,
             ),
             // Between 75 and 77 kHz, the measurement is not sure. ANATEL permits 110% with RDS.
             (|r| r.peak = 76e3, Verdict::Pass, Verdict::NotSure),
