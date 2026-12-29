@@ -41,9 +41,9 @@ These tests use the simulated 8-bit converter, unless the table shows something 
 |---|---|---|
 | MPX power, sine wave with 19 kHz deviation (no converter) | 0 dBr | 0.000 dBr |
 | Pilot level, C/N 45 dB | 6750 Hz | 6749.6 Hz |
-| Pilot frequency, C/N 45 dB | 19 000 Hz | 18 999.9996 Hz |
-| RDS level, C/N 45 dB | 3000 Hz | 3003 Hz |
-| RDS level, C/N 25 dB | 3000 Hz | 2994 Hz |
+| Pilot frequency, C/N 45 dB | 19 000 Hz | 18 999.9994 Hz |
+| RDS level, C/N 45 dB | 3000 Hz | 3005 Hz |
+| RDS level, C/N 25 dB | 3000 Hz | 3003 Hz |
 | RDS phase | 90° | 89.9° |
 | Stereo separation with the decoder, 1 to 15 kHz | - | 66 dB or more |
 | Stereo separation, ideal converter | - | 87 dB or more |
@@ -63,17 +63,21 @@ modulation shows these values:
 
 The table shows the error for different values of the C/N in 200 kHz. The signals are the simulated
 station and a 1 kHz tone with 100% modulation, with the detector *Instant* and the standard channel filter.
-The larger error of the two signals is shown. The RDS errors are those of the station.
+The larger error of the two signals is shown. The pilot and RDS errors are those of the station.
 
-| C/N | Peak deviation to 100 kHz | Peak deviation to 60 kHz | MPX power | Pilot | RDS blocks with errors |
-|---|---|---|---|---|---|
-| 45 dB | +0.9 kHz | +0.3 kHz | 0.0 dB | 0.0 kHz | 0% |
-| 40 dB | +1.7 kHz | +0.6 kHz | 0.0 dB | 0.0 kHz | 0% |
-| 30 dB | +5.8 kHz | +2.1 kHz | 0.0 dB | 0.0 kHz | 0% |
-| 25 dB | +10.6 kHz | +3.9 kHz | +0.1 dB | 0.0 kHz | 0% |
-| 20 dB | +19.0 kHz | +7.1 kHz | +0.2 dB | 0.0 kHz | 0% |
-| 15 dB | +34.8 kHz | +12.8 kHz | +0.8 dB | 0.0 kHz | 13% |
-| 12 dB | +50.7 kHz | +19.8 kHz | +1.4 dB | 0.0 kHz | 64% |
+| C/N | Peak deviation to 100 kHz | Peak deviation to 60 kHz | MPX power | Pilot | RDS level | RDS blocks with errors |
+|---|---|---|---|---|---|---|
+| 45 dB | +0.9 kHz | +0.4 kHz | 0.0 dB | 0 Hz | +3 Hz | 0% |
+| 40 dB | +1.6 kHz | +0.7 kHz | 0.0 dB | 0 Hz | +3 Hz | 0% |
+| 30 dB | +5.3 kHz | +2.4 kHz | 0.0 dB | 0 Hz | +4 Hz | 0% |
+| 25 dB | +9.6 kHz | +4.4 kHz | +0.1 dB | +1 Hz | +5 Hz | 0% |
+| 20 dB | +17.4 kHz | +7.9 kHz | +0.2 dB | +1 Hz | +8 Hz | 0% |
+| 15 dB | +32.0 kHz | +14.5 kHz | +0.8 dB | +2 Hz | +18 Hz | 13% |
+| 12 dB | +64.7 kHz | +26.4 kHz | +1.4 dB | +2 Hz | +36 Hz | 62% |
+
+Each peak is the mean of the highest peaks in 12 separate seconds. The noise is random, thus one single
+second can have a different error: with a low C/N, the difference can be 20%. The highest peak of a long
+measurement is also higher than these values.
 
 An ideal 8-bit converter is better than a real RTL-SDR, which also has noise, phase noise and
 non-linear errors.
@@ -96,3 +100,13 @@ Thus the default value is 300 kHz. Use a lower value only if there is a strong a
 ```bash
 cargo test --workspace -- --nocapture
 ```
+
+The table for the C/N needs more time, thus it is a separate test:
+
+```bash
+cargo test -p mpx-meter --test noise -- --ignored --nocapture
+```
+
+The limits of the tests are the values in this document or are near to them. Thus the automatic build stops
+if a change makes the program less accurate. The results are the same with all instruction sets (portable,
+SSE4.2, AVX, AVX2 and AVX-512). The values of the test tones are in [adjustment.md](adjustment.md).

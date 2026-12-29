@@ -1,4 +1,6 @@
 //! Accuracy of the path from receiver samples to the MPX signal.
+//!
+//! The limits are those in `docs/accuracy.md`. Change the document if a limit changes.
 
 use mpx_dsp::frontend::MPX_RATE;
 use mpx_dsp::tone::measure_tone;
@@ -40,7 +42,7 @@ fn amplitude(mpx: &[f32], frequency: f64) -> f64 {
 /// demodulator is tested with the widest filter, and the default filter with a higher limit.
 #[test]
 fn response_is_flat_to_100_khz() {
-    for (bandwidth, tolerance) in [(400e3, 2e-4), (300e3, 1e-3)] {
+    for (bandwidth, tolerance) in [(400e3, 1e-4), (300e3, 1e-3)] {
         let receiver = ideal_receiver(bandwidth);
         for frequency in [30.0, 1e3, 15e3, 19e3, 38e3, 57e3, 76e3, 92e3, 100e3] {
             let config = tones(&[(frequency, 7500.0)]);
@@ -67,7 +69,7 @@ fn full_deviation_is_correct() {
 
 #[test]
 fn presets_have_the_correct_total() {
-    for (receiver, tolerance) in [(wide_receiver(), 0.02), (Receiver::rtl_sdr(), 0.25)] {
+    for (receiver, tolerance) in [(wide_receiver(), 0.01), (Receiver::rtl_sdr(), 0.2)] {
         for preset in PRESETS {
             let Some(total) = preset.total else { continue };
             let mpx = receiver.receive(&preset.config(), kernels(), 0.2);
@@ -89,13 +91,13 @@ fn stereo_separation_of_the_path() {
         ("left-15k", 15e3),
     ] {
         let config = Preset::find(name).unwrap().config();
-        for (receiver, minimum) in [(Receiver::ideal(), 65.0), (Receiver::rtl_sdr(), 60.0)] {
+        for receiver in [Receiver::ideal(), Receiver::rtl_sdr()] {
             let mpx = receiver.receive(&config, kernels(), 0.2);
             let sum = amplitude(&mpx, audio);
             let difference = amplitude(&mpx, 38e3 - audio) + amplitude(&mpx, 38e3 + audio);
             let separation = -20.0 * ((sum - difference) / (sum + difference)).abs().log10();
             println!("{name}, 8 bit {}: {separation:.1} dB", receiver.eight_bit);
-            assert!(separation > minimum, "{name}: {separation}");
+            assert!(separation >= 84.0, "{name}: {separation}");
         }
     }
 }

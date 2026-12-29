@@ -86,10 +86,10 @@ fn station_with_8_bit_receiver() {
         4.0,
     );
     near("carrier offset", report.carrier_offset.unwrap(), 0.0, 5.0);
-    near("pilot level", report.pilot.deviation, 6750.0, 10.0);
-    near("pilot frequency", report.pilot.frequency, 19e3, 0.005);
-    near("RDS level", report.rds.deviation, 3000.0, 30.0);
-    near("RDS phase", report.rds.phase.unwrap().abs(), 90.0, 0.5);
+    near("pilot level", report.pilot.deviation, 6750.0, 2.0);
+    near("pilot frequency", report.pilot.frequency, 19e3, 0.002);
+    near("RDS level", report.rds.deviation, 3000.0, 10.0);
+    near("RDS phase", report.rds.phase.unwrap().abs(), 90.0, 0.2);
     assert_eq!(report.rds.locked, Some(true));
     assert_eq!(report.rds.status, RdsStatus::Normal);
     assert_eq!(report.rds.block_error_rate, Some(0.0));
@@ -145,7 +145,11 @@ fn deemphasis_agrees_with_the_analog_filter() {
 
 #[test]
 fn separation_of_the_decoder() {
-    for (name, receiver) in [("ideal", Receiver::ideal()), ("8 bit", Receiver::rtl_sdr())] {
+    // The limits of the separation are those in `docs/accuracy.md`.
+    for (name, receiver, separation) in [
+        ("ideal", Receiver::ideal(), 87.0),
+        ("8 bit", Receiver::rtl_sdr(), 66.0),
+    ] {
         for preset in ["left-1k", "left-5k", "left-10k", "left-15k"] {
             let preset = Preset::find(preset).unwrap();
             let report = measure(&receiver, &AnalyzerConfig::default(), &preset.config(), 2.0);
@@ -153,7 +157,7 @@ fn separation_of_the_decoder() {
             near("total peak", total, preset.total.unwrap(), 0.25);
             let (stereo, preset) = (report.stereo, preset.name);
             println!("{name} {preset}: {:.1} dB", stereo.separation_db);
-            assert!(stereo.separation_db < -55.0);
+            assert!(stereo.separation_db <= -separation);
             near("left peak", stereo.left.peak / PERCENT, 90.0, 0.2);
         }
     }
@@ -218,7 +222,7 @@ fn rds_without_lock() {
 
 #[test]
 fn rds_level_in_noise() {
-    for (cnr, tolerance) in [(35.0, 40.0), (25.0, 120.0)] {
+    for (cnr, tolerance) in [(35.0, 10.0), (25.0, 20.0)] {
         let rds = measure(
             &with_noise(cnr),
             &AnalyzerConfig::default(),
