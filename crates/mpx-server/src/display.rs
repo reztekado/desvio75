@@ -5,6 +5,7 @@
 use mpx_dsp::Kernels;
 use mpx_dsp::frontend::{INPUT_RATE, MPX_RATE};
 use mpx_dsp::spectrum::{PowerSpectrum, ShortSpectrum};
+use mpx_input::Error;
 use mpx_meter::{
     BlockSignals, Deemphasis, FULL_DEVIATION, MaskDetector, MaskMeter, MaskReport, MonitorChannels,
 };
@@ -97,8 +98,15 @@ impl Default for View {
 }
 
 impl View {
-    pub fn is_valid(&self) -> bool {
-        (0.1..=100.0).contains(&self.scope_ms) && self.scope_trigger.is_none_or(f64::is_finite)
+    /// Checks the values, because they can come from a file or from the web page.
+    pub fn check(&self) -> Result<(), Error> {
+        if !(0.1..=100.0).contains(&self.scope_ms) {
+            return Err("the time of the oscilloscope must be from 0.1 to 100 ms".into());
+        }
+        if !self.scope_trigger.is_none_or(f64::is_finite) {
+            return Err("the trigger level is not a number".into());
+        }
+        Ok(())
     }
 }
 

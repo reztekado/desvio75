@@ -1,6 +1,7 @@
 //! The file with all settings. It is in the directory of the program, thus the program and its
 //! settings can be together on a USB flash drive.
 
+use crate::display::View;
 use crate::settings::Settings;
 use mpx_input::{Error, Profile};
 use serde::de::DeserializeOwned;
@@ -23,6 +24,8 @@ pub struct Contents {
     pub settings: Settings,
     /// Calibration of each receiver. The name is usually the serial number.
     pub receivers: BTreeMap<String, Profile>,
+    /// Selections for the curves of the web page.
+    pub view: View,
     /// Data of the web page, for example the stored frequencies. Only the web page uses them.
     pub preferences: Map<String, Value>,
 }
@@ -152,6 +155,7 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
 fn parse(text: &str) -> Result<Contents, Error> {
     let contents: Contents = serde_json::from_str(text)?;
     contents.settings.check()?;
+    contents.view.check()?;
     for (name, profile) in &contents.receivers {
         profile
             .check()
@@ -194,7 +198,7 @@ fn read_old_files(directory: &Path) -> Contents {
             .filter(|settings: &Settings| settings.check().is_ok())
             .unwrap_or_default(),
         receivers,
-        preferences: Map::new(),
+        ..Contents::default()
     }
 }
 
@@ -236,6 +240,8 @@ mod tests {
                 .insert("00000001".to_owned(), profile);
             storage.save().unwrap();
         }
+        storage.contents.view.scope_ms = 20.0;
+        storage.save().unwrap();
         let expected = storage.contents.clone();
         drop(storage);
         let files = fs::read_dir(&directory.0).unwrap().count();
@@ -252,6 +258,7 @@ mod tests {
             "{",
             r#"{"settings": {"frequency_mhz": 5}}"#,
             r#"{"receivers": {"a": {"ppm": 900}}}"#,
+            r#"{"view": {"scope_ms": 0}}"#,
         ] {
             fs::write(&path, text).unwrap();
             assert!(Storage::open(path.clone()).is_err());

@@ -18,8 +18,9 @@ requests from web pages of the internet.
 
 ## Settings file
 
-All settings, calibrations and stored frequencies are in the file `mpx-settings.json` in the directory of the
-program. The screen *Settings* shows its location. If the program cannot write the file, a message appears.
+All settings, calibrations, stored frequencies and selections for the graphs are in the file
+`mpx-settings.json` in the directory of the program. The screen *Settings* shows its location. If the
+program cannot write the file, a message appears.
 At the first start, the program copies the settings of earlier versions from the directory of the user
 (`~/.config/mpx` or `%APPDATA%\mpx`). It does not change the old files.
 
@@ -84,8 +85,9 @@ the SCA subcarriers stay in kHz.
   other audio analyzers: a spectrum with −4.5 dB per octave is a horizontal line, and the level at 1 kHz
   does not change. The channels are the same as those for listening (see below), but you can select them
   independently. The program measures this curve before the audio low-pass filter. It stops near 15 kHz.
-- **Oscilloscope:** the same signal as the screen *Scope*.
-- **Oscilloscope 2:** a second signal at the same time. The default is *Quadrature*, the 38 kHz signal with a
+- **Oscilloscope:** the same signal and the same *Time* as the screen *Scope*. If you change them on one
+  screen, they also change on the other one.
+- **Oscilloscope 2:** a second signal with the same *Time*. The default is *Quadrature*, the 38 kHz signal with a
   phase error of 90°. If the phase of the station is correct, this is a horizontal line.
 - **⛶** shows only this screen on the full display. Esc closes it.
 

@@ -156,6 +156,13 @@ function changeView(changes) {
   if (app.state) send({ command: "view", view: { ...app.state.view, ...changes } });
 }
 
+/** Time of all oscilloscopes. */
+const scopeTime = (view, label) => {
+  const node = select(label, [0.2, 0.5, 1, 2, 5, 10, 20, 50, 100].map((ms) => [ms, `${ms} ms`]), view.scope_ms, (scope_ms) => changeView({ scope_ms }));
+  node.title = "Time of all oscilloscopes";
+  return node;
+};
+
 // ---------- Header ----------
 
 function showMessage(text) {
@@ -694,7 +701,7 @@ function monitor() {
   audioSpectrum.formatX = (x) => String(Math.round(2 ** x));
   const scopes = { [STREAMS.scope]: new Afterglow(), [STREAMS.quadrature]: new Afterglow() };
   const traces = { rf: new Trace(), multiplex: new Trace() };
-  const names = { spectrum: element("span"), scope: element("span"), quadrature: element("span"), audio: element("span") };
+  const names = { spectrum: element("span"), scope: element("span", { className: "toolbar" }), quadrature: element("span"), audio: element("span") };
   const panel = (graph, position, title) => {
     graph.title = element("h2", { className: position }, title);
     return element("section", { className: "panel" }, graph.node, graph.title);
@@ -733,7 +740,7 @@ function monitor() {
       station.frequency.textContent = number(settings.frequency_mhz, 2).replace(/0$/, "");
       multiplex.isMpx = view.spectrum_signal === "mpx";
       names.spectrum.replaceChildren(select("Spectrum", SIGNALS, view.spectrum_signal, (spectrum_signal) => { traces.multiplex.reset(); changeView({ spectrum_signal }); }));
-      names.scope.replaceChildren(select("Oscilloscope", SIGNALS, view.scope_signal, (scope_signal) => changeView({ scope_signal })));
+      names.scope.replaceChildren(select("Oscilloscope", SIGNALS, view.scope_signal, (scope_signal) => changeView({ scope_signal })), scopeTime(view, ""));
       names.quadrature.replaceChildren(select("Oscilloscope 2", SIGNALS, view.second_scope_signal, (second_scope_signal) => changeView({ second_scope_signal })));
       audioCurves = AUDIO_CURVES[view.audio_channels];
       names.audio.replaceChildren(select("Audio", AUDIO_CHANNELS, view.audio_channels, (audio_channels) => changeView({ audio_channels })),
@@ -926,7 +933,7 @@ function scope() {
       plot.lines = view.scope_signal === "mpx" ? deviationLimits() : [];
       tools.replaceChildren(
         select("Signal", SIGNALS, view.scope_signal, (scope_signal) => changeView({ scope_signal })),
-        select("Time", [0.2, 0.5, 1, 2, 5, 10, 20, 50, 100].map((ms) => [ms, `${ms} ms`]), view.scope_ms, (scope_ms) => changeView({ scope_ms })),
+        scopeTime(view, "Time"),
         select("Trigger", [[null, "Off"], ...[0, 10, 30, 60].map((khz) => [khz, `${limitText(khz * 1e3)}, up`])], view.scope_trigger, (scope_trigger) => changeView({ scope_trigger })),
         freeze, hold, readout);
     },

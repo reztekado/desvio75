@@ -93,7 +93,6 @@ struct State {
     /// File with the settings, and the reason if the program cannot write it.
     settings_file: String,
     settings_error: Option<String>,
-    view: View,
     /// Available gains in dB.
     gains: Vec<f64>,
     /// Name of the profile of the last receiver.
@@ -131,6 +130,7 @@ enum Text<'a> {
         #[serde(flatten)]
         state: &'a State,
         settings: &'a Settings,
+        view: &'a View,
         preferences: &'a Map<String, Value>,
         /// Calibration of the last receiver.
         profile: Option<&'a Profile>,
@@ -323,7 +323,6 @@ impl Engine {
                 error: None,
                 settings_file: storage.path().display().to_string(),
                 settings_error: None,
-                view: View::default(),
                 gains: Vec::new(),
                 receiver: None,
                 calibration: None,
@@ -408,6 +407,7 @@ impl Engine {
         self.send(&Text::State {
             state: &self.state,
             settings: &contents.settings,
+            view: &contents.view,
             preferences: &contents.preferences,
             profile: name.and_then(|name| contents.receivers.get(name)),
         });
@@ -460,7 +460,7 @@ impl Engine {
             source,
             self.kernels,
             &self.storage.contents.settings,
-            self.state.view,
+            self.storage.contents.view,
         ));
         self.history.clear();
         self.send_state();
@@ -486,15 +486,17 @@ impl Engine {
     fn execute(&mut self, command: Command) {
         match command {
             Command::Settings { settings } => self.change_settings(*settings),
-            Command::View { view } => {
-                if view.is_valid() {
-                    self.state.view = view;
+            Command::View { view } => match view.check() {
+                Ok(()) => {
+                    self.storage.contents.view = view;
                     if let Some(active) = &mut self.active {
                         active.display.set_view(view);
                     }
+                    self.save();
                     self.send_state();
                 }
-            }
+                Err(error) => self.reject(&error),
+            },
             Command::Start => self.start(),
             Command::Stop => self.stop(None),
             Command::Reset => {
