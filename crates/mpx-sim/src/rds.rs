@@ -21,8 +21,8 @@ impl Default for Program {
     fn default() -> Self {
         Self {
             pi: 0x8FFF,
-            ps: "MPX SIM",
-            radio_text: "MPX analyzer test signal",
+            ps: "DESVIO75",
+            radio_text: "Desvio75 test signal",
             pty: 10,
             tp: true,
             ta: false,
@@ -172,7 +172,7 @@ mod tests {
                 .map(char::from)
                 .collect()
         };
-        assert_eq!(text(0, 3..4), "MPX SIM ");
-        assert_eq!(text(2, 2..4).trim_end(), "MPX analyzer test signal");
+        assert_eq!(text(0, 3..4), "DESVIO75");
+        assert_eq!(text(2, 2..4).trim_end(), "Desvio75 test signal");
     }
 }

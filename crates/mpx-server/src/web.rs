@@ -379,7 +379,7 @@ fn refuse(refusal: Refusal) -> Response {
         Refusal::NoPassword => (
             StatusCode::CONFLICT,
             "There is no password. Stop the program and use this command in the terminal: \
-             mpx remote",
+             desvio75 remote",
         ),
         Refusal::WrongPassword => (StatusCode::UNAUTHORIZED, "The password is not correct."),
         Refusal::TooManyAttempts => (

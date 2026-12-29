@@ -199,7 +199,7 @@ impl Remote {
         if self.password.is_none() {
             return Err(
                 "the remote access needs a password. Stop the program and use this command in \
-                 the terminal: mpx remote"
+                 the terminal: desvio75 remote"
                     .into(),
             );
         }

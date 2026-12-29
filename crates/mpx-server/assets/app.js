@@ -1,4 +1,4 @@
-// Display of the MPX analyzer.
+// Display of Desvio75.
 
 import { Afterglow, Plot, IqScope, VectorScope, Waterfall, element } from "/charts.js";
 import { Player, Timeline, canPlay } from "/player.js";
@@ -112,7 +112,7 @@ function connect() {
   };
   socket.onmessage = ({ data }) => (typeof data === "string" ? receive(JSON.parse(data)) : receiveFrame(data));
   socket.onclose = () => {
-    showMessage("There is no connection to the program. Start it again: mpx");
+    showMessage("There is no connection to the program. Start it again: desvio75");
     setTimeout(checkProgram, 2000);
   };
   app.socket = socket;
@@ -1710,7 +1710,7 @@ function remote() {
   const status = element("p", { className: "muted path" });
   const access = element("form", { className: "settings" },
     card("Access from other computers", status,
-      field("Permit the access", enabled, "Other computers can then open this page with HTTPS and the password. To set or change the password, stop the program and type in its terminal: mpx remote"),
+      field("Permit the access", enabled, "Other computers can then open this page with HTTPS and the password. To set or change the password, stop the program and type in its terminal: desvio75 remote"),
       field("Port", port, "For access from the internet, forward this TCP port in your router to the computer with the program."),
       field("Certificate file", certificate, "Optional. PEM file with your certificate for a domain name. Empty: the program uses its own certificate, and the browser shows a warning at the first visit."),
       field("Key file", key, "Optional. PEM file with the key of the certificate."),
@@ -1738,8 +1738,8 @@ function remote() {
   const version = element("p", { className: "muted" });
   const update = element("form", { className: "settings" },
     card("Update of the program", version,
-      field("New program file", file, "The file mpx or mpx.exe for the computer with the program. The program checks its type, starts it for a test with your settings, and measures all test signals. Then it replaces the old version and starts the new one."),
-      field("Password", password, "The password of mpx remote. An update always needs it."),
+      field("New program file", file, "The file desvio75 or desvio75.exe for the computer with the program. The program checks its type, starts it for a test with your settings, and measures all test signals. Then it replaces the old version and starts the new one."),
+      field("Password", password, "The password of desvio75 remote. An update always needs it."),
       progress,
       element("div", { className: "actions" }, install)));
 
@@ -1785,7 +1785,7 @@ function remote() {
         key.value = s.key_file ?? "";
       }
       status.textContent = [
-        hasPassword ? "A password is set." : "There is no password. Stop the program and type in its terminal: mpx remote",
+        hasPassword ? "A password is set." : "There is no password. Stop the program and type in its terminal: desvio75 remote",
         app.fingerprint ? `The access is on. SHA-256 of the certificate: ${app.fingerprint}` : "The access is off now.",
       ].join(" ");
       version.textContent = `This version: ${text}`;

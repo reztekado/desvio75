@@ -1,6 +1,6 @@
 [package]
 name = "mpx-dsp"
-description = "Signal processing library for the MPX analyzer"
+description = "Signal processing library for Desvio75"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

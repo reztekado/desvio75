@@ -94,9 +94,9 @@ fn station_with_8_bit_receiver() {
     assert_eq!(report.rds.status, RdsStatus::Normal);
     assert_eq!(report.rds.block_error_rate, Some(0.0));
     assert_eq!(report.rds.data.pi, Some(0x8FFF));
-    assert_eq!(report.rds.data.ps.as_deref(), Some("MPX SIM"));
+    assert_eq!(report.rds.data.ps.as_deref(), Some("DESVIO75"));
     let text = report.rds.data.radio_text.as_deref();
-    assert_eq!(text, Some("MPX analyzer test signal"));
+    assert_eq!(text, Some("Desvio75 test signal"));
 
     let stereo = &report.stereo;
     // The noise increases the peaks.
@@ -120,7 +120,7 @@ fn frequency_offset_has_no_effect() {
         near("carrier offset", report.carrier_offset.unwrap(), 0.0, 5.0);
         near("pilot level", report.pilot.deviation, 6750.0, 10.0);
         near("left RMS", report.stereo.left.rms_db, -7.96, 0.01);
-        assert_eq!(report.rds.data.ps.as_deref(), Some("MPX SIM"));
+        assert_eq!(report.rds.data.ps.as_deref(), Some("DESVIO75"));
         assert!(report.reflection.unwrap().channel_response.unwrap() < 0.2);
     }
 }
@@ -205,7 +205,7 @@ fn rds_without_lock() {
     assert_eq!(rds.locked, Some(false));
     assert_eq!(rds.phase, None);
     near("RDS level", rds.deviation, 3000.0, 15.0);
-    assert_eq!(rds.data.ps.as_deref(), Some("MPX SIM"));
+    assert_eq!(rds.data.ps.as_deref(), Some("DESVIO75"));
 
     // The limit of the standard is 6 Hz. This station has no pilot.
     mpx.rds[0].frequency = 57_006.0;
@@ -213,7 +213,7 @@ fn rds_without_lock() {
     let report = measure_mpx(&AnalyzerConfig::default(), &mpx, 7.0);
     assert!(!report.pilot.present);
     assert_eq!(report.rds.locked, None);
-    assert_eq!(report.rds.data.ps.as_deref(), Some("MPX SIM"));
+    assert_eq!(report.rds.data.ps.as_deref(), Some("DESVIO75"));
 }
 
 #[test]

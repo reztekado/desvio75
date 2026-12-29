@@ -1,4 +1,4 @@
-//! Graphical display of the MPX analyzer.
+//! Graphical display of Desvio75.
 //!
 //! A thread receives and measures the signal ([`engine`]). A small web server on this computer
 //! sends the results to the display, which operates in a browser.
@@ -19,7 +19,7 @@ mod web;
 pub use remote::Remote;
 pub use settings::{Settings, SourceKind};
 pub use storage::Storage;
-pub use update::{CHECK_COMMAND, Program};
+pub use update::{CHECK_ANSWER, CHECK_COMMAND, Program};
 pub use web::{DEFAULT_PORT, Exit, Server};
 
 /// Version number, and the commit if the program was made by GitHub Actions.

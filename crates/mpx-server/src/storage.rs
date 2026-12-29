@@ -16,7 +16,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-const FILE_NAME: &str = "mpx-settings.json";
+const FILE_NAME: &str = "desvio75-settings.json";
+/// Name of the file when the program had the name `mpx`.
+const EARLIER_NAME: &str = "mpx-settings.json";
 
 /// All stored data.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -62,21 +64,28 @@ impl Storage {
         }
     }
 
-    /// Reads the file. If it does not exist, uses the settings of earlier versions of this
-    /// program, which kept them in the directory of the user.
+    /// Reads the file. If it does not exist, uses the settings of earlier versions of this program:
+    /// a file with a different name, or files in the directory of the user.
     pub fn open(path: PathBuf) -> Result<Self, Error> {
-        let contents = match fs::read_to_string(&path) {
+        let earlier = path.with_file_name(EARLIER_NAME);
+        let is_usual = path.file_name().is_some_and(|name| name == FILE_NAME);
+        let source = if is_usual && !path.exists() && earlier.exists() {
+            &earlier
+        } else {
+            &path
+        };
+        let contents = match fs::read_to_string(source) {
             Ok(text) => parse(&text).map_err(|error| {
                 format!(
                     "{}: {error}. Correct the file, or give it a different name to start with \
                      the default settings",
-                    path.display()
+                    source.display()
                 )
             })?,
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 old_directory().map_or_else(Contents::default, |old| read_old_files(&old))
             }
-            Err(error) => return Err(format!("{}: {error}", path.display()).into()),
+            Err(error) => return Err(format!("{}: {error}", source.display()).into()),
         };
         let writer = Writer::start(path.clone())?;
         let storage = Self {
@@ -281,6 +290,23 @@ mod tests {
         assert_eq!(files, 1, "there must be only one file");
         assert_eq!(Storage::open(path).unwrap().contents, expected);
         assert_eq!(expected.receivers["00000001"].ppm, Some(-2.0));
+    }
+
+    #[test]
+    fn settings_with_the_earlier_name_continue() {
+        let directory = Directory::new("earlier");
+        let [earlier, path] = [EARLIER_NAME, FILE_NAME].map(|name| directory.0.join(name));
+        let frequency = |path: &Path| {
+            let storage = Storage::open(path.to_owned()).unwrap();
+            storage.contents.settings.frequency_mhz
+        };
+        fs::write(&earlier, r#"{"settings": {"frequency_mhz": 94.5}}"#).unwrap();
+        assert_eq!(frequency(&path), 94.5);
+        // From now on, only the new file is important. A file with a name from the user has no
+        // relation to the earlier one.
+        fs::write(&earlier, r#"{"settings": {"frequency_mhz": 90.1}}"#).unwrap();
+        assert_eq!(frequency(&path), 94.5);
+        assert_ne!(frequency(&directory.0.join("other.json")), 90.1);
     }
 
     #[test]

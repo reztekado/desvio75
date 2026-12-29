@@ -1,4 +1,5 @@
 /target
 *.cu8
 *.cs8
-mpx-settings.json
+desvio75-settings.json
+/mpx-settings.json

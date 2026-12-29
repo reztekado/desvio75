@@ -1,6 +1,6 @@
-# MPX analyzer
+# Desvio75
 
-Software for measurements on FM broadcast signals with an RTL-SDR Blog V3 receiver.
+**FM modulation monitor.** Software for measurements on FM broadcast signals with an RTL-SDR Blog V3 receiver.
 The main goals are accuracy first, then speed. The targets are all supported Fedora versions and Windows 10/11.
 
 **Status: phase 4 of 6.** The graphical display and all measurements operate with an RTL-SDR dongle, a
@@ -18,11 +18,11 @@ level calibration was tested only with a simulated dongle.
 
 ## Use
 
-**Portable use:** the program keeps all its data in one file, `mpx-settings.json`, in its own directory:
+**Portable use:** the program keeps all its data in one file, `desvio75-settings.json`, in its own directory:
 settings, calibrations and stored frequencies. You can keep the directory on a USB flash drive. For a new
 version, replace the program and keep this file.
 
-The examples below use `./target/release/mpx`, which is the program after a build on your computer.
+The examples below use `./target/release/desvio75`, which is the program after a build on your computer.
 
 ## Build
 
@@ -49,10 +49,10 @@ it, you can listen in the browser. A test checks this for each build.
 **Linux:** permit the access to the dongle, then connect it again:
 
 ```bash
-sudo cp packaging/linux/60-mpx-rtlsdr.rules /etc/udev/rules.d/
+sudo cp packaging/linux/60-desvio75.rules /etc/udev/rules.d/
 ```
 
-In the downloaded file, `60-mpx-rtlsdr.rules` is next to the program.
+In the downloaded file, `60-desvio75.rules` is next to the program.
 
 ```bash
 sudo udevadm control --reload-rules
@@ -66,7 +66,7 @@ The program stops the television driver of Linux automatically.
 ## Start
 
 ```bash
-./target/release/mpx
+./target/release/desvio75
 ```
 
 The program shows the address of its web page, usually `http://127.0.0.1:8073/`. It does not open a
@@ -87,19 +87,19 @@ a dongle, select the source *Simulator* in *Settings*.
 Show the instruction sets of the CPU and the speed of each one:
 
 ```bash
-./target/release/mpx cpu
+./target/release/desvio75 cpu
 ```
 
 Send all calibrator signals through the complete receiver path, and compare the results:
 
 ```bash
-./target/release/mpx selftest
+./target/release/desvio75 selftest
 ```
 
 Write a test signal to a file. You can measure it with the source *File*:
 
 ```bash
-./target/release/mpx simulate station station.cu8 --seconds 10
+./target/release/desvio75 simulate station station.cu8 --seconds 10
 ```
 
 The `cs8` format is for a HackRF. **Do not transmit test signals on air.** Use a coaxial cable
@@ -122,7 +122,7 @@ Results are indicative. They do not replace a measurement with a calibrated inst
 | `crates/mpx-server` | Web page, its server, audio output and the settings file |
 | `crates/mpx-rtlsdr` | RTL-SDR Blog driver (C) with a safe interface |
 | `crates/mpx-sim` | Simulator and calibrator with exactly known signals |
-| `crates/mpx-cli` | The program `mpx` |
+| `crates/mpx-cli` | The program `desvio75` |
 
 Each time-critical function is written once and compiled for SSE4.2, AVX, AVX2 with FMA, and
 AVX-512. At start, the program measures all versions that the CPU can run, and selects the

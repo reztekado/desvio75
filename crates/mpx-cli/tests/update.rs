@@ -31,9 +31,9 @@ fn install(name: &str) -> PathBuf {
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = fs::remove_dir_all(&directory);
     fs::create_dir_all(&directory).unwrap();
-    let program = directory.join(format!("mpx{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_mpx"), &program).unwrap();
-    let mut storage = Storage::open(directory.join("mpx-settings.json")).unwrap();
+    let program = directory.join(format!("desvio75{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_desvio75"), &program).unwrap();
+    let mut storage = Storage::open(directory.join("desvio75-settings.json")).unwrap();
     storage.contents.settings.source = SourceKind::Simulator;
     storage.contents.remote.set_password(PASSWORD).unwrap();
     storage.save().unwrap();
@@ -86,7 +86,7 @@ fn upload(port: u16, token: &str, file: &[u8]) -> (u16, String) {
 #[test]
 fn web_page_replaces_the_program() {
     let program = install("update");
-    let old = program.with_file_name(format!("mpx-old{}", std::env::consts::EXE_SUFFIX));
+    let old = program.with_file_name(format!("desvio75-old{}", std::env::consts::EXE_SUFFIX));
     // The port is free after this statement.
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .and_then(|listener| listener.local_addr())

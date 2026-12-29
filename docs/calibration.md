@@ -62,7 +62,7 @@ calibration.
 
 ## Profiles
 
-The program stores the calibration for each serial number in its settings file, `mpx-settings.json`.
+The program stores the calibration for each serial number in its settings file, `desvio75-settings.json`.
 
 Many dongles have the same serial number (`00000001`). If you use more than one of them, give each
 one a name in *Settings*, *Calibration profile*.

@@ -53,7 +53,7 @@ fn is_in_system(library: &str) -> bool {
 
 #[test]
 fn the_program_needs_only_the_operating_system() {
-    let program = std::fs::read(env!("CARGO_BIN_EXE_mpx")).unwrap();
+    let program = std::fs::read(env!("CARGO_BIN_EXE_desvio75")).unwrap();
     let libraries = if cfg!(windows) {
         windows_libraries(&program)
     } else {

@@ -8,11 +8,11 @@ different computer, also over the internet.
 1. Stop the program. On the computer with the dongle, type:
 
    ```bash
-   ./mpx remote
+   ./desvio75 remote
    ```
 
    Type a password with 12 characters or more. The command makes a certificate and switches on the access.
-2. Start the program: `./mpx`. It shows the port (8074) and the SHA-256 value of the certificate.
+2. Start the program: `./desvio75`. It shows the port (8074) and the SHA-256 value of the certificate.
 3. Open the port in the firewall of the computer. On Fedora:
 
    ```bash
@@ -31,8 +31,8 @@ value in the browser with the value in the terminal. If they are the same, conti
 can use your own certificate: type the two PEM files in the screen *Remote*. After a renewal of the certificate,
 start the program again.
 
-`./mpx remote --port 443` uses a different port, `./mpx remote` changes the password, and
-`./mpx remote --off` switches off the access.
+`./desvio75 remote --port 443` uses a different port, `./desvio75 remote` changes the password, and
+`./desvio75 remote --off` switches off the access.
 
 ## Protection
 
@@ -85,18 +85,21 @@ the audio continues.
 
 ## Update of the program
 
-In the screen *Remote*, select the new program file (`mpx` or `mpx.exe`, not the archive), type the password and click
+In the screen *Remote*, select the new program file (`desvio75` or `desvio75.exe`, not the archive), type the password and click
 *Check and install*. The program does these steps:
 
 1. It compares the type of the file: Linux or Windows, processor type and number of bits.
 2. It starts the new version for a test. The test finds missing libraries, reads your settings and the certificate, and
    measures all test signals. The measurements of the old version continue at this time.
-3. It gives the old file the name `mpx-old`, and puts the new file in its place.
+3. It gives the old file the name `desvio75-old`, and puts the new file in its place.
 4. It stops, closes the dongle and starts the new version with the same options. The page opens again. On other
    computers, it asks for the password.
 
 If a check finds an error, the page shows the reason and the old version continues. If the new version cannot start, for
 example because its port is not free, the old version comes back automatically.
+
+The program file keeps its present name. If you update a version with the name `mpx` in this way, the file is still `mpx`,
+but it is Desvio75.
 
 The program must have permission to write into its directory. It cannot know who made the file. Thus use only files from
 a source that you trust. A version from before this function cannot be installed in this way, because you could not

@@ -11,6 +11,9 @@ use std::time::Duration;
 /// Command of the program that [`Program::check`] uses. A program without it is too old, and could
 /// not be updated again.
 pub const CHECK_COMMAND: &str = "check-update";
+/// Start of the answer to this command, before the version. The program had the name `mpx` before, and
+/// those versions must also accept the new ones. Thus this text and [`PREVIOUS`] do not change.
+pub const CHECK_ANSWER: &str = "mpx ";
 /// Tells a new version where the old one is.
 const PREVIOUS: &str = "MPX_PREVIOUS";
 
@@ -63,7 +66,7 @@ impl Platform {
                 })
             }
             [0x1F, 0x8B, ..] | [b'P', b'K', ..] => Err(
-                "This is an archive. Extract it, and select the program file in it: mpx or mpx.exe."
+                "This is an archive. Extract it, and select the program file in it: desvio75 or desvio75.exe."
                     .into(),
             ),
             _ => Err("This is not a program file.".into()),
@@ -130,7 +133,9 @@ impl Program {
             .map_err(|_| "The new version does not answer.")?
             .map_err(|error| format!("The new version does not start: {error}"))?;
         let text = String::from_utf8_lossy(&output.stdout);
-        let version = text.lines().find_map(|line| line.strip_prefix("mpx "));
+        let version = text
+            .lines()
+            .find_map(|line| line.strip_prefix(CHECK_ANSWER));
         match version {
             Some(version) if output.status.success() => Ok(version.to_owned()),
             _ => {
@@ -242,7 +247,7 @@ mod tests {
     fn old_version_can_come_back() {
         let directory = directory("replace");
         let program = Program {
-            path: directory.join("mpx.exe"),
+            path: directory.join("desvio75.exe"),
         };
         let read = || fs::read_to_string(&program.path).unwrap();
         fs::write(&program.path, "1").unwrap();
@@ -250,9 +255,9 @@ mod tests {
             fs::write(program.candidate(), version).unwrap();
             let old = program.replace(&program.candidate()).unwrap();
             assert_eq!(read(), version);
-            assert_eq!(old, directory.join("mpx-old.exe"));
+            assert_eq!(old, directory.join("desvio75-old.exe"));
         }
-        let old = directory.join("mpx-old.exe");
+        let old = directory.join("desvio75-old.exe");
         assert_eq!(fs::read_to_string(&old).unwrap(), "2");
         // Without a new file, the program stays.
         assert!(program.replace(&directory.join("missing")).is_err());

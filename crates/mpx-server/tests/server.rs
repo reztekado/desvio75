@@ -133,7 +133,7 @@ fn display_receives_measurements_and_curves() {
     });
 
     let report = wait(&mut socket, |m| {
-        json(m, "report").filter(|r| r["rds"]["data"]["ps"] == "MPX SIM")
+        json(m, "report").filter(|r| r["rds"]["data"]["ps"] == "DESVIO75")
     });
     let pilot = report["pilot"]["deviation"].as_f64().unwrap();
     assert!((pilot - 6750.0).abs() < 20.0, "{pilot}");

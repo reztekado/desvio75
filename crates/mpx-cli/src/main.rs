@@ -1,4 +1,4 @@
-//! Command line tool of the MPX analyzer.
+//! Command line tool of Desvio75.
 
 mod terminal;
 
@@ -7,7 +7,9 @@ use mpx_dsp::frontend::{CHANNEL_RATE, INPUT_RATE};
 use mpx_dsp::{FrontEndConfig, Kernels, SimdLevel};
 use mpx_input::Error;
 use mpx_meter::{Analyzer, AnalyzerConfig, ScaConfig};
-use mpx_server::{CHECK_COMMAND, DEFAULT_PORT, Exit, Program, Server, Storage, version};
+use mpx_server::{
+    CHECK_ANSWER, CHECK_COMMAND, DEFAULT_PORT, Exit, Program, Server, Storage, version,
+};
 use mpx_sim::calibrator::{Reading, Receiver};
 use mpx_sim::{FULL_DEVIATION, FmConfig, FmGenerator, Noise, PRESETS, Preset};
 use std::fs::File;
@@ -18,12 +20,12 @@ use std::process::ExitCode;
 use std::time::Instant;
 use terminal::{Keys, stop_signal};
 
-/// FM broadcast MPX analyzer
+/// Desvio75, the FM modulation monitor
 ///
 /// Without a command, the program starts and shows the address of its web page. All settings are on
 /// this page.
 #[derive(Parser)]
-#[command(name = "mpx", version = version(), args_conflicts_with_subcommands = true)]
+#[command(name = "desvio75", version = version(), args_conflicts_with_subcommands = true)]
 struct Cli {
     #[command(flatten)]
     server: ServerArguments,
@@ -39,7 +41,7 @@ struct ServerArguments {
     /// Port of the web page on this computer
     #[arg(long, default_value_t = DEFAULT_PORT)]
     port: u16,
-    /// File with all settings [default: mpx-settings.json in the directory of the program]
+    /// File with all settings [default: desvio75-settings.json in the directory of the program]
     #[arg(long)]
     settings: Option<PathBuf>,
 }
@@ -54,7 +56,7 @@ enum Command {
         /// Port for other computers
         #[arg(long)]
         port: Option<u16>,
-        /// File with all settings [default: mpx-settings.json in the directory of the program]
+        /// File with all settings [default: desvio75-settings.json in the directory of the program]
         #[arg(long)]
         settings: Option<PathBuf>,
     },
@@ -80,7 +82,7 @@ enum Command {
     },
     /// Write a calibrator signal to a file of receiver samples (2.4 MS/s)
     Simulate {
-        /// Name of the signal (`mpx selftest` shows all names)
+        /// Name of the signal (`desvio75 selftest` shows all names)
         preset: String,
         output: PathBuf,
         #[arg(long, default_value_t = 10.0)]
@@ -144,7 +146,7 @@ fn run(cli: Cli) -> Result<ExitCode, Error> {
             Ok(ExitCode::SUCCESS)
         }
         Command::CheckUpdate { settings } => {
-            println!("mpx {}", version());
+            println!("{CHECK_ANSWER}{}", version());
             Storage::check(&settings)?;
             let passed = selftest(&Receiver::rtl_sdr(), select_kernels(cli.simd)?);
             if !passed {
@@ -226,7 +228,7 @@ fn serve(arguments: ServerArguments, kernels: Kernels) -> Result<ExitCode, Error
         }
         (Err(error), None) => return Err(error),
     };
-    println!("MPX analyzer {}", version());
+    println!("Desvio75 {}", version());
     println!("Settings file: {}", storage.path().display());
     println!("Open this address in your browser: {}", server.url());
     if let Some((port, fingerprint)) = server.remote() {
@@ -279,7 +281,7 @@ fn set_remote_access(enabled: bool, port: Option<u16>, path: PathBuf) -> Result<
     storage.save()?;
     storage.close()?;
     if enabled {
-        println!("The remote access is on, with port {port}. Start the program: mpx");
+        println!("The remote access is on, with port {port}. Start the program: desvio75");
     } else {
         println!("The remote access is off.");
     }

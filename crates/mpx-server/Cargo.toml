@@ -1,6 +1,6 @@
 [package]
 name = "mpx-server"
-description = "Graphical display of the MPX analyzer in a browser"
+description = "Graphical display of Desvio75 in a browser"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,7 +1,7 @@
 # Web page
 
 ```bash
-./mpx
+./desvio75
 ```
 
 The program shows an address, usually `http://127.0.0.1:8073/`. It does not open a browser. Open the
@@ -20,10 +20,11 @@ browser and updates, see [remote.md](remote.md).
 ## Settings file
 
 All settings, calibrations, stored frequencies and selections for the graphs are in the file
-`mpx-settings.json` in the directory of the program. The screen *Settings* shows its location. If the
+`desvio75-settings.json` in the directory of the program. The screen *Settings* shows its location. If the
 program cannot write the file, a message appears.
-At the first start, the program copies the settings of earlier versions from the directory of the user
-(`~/.config/mpx` or `%APPDATA%\mpx`). It does not change the old files.
+The program had the name *mpx* before. If there is only a file `mpx-settings.json` in the directory, the program copies
+its settings and calibrations. If there is no file, it copies the settings of the first versions from the directory of the user
+(`~/.config/mpx` or `%APPDATA%\mpx`). It does not change the old files. You can delete them.
 
 ## Tuning
 
