@@ -3,10 +3,11 @@
 use crate::pdf;
 use crate::settings::{Settings, SourceKind};
 use jiff::ZonedDateTime;
+use mpx_dsp::FrontEndConfig;
 use mpx_input::Error;
 use mpx_meter::{
-    Assessment, Conditions, Deemphasis, Inspection, MaskReport, Report, Results, Standard, Verdict,
-    assess,
+    Assessment, Conditions, Deemphasis, DeviationConfig, Inspection, MaskReport, PeakResponse,
+    Report, Results, Standard, Verdict, assess,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -115,6 +116,7 @@ impl ActiveInspection {
                 .reflection
                 .as_ref()
                 .map(|_| CLOCK_ERROR[usize::from(!is_calibrated)]),
+            inaccurate_settings: inaccurate_settings(settings, report.reflection.is_some()),
         };
         let results = self.meter.results(report, mask);
         Ok(Document {
@@ -133,6 +135,32 @@ impl ActiveInspection {
             results,
         })
     }
+}
+
+/// Settings that decrease the peaks or disturb the measurement.
+fn inaccurate_settings(settings: &Settings, has_receiver: bool) -> Vec<String> {
+    let front_end = FrontEndConfig::default();
+    let mut texts = Vec::new();
+    if has_receiver {
+        let (width, offset) = (settings.bandwidth_khz, settings.offset_khz);
+        if width * 1e3 < front_end.bandwidth {
+            texts.push(format!("channel filter of only {width} kHz"));
+        }
+        if offset.abs() < width / 2.0 + 25.0 {
+            texts.push(format!("frequency offset of only {offset} kHz"));
+        }
+    } else {
+        // The user typed the deviation for the full range of this source.
+        texts.push("level of the MPX source not verified".to_owned());
+    }
+    if settings.deviation_bandwidth_khz * 1e3 < DeviationConfig::MAX_BANDWIDTH {
+        let khz = settings.deviation_bandwidth_khz;
+        texts.push(format!("deviation only up to {khz} kHz"));
+    }
+    if settings.peak_response != PeakResponse::Instant {
+        texts.push("slow peak detector".to_owned());
+    }
+    texts
 }
 
 /// All data of a report. The JSON file has the same structure.
@@ -358,7 +386,9 @@ mod tests {
         let mut report = analyzer.report();
         while !inspection.is_complete(&report) {
             generator.fill_u8(&mut bytes);
-            analyzer.process_u8(&bytes);
+            analyzer.process_u8_with(&bytes, |signals| {
+                inspection.meter().add_mpx(signals.mpx);
+            });
             mask.process(analyzer.wide());
             inspection.meter().add_samples(&bytes);
             report = analyzer.report();

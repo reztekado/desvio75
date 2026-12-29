@@ -27,7 +27,7 @@ pub use analyzer::{Analyzer, AnalyzerConfig, BlockSignals, Report};
 pub use condition::{ConditionMeter, Finding, Origin, Severity, Surroundings, find_problems};
 pub use deviation::{
     DeviationConfig, DeviationReport, DeviationStatistics, PeakResponse, SM1268_LIMIT,
-    SM1268_MAX_FRACTION,
+    SM1268_MAX_FRACTION, SURE_BELOW_LIMIT,
 };
 pub use emission::{EMISSION_LIMITS, EmissionReport};
 pub use inspection::{

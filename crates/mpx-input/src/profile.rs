@@ -3,8 +3,9 @@
 use crate::{DBUV_MINUS_DBM, Error};
 use serde::{Deserialize, Serialize};
 
-/// Error of the measurement method: gain changes with frequency and temperature.
-const METHOD_UNCERTAINTY: f64 = 0.5;
+/// Error of the measurement method in dB: gain changes with frequency and temperature, and the receiver
+/// is not fully linear. Published measurements show up to 0.7 dB for a level change of 10 dB.
+const METHOD_UNCERTAINTY: f64 = 1.0;
 /// Distance from the calibrated frequencies in Hz where the calibration is still valid.
 const FREQUENCY_MARGIN: f64 = 2e6;
 
@@ -173,7 +174,7 @@ mod tests {
         assert!((level.dbuv - 77.25).abs() < 1e-9);
         assert!((level.dbm + 29.7397).abs() < 1e-9);
         assert_eq!(level.status, LevelStatus::Calibrated);
-        assert_eq!(level.uncertainty, Some(1.3));
+        assert!((level.uncertainty.unwrap() - 1.562).abs() < 1e-3);
     }
 
     #[test]

@@ -384,9 +384,9 @@ impl Watcher {
             text: if is_start {
                 format!("{place}: {kind_name}: {text}")
             } else if text.is_empty() {
-                format!("{place}: {kind_name}: OK again")
+                format!("{place}: {kind_name}: the alarm ended")
             } else {
-                format!("{place}: {kind_name}: OK again ({text})")
+                format!("{place}: {kind_name}: the alarm ended ({text})")
             },
         };
         if is_start {

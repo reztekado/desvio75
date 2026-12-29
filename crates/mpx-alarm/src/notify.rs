@@ -154,7 +154,7 @@ impl NotifySettings {
             return Ok(());
         };
         let subject = if let [event] = events {
-            let kind = if event.is_start { "Alarm" } else { "OK" };
+            let kind = if event.is_start { "Alarm" } else { "End" };
             format!("{kind}: {}", event.text)
         } else {
             format!("{} alarm messages, last: {}", events.len(), last.text)
@@ -163,7 +163,7 @@ impl NotifySettings {
             .iter()
             .map(|event| {
                 let time = event.time.strftime("%Y-%m-%d %H:%M:%S %:z");
-                let kind = if event.is_start { "ALARM" } else { "OK" };
+                let kind = if event.is_start { "ALARM" } else { "END" };
                 format!("{time}  {kind}  {}", event.text)
             })
             .collect();

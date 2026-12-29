@@ -9,7 +9,7 @@ system with 50 ohms, dBµV = dBm + 107.
 You need:
 
 - a signal generator, for example a tinySA Basic (low output, -76 to -6 dBm)
-- an attenuator of 10 dB (recommended, it also decreases errors from impedance mismatch)
+- an attenuator of 10 to 30 dB (recommended, it also decreases errors from impedance mismatch)
 - a short 50 ohm cable
 
 **Do not connect more than +10 dBm to the dongle.** The attenuator also gives protection.
@@ -23,6 +23,16 @@ You need:
 
 If you set a different level, type it before you press *Measure*.
 
+**Exact loss with a NanoVNA.** An attenuator of 30 dB can have an error of 1 dB, and the cable also has a loss.
+Each error goes fully into the result. With a NanoVNA, you can measure the loss:
+
+1. Set the range to 88 to 108 MHz, and do the calibration of the NanoVNA (open, short, load, isolation, thru)
+   with the cables that you use for the measurement.
+2. Connect the attenuator and the cable of the dongle between CH0 and CH1. Read S21 (LOGMAG) at 98 MHz.
+3. Type this value without the minus sign as the loss, for example 30.4.
+
+The attenuator must be between the tinySA and the dongle during the full calibration.
+
 Part 1 measures all 29 gain settings with approximately three levels. The first level sets the
 absolute value. The program aligns the other levels to it, and shows the step error of the
 generator. Part 2 measures the frequency response at 88, 93, 98, 103 and 108 MHz.
@@ -30,13 +40,16 @@ generator. Part 2 measures the frequency response at 88, 93, 98, 103 and 108 MHz
 ### Accuracy
 
 - The absolute error cannot be less than the error of the generator. Type it before the start.
-  The displayed uncertainty also includes 0.5 dB for the method.
+  The displayed uncertainty also includes 1 dB for the method. The tinySA Basic has an uncertainty of 2 dB
+  ([specification](https://tinysa.org/wiki/pmwiki.php?n=Main.Specification)), thus the total is 2.2 dB.
 - In a simulation with gain errors of 1.5 dB, the method had an error of less than 0.05 dB.
 - The calibration uses a tone. It is also correct for FM stations, because an FM signal has a
   constant level. For weak stations, the noise in the channel increases the reading.
 - The sensitivity of dongles is different. A very sensitive one can receive too much level from the
   generator at the highest gains. The program then estimates these gains, with an error of some dB. Only weak
-  stations need them. The attenuator of 10 dB is a good value for all dongles.
+  stations need them. Attenuators of 10 and of 30 dB are both
+  good for an RTL-SDR Blog V3: in a simulation with its measured values, the program measures 28 or 29 of the
+  29 gains.
 - Do not trust a single level too much: [measurements of an R820T dongle at 1 GHz](https://simonsdialogs.com/2014/09/r820t-rtl2832u-sdr-usb-stick-using-it-as-a-poor-mans-spectrum-analyzer-level-linearity-level-accuracy/)
   show that a change of 10 dB at the input can give a change of only 9.3 dB with the lowest gain, and 9.9 dB
   with the highest gain. The calibration measures each gain with a converter level of -25 to -2 dBFS. The

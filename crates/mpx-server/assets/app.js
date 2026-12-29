@@ -6,6 +6,8 @@ import { Player, Timeline, canPlay } from "/player.js";
 const FULL_DEVIATION = 75e3;
 /** Full deviation and the measurement uncertainty of 2 kHz in ITU-R SM.1268. */
 const SURE_EXCESS = 77e3;
+/** Below this peak, the deviation is surely not above 75 kHz. */
+const SURELY_BELOW = 73e3;
 /** Highest frequency in kHz that the deviation can include. At this value, there is no filter. */
 const FULL_BANDWIDTH_KHZ = 100;
 const STREAMS = { rf: 1, spectrum: 2, scope: 3, vector: 4, mask: 5, quadrature: 6, audio: 7, receiver: 8, listen: 9, phosphor: 11, phosphor2: 12 };
@@ -318,7 +320,7 @@ function showHeader() {
     ["TP", data?.traffic_program],
     ["TA", data?.traffic_announcement],
     [data?.music === false ? "Speech" : "Music", data?.music != null],
-    [`> ${limitText(FULL_DEVIATION)}`, highest > FULL_DEVIATION, deviationState(highest)],
+    [`> ${limitText(FULL_DEVIATION)}`, highest > FULL_DEVIATION, (report && deviationState(highest, report)) || "warning"],
     ["Converter limit", report?.input.clipped_percent > 0, "critical"],
     ["Audio clipping", app.audio.some((audio) => audio?.is_clipped), "critical"],
     ["Lost samples", report?.input.lost_seconds > 0, "critical"],
@@ -575,15 +577,46 @@ const scaText = (sca) => sca && `${number(sca.frequency / 1e3, 1)} kHz: ` + (sca
     0° and near 90° have no step. */
 const rdsAngle = (phase) => (phase !== null && phase < -45 ? phase + 180 : phase);
 /** IEC 62106 permits both phases, with a tolerance of 10°. */
-const rdsPhaseState = (angle) => (Math.abs(angle) <= 10 ? ["good", "In phase (0°)"]
-  : Math.abs(angle - 90) <= 10 ? ["good", "In quadrature (90°)"] : ["warning", "Not 0° or 90°"]);
+const rdsPhaseState = (angle) => {
+  const [distance, name] = Math.abs(angle) < Math.abs(angle - 90) ? [Math.abs(angle), "In phase (0°)"] : [Math.abs(angle - 90), "In quadrature (90°)"];
+  // The measurement has an uncertainty of 1°.
+  return distance <= 9 ? ["good", name] : distance <= 11 ? ["warning", `${name}, at the limit`] : ["warning", "Not 0° or 90°"];
+};
 const rdsPhaseText = ({ rds: { phase } }) => {
   const angle = rdsAngle(phase);
   return angle !== null && `${number(angle)}°, ${rdsPhaseState(angle)[1].toLowerCase()}`;
 };
 /** Between the limit and the limit with the uncertainty, it is not sure that the station has too much deviation. */
-const deviationState = (peak) => (peak <= FULL_DEVIATION ? "good" : peak <= SURE_EXCESS ? "warning" : "critical");
-const DEVIATION_RESULTS = { good: "Below the limit", warning: "Not sure (± 2 kHz)", critical: "Above the limit" };
+const deviationState = (peak, report) => {
+  const { isClean, isComplete } = accuracy(report);
+  if (peak > SURE_EXCESS) return isClean ? "critical" : "warning";
+  if (peak > SURELY_BELOW) return "warning";
+  return isClean && isComplete ? "good" : "";
+};
+const DEVIATION_RESULTS = { good: "Below the limit", warning: "Not sure (± 2 kHz)", critical: "Above the limit", "": "No sure result" };
+/**
+ * Quality of the measurement. It is clean if noise, reflections and errors of the receiver have no important
+ * effect. It is complete if no setting makes the peaks too low. Only then, a good result is possible.
+ */
+function accuracy({ reflection, carrier_to_noise: noise, input }) {
+  const { bandwidth_khz: filter, deviation_bandwidth_khz: range, peak_response: response } = app.state.settings;
+  return {
+    isClean: !(input.clipped_percent > 0) && !(input.lost_seconds > 0) && (!reflection || (noise >= GOOD_NOISE && reflection.suitable === true)),
+    // The user typed the level of an MPX source, thus the program cannot know if it is correct.
+    isComplete: Boolean(reflection) && filter >= 300 && range >= FULL_BANDWIDTH_KHZ && response === "Instant",
+  };
+}
+/** Result for a value with an uncertainty. `states` are the results inside, near and outside the limits. */
+const limitState = (report, value, min, max, uncertainty) => {
+  const distance = Math.min(value - min, max - value);
+  if (distance < -uncertainty) return "outside";
+  if (distance < uncertainty) return "near";
+  return accuracy(report).isClean ? "inside" : "unknown";
+};
+const LIMIT_STATES = { inside: ["good", "Correct"], near: ["warning", "Not sure, at the limit"], outside: ["warning", "Out of range"], unknown: ["", "No sure result (reception)"] };
+/** Uncertainty of the pilot and RDS levels in Hz, and of the MPX power in dB. */
+const LEVEL_UNCERTAINTY = 100;
+const POWER_UNCERTAINTY = 0.2;
 /** A lower PSR in dB shows strong compression. */
 const GOOD_PSR = 8;
 const psrState = (psr) => (psr === null ? "" : psr >= GOOD_PSR ? "good" : "warning");
@@ -700,14 +733,13 @@ function overview() {
       const { deviation: dev, statistics, power: p, pilot, rds, stereo, reflection } = r;
       const known = r.carrier_offset !== null;
       meters.deviation.show(known ? inUnit(dev.peak) : null,
-        [deviationState(dev.peak), DEVIATION_RESULTS[deviationState(dev.peak)]], inUnit(dev.hold));
-      const window = p.window_seconds < 60 ? `Only ${p.window_seconds} s available` : "Below the limit";
-      meters.power.show(p.sixty_seconds, within(p.sixty_seconds <= app.state.settings.power_limit_db + 0.2, window, "Above the limit"));
-      const pilotOk = pilot.deviation >= 6e3 && pilot.deviation <= 7.5e3;
-      meters.pilot.show(pilot.present ? inUnit(pilot.deviation) : null, within(pilotOk, "Correct", "Out of range"));
-      const rdsOk = rds.deviation >= 1e3 && rds.deviation <= 7.5e3;
+        [deviationState(dev.peak, r), DEVIATION_RESULTS[deviationState(dev.peak, r)]], inUnit(dev.hold));
+      const powerState = limitState(r, p.sixty_seconds, -Infinity, app.state.settings.power_limit_db, POWER_UNCERTAINTY);
+      meters.power.show(p.sixty_seconds, p.window_seconds < 60 ? ["", `Only ${p.window_seconds} s available`]
+        : powerState === "inside" ? ["good", "Below the limit"] : powerState === "outside" ? ["warning", "Above the limit"] : LIMIT_STATES[powerState]);
+      meters.pilot.show(pilot.present ? inUnit(pilot.deviation) : null, LIMIT_STATES[limitState(r, pilot.deviation, 6e3, 7.5e3, LEVEL_UNCERTAINTY)]);
       meters.rds.show(rds.status === "none" ? null : inUnit(rds.deviation),
-        rds.status === "weak" ? ["warning", "Weak, not accurate"] : within(rdsOk, "Correct", "Out of range"));
+        rds.status === "weak" ? ["warning", "Weak, not accurate"] : LIMIT_STATES[limitState(r, rds.deviation, 1e3, 7.5e3, LEVEL_UNCERTAINTY)]);
       meters.subcarrier.show(stereo.subcarrier_phase, within(Math.abs(stereo.subcarrier_phase) <= 3, "Correct", "Out of range"));
       const angle = rdsAngle(rds.phase);
       meters.phase.show(angle, rdsPhaseState(angle));
@@ -966,11 +998,11 @@ function monitor() {
       bars.converter.node.hidden = !r.reflection;
       bars.converter.show(input.converter_peak_dbfs, null, number(input.converter_peak_dbfs, 0));
 
-      const limit = app.state.settings.power_limit_db + 0.2;
-      const range = (value, min, max) => (value >= min && value <= max ? "good" : "warning");
-      tiles.power.show(signed(power.sixty_seconds, 1), power.sixty_seconds === null ? "" : power.sixty_seconds <= limit ? "good" : "warning");
+      const range = (value, min, max, uncertainty = LEVEL_UNCERTAINTY) => LIMIT_STATES[limitState(r, value, min, max, uncertainty)][0];
+      const hasPower = power.sixty_seconds !== null && power.window_seconds >= 60;
+      tiles.power.show(signed(power.sixty_seconds, 1), hasPower ? range(power.sixty_seconds, -Infinity, app.state.settings.power_limit_db, POWER_UNCERTAINTY) : "");
       tiles.modulation.show(known ? `${number(inUnit(dev.positive), 0)} ${number(inUnit(dev.negative), 0)}` : "–",
-        known ? deviationState(Math.max(dev.positive, dev.negative)) : "");
+        known ? deviationState(Math.max(dev.positive, dev.negative), r) : "");
       tiles.pilot.show(pilot.present ? number(inUnit(pilot.deviation)) : "–", pilot.present ? range(pilot.deviation, 6e3, 7.5e3) : "");
       tiles.rds.show(rds.status === "none" ? "–" : number(inUnit(rds.deviation)), rds.status === "none" ? "" : range(rds.deviation, 1e3, 7.5e3));
       tiles.channels.show(["left", "right"].map((key) => number(inUnit(stereo[key].peak), 0)).join(" "));
@@ -1192,8 +1224,10 @@ function mask() {
       }
       const complete = m.seconds >= app.state.mask_seconds;
       const inside = m.margin >= 0;
-      status.className = `status big ${m.margin === null ? "" : inside ? "good" : "critical"}`;
-      status.textContent = m.margin === null ? "The first sweep is not complete" : inside ? "Within the mask" : "Above the mask";
+      // The standard needs 50 dB, and the levels have an uncertainty of 2 dB.
+      const isSure = complete && noise >= 50 && Math.abs(m.margin) >= 2 && reflection.suitable === true;
+      status.className = `status big ${m.margin === null ? "" : isSure ? (inside ? "good" : "critical") : inside ? "" : "warning"}`;
+      status.textContent = m.margin === null ? "The first sweep is not complete" : `${inside ? "Within the mask" : "Above the mask"}${isSure ? "" : " (not sure)"}`;
       detail.textContent = [
         m.margin !== null && `Smallest margin ${number(m.margin)} dB at ${signed(m.margin_offset / 1e3, 0)} kHz`,
         `Time ${duration(m.seconds)}${complete ? "" : " (the standard needs 5 minutes, three times)"}`,
@@ -1245,12 +1279,17 @@ function statistics() {
     state({ settings }) {
       power.lines = [{ y: settings.power_limit_db, name: powerLimitText(settings) }];
     },
-    report({ statistics: s }) {
+    report(r) {
+      const { statistics: s } = r;
+      const { isClean, isComplete } = accuracy(r);
       const fraction = s.samples_above_limit / Math.max(1, s.samples);
       const complete = s.seconds >= 900;
-      status.className = `status big ${!s.samples ? "" : fraction > 1e-6 ? "critical" : complete ? "good" : ""}`;
+      // Peaks from 73 to 77 kHz can be on each side of the limit.
+      const isSure = isClean && isComplete && complete && s.maximum <= SURELY_BELOW;
+      status.className = `status big ${!s.samples ? "" : fraction > 1e-6 ? (isClean ? "critical" : "warning") : isSure ? "good" : ""}`;
       status.textContent = !s.samples ? "The measurement starts…"
-        : fraction > 1e-6 ? "Above the limit" : complete ? "Within the limit" : "Within the limit until now";
+        : fraction > 1e-6 ? (isClean ? "Above the limit" : "Above the limit, but the reception is not sure")
+          : isSure ? "Within the limit" : complete ? "No sure result: the limit is in the range of the uncertainty, or the reception is not good" : "Not above the limit until now";
       detail.textContent = `${(100 * fraction).toFixed(6)}% of the samples above ${limitText(SURE_EXCESS)} (limit 0.0001%) · `
         + `Highest peak ${withUnit(s.maximum)} · Time ${duration(s.seconds)}${complete ? "" : " (15 minutes are necessary)"}`;
       let above = 0;
@@ -1533,7 +1572,7 @@ function dongle() {
     ["Lost samples", "Each lost sample disturbs all measurements. Use a different USB connector or cable, or connect the dongle without a USB hub.", link((x) => {
       const test = app.state.tests.connection;
       const lost = x.lost_blocks > 0 || (test && (test.errors > 0 || test.lost_seconds > 0));
-      return [lost ? "critical" : "good", lost ? "Samples were lost" : test ? "None, also in the connection test" : "None found. Do the connection test to be sure"];
+      return [lost ? "critical" : test ? "good" : "", lost ? "Samples were lost" : test ? "None, also in the connection test" : "None found. Do the connection test to be sure"];
     })],
     ["USB delay", "The driver can wait for approximately 0.2 s. After a longer delay, samples are lost. A different program or a power saving mode can cause delays.", link((x) => {
       const part = percent(x.largest_delay_ms, x.permitted_delay_ms);
@@ -1706,7 +1745,7 @@ function calibration() {
   };
   const planForm = element("form", {},
     element("p", { textContent: "Connect: signal generator, attenuator (10 dB is best), cable, dongle. Let the generator and the dongle become warm for 10 minutes. Set a sine wave without modulation. The default values are for the low output of a tinySA Basic. Do not connect more than +10 dBm to the dongle." }),
-    field("Loss of attenuator and cable (dB)", inputs.loss_db),
+    field("Loss of attenuator and cable (dB)", inputs.loss_db, "Use the exact value, for example measured with a NanoVNA at 98 MHz. Each error of it goes into the result."),
     field("Uncertainty of the generator (dB)", inputs.uncertainty_db),
     field("First level (dBm)", inputs.start_dbm),
     field("Lowest level (dBm)", inputs.lowest_dbm),
@@ -2065,7 +2104,8 @@ function scan() {
 
   function row(s) {
     const noise = element("td", { className: `status ${noiseState(s.carrier_to_noise)}`, textContent: s.carrier_to_noise === null ? "–" : `${number(s.carrier_to_noise, 0)} dB` });
-    const peak = element("td", { className: `status ${deviationState(s.peak)}`, textContent: withUnit(s.peak) });
+    // The scan is a fast preview with a narrow filter, thus the peak has no result.
+    const peak = element("td", { textContent: withUnit(s.peak) });
     const name = element("td", { className: "text" }, element("strong", { textContent: s.ps?.trim() || "–", title: s.radio_text ?? "" }));
     const hasRds = s.pi !== null;
     return element("tr", {}, element("td", { className: "text", textContent: number(s.frequency_mhz, 1) }), name,
@@ -2445,7 +2485,7 @@ function alarms() {
       none.textContent = !m.settings.has_alarms ? "The alarms are off." : m.active.length ? "" : "There is no alarm.";
       active.replaceChildren(...m.active.map((e) => element("li", { className: "status critical", textContent: `${e.text} (since ${e.time})` })));
       events.replaceChildren(...m.events.map((e) => element("tr", {}, element("td", { className: "text", textContent: e.time }),
-        element("td", { className: `status ${e.is_start ? "critical" : "good"}`, textContent: e.is_start ? "Alarm" : "OK" }), element("td", { className: "text", textContent: e.text }))));
+        element("td", { className: `status ${e.is_start ? "critical" : ""}`, textContent: e.is_start ? "Alarm" : "End" }), element("td", { className: "text", textContent: e.text }))));
     },
   };
 }
@@ -2607,11 +2647,13 @@ function adjustment() {
     const wanted = (Number(target.value) || 75) * 1e3;
     // The method with the sidebands does not depend on the demodulator, but needs a high frequency.
     const change = 20 * Math.log10(wanted / t.deviation);
-    const state = Math.abs(change) <= 0.02 ? "good" : Math.abs(change) <= 0.2 ? "warning" : "critical";
-    levelStatus.className = `status big ${state}`;
-    levelStatus.textContent = state === "good" ? "The level is correct"
+    // Only two methods with the same result are a sure result.
+    const agrees = t.bessel_deviation !== null && Math.abs(t.bessel_deviation / t.deviation - 1) <= 0.002;
+    const isNear = Math.abs(change) <= 0.02;
+    levelStatus.className = `status big ${isNear && agrees ? "good" : Math.abs(change) <= 0.2 ? "warning" : "critical"}`;
+    levelStatus.textContent = isNear ? (agrees ? "The level is correct" : "The level is probably correct, but not sure")
       : `${change > 0 ? "Increase" : "Decrease"} the output level by ${number(Math.abs(change), 2)} dB (× ${number(10 ** (change / 20), 4)})`;
-    const differs = t.bessel_deviation !== null && Math.abs(t.bessel_deviation / t.deviation - 1) > 0.005;
+    const differs = t.bessel_deviation !== null && !agrees;
     levelHelp.textContent = differs ? "The two methods do not agree. There are reflections, a strong adjacent station, or a narrow channel filter. Correct the reception first."
       : t.bessel_deviation === null ? "Use one of the Bessel tones to compare two independent methods." : "The two independent methods agree.";
     level.show(t);
@@ -2623,10 +2665,11 @@ function adjustment() {
     const best = permittedTilt(next.correction);
     // Near "off", the range has a gap. The best value can then leave a small tilt.
     const isGood = Math.abs(square.rate) < 0.05 || best === active;
+    const isSure = square.error_percent <= 1;
     const isTooStrong = Math.abs(next.correction) > 1.02 / RC_RANGE[0];
     const text = best === 0 ? "Disable the tilt correction" : `Set the RC value to ${microseconds(1 / best)} µs`;
-    tiltStatus.className = `status big ${isTooStrong ? "critical" : isGood ? "good" : "warning"}`;
-    tiltStatus.textContent = isTooStrong ? "The tilt is too large for the correction" : isGood ? "The tilt is correct" : text;
+    tiltStatus.className = `status big ${isTooStrong ? "critical" : isGood && isSure ? "good" : "warning"}`;
+    tiltStatus.textContent = isTooStrong ? "The tilt is too large for the correction" : isGood ? (isSure ? "The tilt is correct" : "This is the best RC value, but some tilt stays") : text;
     tiltHelp.textContent = isTooStrong ? "The correction ends at 5,000 µs. Find the filter in the signal path, for example a small capacitor, and remove it."
       : square.error_percent > 1 ? "The flat parts do not have the shape of one RC filter. More than one filter, or the frequency control of the exciter, has an effect. The correction can then only be approximate. Use a square wave with a higher frequency."
       : next.isOpposite ? "Your audio processor uses the opposite sign, and the program includes this."
@@ -2677,7 +2720,7 @@ const powerText = (kw) => (kw >= 1 ? `${number(kw, 2)} kW` : `${number(kw * 1e3,
 function condition() {
   const TITLES = { reception: "Reception", station: "Station" };
   const list = element("tbody");
-  const good = element("p", { className: "status good big", textContent: "No problem found" });
+  const good = element("p", { className: "big", textContent: "No problem found" });
 
   /** Name, value of a reading, text, and true if the difference has decibels. */
   const mean = (key) => ({ report }) => report[key]?.mean ?? null;
@@ -2753,7 +2796,7 @@ function condition() {
   return {
     node: element("div", { className: "screen" },
       card(["Condition of the signal ", element("small", { textContent: "problems of the last 10 s" })], good, element("table", { className: "limits files" }, list),
-        element("p", { className: "muted", textContent: "The causes come from fixed rules, thus they are probable, but not sure. Correct the reception first." })),
+        element("p", { className: "muted", textContent: "The causes come from fixed rules, thus they are probable, but not sure. Correct the reception first. An empty list is no proof that the station keeps all limits: use the screen Report for this." })),
       card(["Comparison ", element("small", { textContent: "mean values of 5 s" })],
         element("div", { className: "toolbar" }, references, remove, name, store_), info,
         element("div", { className: "wide-table" }, element("table", { className: "list" }, element("thead", {}, element("tr", {}, ...["", "Now", "Stored", "Difference"].map((title) => element("th", { textContent: title })))), element("tbody", {}, ...ROWS.map((row) => row.node))))),

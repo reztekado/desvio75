@@ -8,6 +8,9 @@ use mpx_dsp::fir::{Fir, Interpolator};
 use mpx_dsp::frontend::{MPX_BANDWIDTH, MPX_RATE, peak_interpolator};
 use serde::{Deserialize, Serialize};
 
+/// Below this peak in Hz, the deviation is surely not above 75 kHz. ITU-R SM.1268 has an uncertainty of
+/// 2 kHz.
+pub const SURE_BELOW_LIMIT: f64 = 73e3;
 /// 75 kHz and the measurement uncertainty of 2 kHz.
 pub const SM1268_LIMIT: f64 = 77e3;
 /// Part of the samples that can be above [`SM1268_LIMIT`].
@@ -174,6 +177,8 @@ pub struct DeviationStatistics {
     pub overshoots: u64,
     /// Blocks of 50 ms with a true peak above [`SM1268_LIMIT`].
     pub sure_overshoots: u64,
+    /// Blocks of 50 ms with a true peak above [`SURE_BELOW_LIMIT`].
+    pub possible_overshoots: u64,
     /// Number of samples in each interval of 0.5 kHz. The last one also has all higher values.
     pub sample_histogram: Vec<u64>,
     /// Number of 50 ms peaks in each interval of 1 kHz.
@@ -294,6 +299,7 @@ impl DeviationMeter {
         statistics.maximum = statistics.maximum.max(instant);
         statistics.overshoots += u64::from(instant > FULL_DEVIATION);
         statistics.sure_overshoots += u64::from(instant > SM1268_LIMIT);
+        statistics.possible_overshoots += u64::from(instant > SURE_BELOW_LIMIT);
         let last = statistics.peak_histogram.len() - 1;
         statistics.peak_histogram[((instant / PEAK_BIN) as usize).min(last)] += 1;
     }

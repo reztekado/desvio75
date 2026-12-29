@@ -274,6 +274,17 @@ fn automatic_gain_uses_the_converter_well() {
     }
 }
 
+/// The attenuator of 30 dB also gives a full calibration, with the levels of a tinySA.
+#[test]
+fn large_attenuator_is_possible() {
+    let plan = LevelPlan {
+        loss_db: 30.0,
+        ..Default::default()
+    };
+    let calibration = calibrate(plan, &[], &mut Bench::new(&[]));
+    assert!(calibration.corrections.iter().all(Option::is_some));
+}
+
 /// A dongle can need only -38.5 dBm for the full range with the lowest gain, as a measurement of
 /// S. Simon shows (simonsdialogs.com, September 2014). This is 29 dB less than in the simulation.
 /// Not all gains are then possible with the levels of a tinySA, but the calibration must end.

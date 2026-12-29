@@ -4,6 +4,8 @@ use crate::emission::{EmissionMeter, EmissionReport};
 use crate::range::{Range, RangeMeter};
 use crate::window::Window;
 use crate::{FULL_DEVIATION, MaskReport, Report, SM1268_MAX_FRACTION};
+use mpx_dsp::frontend::MPX_RATE;
+use mpx_dsp::spectrum::PowerSpectrum;
 use serde::{Deserialize, Serialize};
 
 /// The standard ITU-R SM.1268 needs this time.
@@ -14,6 +16,15 @@ const PEAK_UNCERTAINTY: f64 = 2e3;
 const SUBCARRIER_UNCERTAINTY: f64 = 100.0;
 /// Permitted measurement error of the MPX power in ITU-R SM.1268.
 const POWER_UNCERTAINTY: f64 = 0.2;
+/// Uncertainty of a level relative to the carrier in dB.
+const EMISSION_UNCERTAINTY: f64 = 2.0;
+/// C/N that ITU-R SM.1268 needs for the spectrum mask.
+const MASK_NOISE_RATIO: f64 = 50.0;
+/// Range of the subcarriers above RDS in Hz.
+const UPPER_RANGE: (f64, f64) = (61e3, 99e3);
+const UPPER_FFT: usize = 4096;
+/// Below this C/N in dB, the noise adds more than the uncertainty to the peaks.
+const MIN_NOISE_RATIO: f64 = 40.0;
 /// Lower levels of a subcarrier are noise.
 const LOWEST_SUBCARRIER: f64 = 750.0;
 /// Peaks are frequent if there are more of them in one minute.
@@ -39,7 +50,7 @@ impl Standard {
 }
 
 /// Data of the measurement that the signal itself does not contain.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Conditions {
     pub standard: Standard,
     pub frequency_mhz: f64,
@@ -47,6 +58,9 @@ pub struct Conditions {
     pub power_limit_db: f64,
     /// Possible clock error of the receiver after its correction. `None` if there is no receiver.
     pub clock_uncertainty_ppm: Option<f64>,
+    /// Settings that make the readings less accurate. Empty for the full accuracy.
+    #[serde(default)]
+    pub inaccurate_settings: Vec<String>,
 }
 
 /// Peaks and MPX power of one second.
@@ -70,6 +84,9 @@ pub struct Results {
     pub peaks_per_minute: u64,
     /// The same above 77 kHz, thus with the measurement uncertainty.
     pub sure_peaks_per_minute: u64,
+    /// The same above 73 kHz. If there are few of them, the station is surely below the limit.
+    #[serde(default)]
+    pub possible_peaks_per_minute: u64,
     /// Part of the samples above 77 kHz, from 0 to 1.
     pub fraction_above_limit: f64,
     /// Part of the samples above each multiple of 0.5 kHz, from 0 to 1.
@@ -86,16 +103,21 @@ pub struct Results {
     pub rds_deviation: Option<Range>,
     /// Distance of the RDS phase from the nearest one of 0 and 90 degrees.
     pub rds_phase: Option<Range>,
-    pub rds_locked: Option<bool>,
+    /// Part of the time in which RDS was locked to the pilot, from 0 to 1.
+    #[serde(default)]
+    pub rds_locked_part: Option<f64>,
     /// Part of the RDS blocks with errors, from 0 to 1.
     pub rds_errors: Option<Range>,
     /// Sum of the deviations of all subcarriers without the pilot and the stereo signal.
     pub subcarriers: Option<Range>,
     /// The same for the subcarriers above 75 kHz.
     pub high_subcarriers: Option<Range>,
+    /// Level of all signals from 61 to 99 kHz that are not in `subcarriers`.
+    #[serde(default)]
+    pub unknown_subcarriers: Option<Range>,
     pub carrier_to_noise: Option<Range>,
     pub am_noise: Option<Range>,
-    /// Decision of ITU-R SM.1268 on the measurement location, at the end.
+    /// Decision of ITU-R SM.1268 on the measurement location, true if it was always suitable.
     pub suitable: Option<bool>,
     pub clipped_percent: f64,
     pub lost_seconds: f64,
@@ -109,9 +131,9 @@ pub struct Results {
 pub struct Inspection {
     emission: EmissionMeter,
     lost_at_start: Option<f64>,
-    /// Peaks above 75 kHz and above 77 kHz at the end of each second.
-    overshoots: Window<[u64; 2]>,
-    peaks_per_minute: [u64; 2],
+    /// Peaks above 75, 77 and 73 kHz at the end of each second.
+    overshoots: Window<[u64; 3]>,
+    peaks_per_minute: [u64; 3],
     seconds: u32,
     stereo_seconds: u32,
     carrier_offset: RangeMeter,
@@ -120,12 +142,16 @@ pub struct Inspection {
     subcarrier_percent: RangeMeter,
     rds_deviation: RangeMeter,
     rds_phase: RangeMeter,
-    rds_locked: Option<bool>,
+    /// 1 for each second with a lock, and 0 for the others.
+    rds_locked: RangeMeter,
     rds_errors: RangeMeter,
     subcarriers: RangeMeter,
     high_subcarriers: RangeMeter,
+    upper: PowerSpectrum,
+    unknown_subcarriers: RangeMeter,
     carrier_to_noise: RangeMeter,
     am_noise: RangeMeter,
+    suitable: Option<bool>,
     clipped_percent: f64,
     lost_seconds: f64,
     points: Vec<Point>,
@@ -135,12 +161,12 @@ impl Inspection {
     /// `station` is its frequency relative to the center of the receiver.
     pub fn new(station: f64) -> Self {
         let mut overshoots = Window::new(61);
-        overshoots.push([0; 2]);
+        overshoots.push([0; 3]);
         Self {
             emission: EmissionMeter::new(station),
             lost_at_start: None,
             overshoots,
-            peaks_per_minute: [0; 2],
+            peaks_per_minute: [0; 3],
             seconds: 0,
             stereo_seconds: 0,
             carrier_offset: RangeMeter::default(),
@@ -149,12 +175,15 @@ impl Inspection {
             subcarrier_percent: RangeMeter::default(),
             rds_deviation: RangeMeter::default(),
             rds_phase: RangeMeter::default(),
-            rds_locked: None,
+            rds_locked: RangeMeter::default(),
             rds_errors: RangeMeter::default(),
             subcarriers: RangeMeter::default(),
             high_subcarriers: RangeMeter::default(),
+            upper: PowerSpectrum::new(UPPER_FFT),
+            unknown_subcarriers: RangeMeter::default(),
             carrier_to_noise: RangeMeter::default(),
             am_noise: RangeMeter::default(),
+            suitable: None,
             clipped_percent: 0.0,
             lost_seconds: 0.0,
             points: Vec::new(),
@@ -164,6 +193,13 @@ impl Inspection {
     /// Adds interleaved 8-bit receiver samples at 2.4 MS/s.
     pub fn add_samples(&mut self, bytes: &[u8]) {
         self.emission.add(bytes);
+    }
+
+    /// Adds a part of the MPX signal in Hz.
+    pub fn add_mpx(&mut self, mpx: &[f32]) {
+        for &x in mpx {
+            self.upper.push(x, 0.0);
+        }
     }
 
     /// Adds new results. This is necessary some times in each second. `lost_seconds` is the total
@@ -181,7 +217,11 @@ impl Inspection {
         self.seconds += 1;
 
         let statistics = &report.statistics;
-        let now = [statistics.overshoots, statistics.sure_overshoots];
+        let now = [
+            statistics.overshoots,
+            statistics.sure_overshoots,
+            statistics.possible_overshoots,
+        ];
         self.overshoots.push(now);
         let before = self.overshoots.iter().next().unwrap_or_default();
         for (highest, (now, before)) in self
@@ -205,22 +245,32 @@ impl Inspection {
             self.rds_deviation.add(rds.deviation);
             self.rds_errors.add(rds.block_error_rate);
             self.rds_phase.add(rds.phase.map(distance_from_axis));
-            self.rds_locked = rds.locked.or(self.rds_locked);
+            let locked = rds.locked.map(|locked| f64::from(u8::from(locked)));
+            self.rds_locked.add(locked);
         }
         let rds = std::iter::once(rds).chain(&report.rds2);
         let subcarriers = rds
             .map(|rds| (rds.frequency, rds.deviation))
             .chain(report.sca.iter().map(|sca| (sca.frequency, sca.injection)))
             .filter(|&(_, deviation)| deviation >= LOWEST_SUBCARRIER);
-        let (mut all, mut high) = (0.0, 0.0);
+        let (mut all, mut high, mut upper) = (0.0, 0.0, 0.0);
         for (frequency, deviation) in subcarriers {
             all += deviation;
+            if frequency > UPPER_RANGE.0 {
+                upper += deviation;
+            }
             if frequency > 75e3 {
                 high += deviation;
             }
         }
         self.subcarriers.add(all);
         self.high_subcarriers.add(high);
+        let level = self.upper_level();
+        self.unknown_subcarriers
+            .add(level.map(|level| (level - upper).max(0.0)));
+        if let Some(now) = report.reflection.as_ref().and_then(|r| r.suitable) {
+            self.suitable = Some(now && self.suitable.unwrap_or(true));
+        }
         self.carrier_to_noise.add(report.carrier_to_noise);
         self.am_noise
             .add(report.reflection.as_ref().map(|r| r.am_noise_db));
@@ -231,6 +281,16 @@ impl Inspection {
         });
     }
 
+    /// Peak deviation of a sine wave with the same power as all signals above RDS.
+    fn upper_level(&mut self) -> Option<f64> {
+        let power = self.upper.mean()?;
+        self.upper.reset();
+        let bin = |frequency: f64| (frequency / MPX_RATE * UPPER_FFT as f64) as usize;
+        // The other half of the spectrum has the same power.
+        let sum: f64 = power[bin(UPPER_RANGE.0)..bin(UPPER_RANGE.1)].iter().sum();
+        Some((2.0 * 2.0 * sum).sqrt())
+    }
+
     pub fn results(&self, report: &Report, mask: &MaskReport) -> Results {
         let statistics = &report.statistics;
         Results {
@@ -239,6 +299,7 @@ impl Inspection {
             highest_peak: statistics.maximum,
             peaks_per_minute: self.peaks_per_minute[0],
             sure_peaks_per_minute: self.peaks_per_minute[1],
+            possible_peaks_per_minute: self.peaks_per_minute[2],
             fraction_above_limit: statistics.fraction_above_limit(),
             exceedance: statistics.exceedance(),
             power: report.power.maximum,
@@ -249,13 +310,14 @@ impl Inspection {
             subcarrier_percent: self.subcarrier_percent.range,
             rds_deviation: self.rds_deviation.range,
             rds_phase: self.rds_phase.range,
-            rds_locked: self.rds_locked,
+            rds_locked_part: self.rds_locked.range.map(|range| range.mean),
             rds_errors: self.rds_errors.range,
             subcarriers: self.subcarriers.range,
             high_subcarriers: self.high_subcarriers.range,
+            unknown_subcarriers: self.unknown_subcarriers.range,
             carrier_to_noise: self.carrier_to_noise.range,
             am_noise: self.am_noise.range,
-            suitable: report.reflection.as_ref().and_then(|r| r.suitable),
+            suitable: self.suitable,
             clipped_percent: self.clipped_percent,
             lost_seconds: self.lost_seconds,
             emission: self.emission.report(),
@@ -275,11 +337,11 @@ pub(crate) fn distance_from_axis(phase: f64) -> f64 {
 pub enum Status {
     Pass,
     Fail,
-    /// The value is above the limit, but the measurement cannot prove it.
+    /// The measurement cannot prove that the value is on one side of the limit.
     NotSure,
-    /// There is no signal for this check.
+    /// There is no result, thus the program does not know if the limit is kept.
     NotMeasured,
-    /// The standard has no limit.
+    /// The standard has no limit, or the station does not have this signal.
     Information,
 }
 
@@ -333,7 +395,8 @@ impl Limit {
 
     fn status(&self, value: f64) -> Status {
         let excess = (value - self.high).max(self.low - value);
-        if excess <= 0.0 {
+        // The real value must be inside the limits with each possible measurement error.
+        if excess <= -self.uncertainty {
             Status::Pass
         } else if excess <= self.uncertainty {
             Status::NotSure
@@ -341,6 +404,24 @@ impl Limit {
             Status::Fail
         }
     }
+}
+
+/// Result for a signal that the station does not send.
+fn no_signal() -> Option<(String, Status)> {
+    Some(("None".to_owned(), Status::Information))
+}
+
+/// True if noise, reflections or errors of the receiver cannot make a peak too high.
+fn peaks_are_sure(r: &Results, conditions: &Conditions) -> bool {
+    let has_receiver = conditions.clock_uncertainty_ppm.is_some();
+    let is_quiet = r
+        .carrier_to_noise
+        .is_some_and(|range| range.minimum >= MIN_NOISE_RATIO);
+    !has_receiver
+        || (is_quiet
+            && r.suitable == Some(true)
+            && r.clipped_percent == 0.0
+            && r.lost_seconds == 0.0)
 }
 
 fn check(
@@ -386,7 +467,10 @@ pub fn assess(results: &Results, conditions: &Conditions) -> Assessment {
         Verdict::NotValid
     } else if has(&station, Status::Fail) {
         Verdict::Fail
-    } else if has(&station, Status::NotSure) || has(&reception, Status::NotSure) {
+    } else if [Status::NotSure, Status::NotMeasured]
+        .into_iter()
+        .any(|status| has(&station, status) || has(&reception, status))
+    {
         Verdict::NotSure
     } else {
         Verdict::Pass
@@ -408,12 +492,25 @@ fn reception_checks(r: &Results, conditions: &Conditions) -> Vec<Check> {
         SM1268,
         "A short measurement can miss the highest peaks.",
     )];
+    let settings = &conditions.inaccurate_settings;
+    let text = if settings.is_empty() {
+        "Full accuracy".to_owned()
+    } else {
+        settings.join(", ")
+    };
+    checks.push(check(
+        "Settings",
+        Some((text, pass_or(settings.is_empty(), Status::NotSure))),
+        "Full accuracy",
+        "Program",
+        "A narrow filter or a slow peak detector shows peaks that are too low.",
+    ));
     if conditions.clock_uncertainty_ppm.is_none() {
         return checks;
     }
     let noise = r.carrier_to_noise.map(|range| {
         let status = match range.minimum {
-            40.0.. => Status::Pass,
+            MIN_NOISE_RATIO.. => Status::Pass,
             20.0.. => Status::NotSure,
             _ => Status::Fail,
         };
@@ -494,14 +591,27 @@ fn station_checks(r: &Results, conditions: &Conditions) -> Vec<Check> {
         by_standard("Anexo I, 1.1.2", "ITU-R SM.1045"),
         "Mean value. The number in parentheses is the uncertainty of the receiver clock.",
     )];
-    checks.extend(peak_checks(r, is_anatel, is_stereo && has_secondary));
+    let is_sure = peaks_are_sure(r, conditions);
+    // Noise and reflections increase the peaks, thus a high value is then no proof.
+    let only_if_sure = |status| match status {
+        Status::Fail if !is_sure => Status::NotSure,
+        status => status,
+    };
+    checks.extend(
+        peak_checks(r, is_anatel, is_stereo && has_secondary)
+            .into_iter()
+            .map(|check| Check {
+                status: only_if_sure(check.status),
+                ..check
+            }),
+    );
 
     let power = r.power.map(|power| {
         let limit = Limit::maximum(conditions.power_limit_db, POWER_UNCERTAINTY);
         let status = if is_anatel {
             Status::Information
         } else {
-            limit.status(power)
+            only_if_sure(limit.status(power))
         };
         (format!("{power:+.1} dBr"), status)
     });
@@ -530,28 +640,30 @@ fn station_checks(r: &Results, conditions: &Conditions) -> Vec<Check> {
         uncertainty: conditions.clock_uncertainty_ppm.unwrap_or(100.0) * 0.019,
     };
     let subcarrier = Limit::maximum(1.0, 0.1);
+    let has_pilot = r.stereo_part > 0.0;
+    let of_pilot = |result: Option<(String, Status)>| if has_pilot { result } else { no_signal() };
     checks.extend([
         check(
             "Pilot level",
-            mean(r.pilot_deviation, &pilot, &deviation),
+            of_pilot(mean(r.pilot_deviation, &pilot, &deviation)),
             "8% to 10% (6.0 to 7.5 kHz)",
             pilot_source,
             "Mean value.",
         ),
         check(
             "Pilot frequency",
-            mean(r.pilot_frequency, &pilot_frequency, &|hertz| {
+            of_pilot(mean(r.pilot_frequency, &pilot_frequency, &|hertz| {
                 format!("{hertz:.2} Hz")
-            }),
+            })),
             "19000 Hz \u{b1} 2 Hz",
             pilot_source,
             "Mean value.",
         ),
         check(
             "Remaining 38 kHz subcarrier",
-            mean(r.subcarrier_percent, &subcarrier, &|percent| {
+            of_pilot(mean(r.subcarrier_percent, &subcarrier, &|percent| {
                 format!("{percent:.2}%")
-            }),
+            })),
             "max. 1%",
             by_standard("Anexo I, 1.1.7 e)", "ITU-R BS.450"),
             "Mean value.",
@@ -561,12 +673,18 @@ fn station_checks(r: &Results, conditions: &Conditions) -> Vec<Check> {
     checks.extend(rds_checks(r, is_anatel, is_stereo));
     if is_anatel {
         let highest = if is_stereo { 0.2 } else { 0.3 } * FULL_DEVIATION;
+        // The program can measure only the subcarriers that it knows.
+        let unknown = r.unknown_subcarriers.map(|range| range.mean);
         let sum = |range: Option<Range>, highest| {
-            mean(
-                range,
-                &Limit::maximum(highest, SUBCARRIER_UNCERTAINTY),
-                &deviation,
-            )
+            let limit = Limit::maximum(highest, SUBCARRIER_UNCERTAINTY);
+            let (text, status) = mean(range, &limit, &deviation)?;
+            Some(match unknown? {
+                hertz if hertz >= LOWEST_SUBCARRIER && status == Status::Pass => (
+                    format!("{text}, and {:.1} kHz not identified", hertz / 1e3),
+                    Status::NotSure,
+                ),
+                _ => (text, status),
+            })
         };
         checks.extend([
             check(
@@ -574,15 +692,15 @@ fn station_checks(r: &Results, conditions: &Conditions) -> Vec<Check> {
                 sum(r.subcarriers, highest),
                 format!("max. {:.0}%", 100.0 * highest / FULL_DEVIATION),
                 "Anexo I, 1.1.8 c)",
-                "Sum of RDS, RDS2 and SCA. RDS2 and SCA are included only if they are switched on \
-                 in Settings.",
+                "Sum of RDS, RDS2 and SCA. If there are signals above 61 kHz that are not \
+                 identified, switch on RDS2 or type the SCA frequency in Settings.",
             ),
             check(
                 "Subcarriers above 75 kHz",
                 sum(r.high_subcarriers, 0.1 * FULL_DEVIATION),
                 "max. 10%",
                 "Anexo I, 1.1.8 d)",
-                "RDS2 at 76 kHz and SCA, if they are switched on in Settings.",
+                "RDS2 at 76 kHz and SCA.",
             ),
         ]);
     }
@@ -595,7 +713,7 @@ fn station_checks(r: &Results, conditions: &Conditions) -> Vec<Check> {
         });
         if is_anatel {
             let noise = r.am_noise.map(|range| {
-                let status = pass_or(range.mean <= -50.0, Status::NotSure);
+                let status = pass_or(range.mean <= -50.0 - 1.0, Status::NotSure);
                 (format!("{:.1} dB", range.mean), status)
             });
             checks.push(check(
@@ -613,12 +731,20 @@ fn station_checks(r: &Results, conditions: &Conditions) -> Vec<Check> {
 
 fn peak_checks(r: &Results, is_anatel: bool, permits_110: bool) -> Vec<Check> {
     let peaks = |status| (deviation(r.peak), status);
+    // A single pulse is not proof against the station, but it also prevents a sure result.
+    let highest_is_sure = |limit: &Limit| match limit.status(r.peak) {
+        Status::Pass => match limit.status(r.highest_peak) {
+            Status::Pass => Status::Pass,
+            _ => Status::NotSure,
+        },
+        status => status,
+    };
     if !is_anatel {
         let percent = 100.0 * r.fraction_above_limit;
         let is_good = r.fraction_above_limit <= SM1268_MAX_FRACTION;
         let limit = Limit::maximum(FULL_DEVIATION, PEAK_UNCERTAINTY);
         // The standard permits a very small part of higher peaks.
-        let highest = match limit.status(r.peak) {
+        let highest = match highest_is_sure(&limit) {
             Status::Fail if is_good => Status::NotSure,
             status => status,
         };
@@ -639,7 +765,7 @@ fn peak_checks(r: &Results, is_anatel: bool, permits_110: bool) -> Vec<Check> {
             ),
         ];
     }
-    let frequent = if r.peaks_per_minute <= FREQUENT_PEAKS {
+    let frequent = if r.possible_peaks_per_minute <= FREQUENT_PEAKS {
         Status::Pass
     } else if r.sure_peaks_per_minute <= FREQUENT_PEAKS || permits_110 {
         Status::NotSure
@@ -648,7 +774,7 @@ fn peak_checks(r: &Results, is_anatel: bool, permits_110: bool) -> Vec<Check> {
     };
     let (highest, limit) = if permits_110 {
         let limit = Limit::maximum(1.1 * FULL_DEVIATION, PEAK_UNCERTAINTY);
-        (limit.status(r.peak), "max. 110% (82.5 kHz)")
+        (highest_is_sure(&limit), "max. 110% (82.5 kHz)")
     } else {
         (Status::Information, "no limit for single peaks")
     };
@@ -665,8 +791,8 @@ fn peak_checks(r: &Results, is_anatel: bool, permits_110: bool) -> Vec<Check> {
             "Peaks above 100%",
             Some((
                 format!(
-                    "{} per minute, {} above 77 kHz",
-                    r.peaks_per_minute, r.sure_peaks_per_minute
+                    "{} per minute ({} above 73, {} above 77 kHz)",
+                    r.peaks_per_minute, r.possible_peaks_per_minute, r.sure_peaks_per_minute
                 ),
                 frequent,
             )),
@@ -686,9 +812,12 @@ fn rds_checks(r: &Results, is_anatel: bool, is_stereo: bool) -> Vec<Check> {
         high: 7.5e3,
         uncertainty: SUBCARRIER_UNCERTAINTY,
     };
-    let result = r
-        .rds_deviation
-        .map(|range| (deviation(range.mean), level.status(range.mean)));
+    let has_rds = r.rds_deviation.is_some();
+    let of_rds = |result: Option<(String, Status)>| if has_rds { result } else { no_signal() };
+    let result = of_rds(
+        r.rds_deviation
+            .map(|range| (deviation(range.mean), level.status(range.mean))),
+    );
     let mut checks = vec![check(
         "RDS level",
         result,
@@ -697,9 +826,13 @@ fn rds_checks(r: &Results, is_anatel: bool, is_stereo: bool) -> Vec<Check> {
         "Mean value.",
     )];
     if is_stereo {
-        let locked = r.rds_locked.map(|locked| {
-            let text = if locked { "Locked" } else { "Not locked" };
-            (text.to_owned(), pass_or(locked, Status::Fail))
+        let locked = r.rds_locked_part.map(|part| match part {
+            1.0 => ("Locked".to_owned(), Status::Pass),
+            0.0 => ("Not locked".to_owned(), Status::Fail),
+            _ => (
+                format!("Locked for {:.1}% of the time", 100.0 * part),
+                Status::NotSure,
+            ),
         });
         let limit = Limit {
             low: -10.0,
@@ -713,14 +846,14 @@ fn rds_checks(r: &Results, is_anatel: bool, is_stereo: bool) -> Vec<Check> {
         checks.extend([
             check(
                 "RDS subcarrier and pilot",
-                locked,
+                of_rds(locked),
                 "Locked",
                 source("Anexo III, 4.1"),
                 "The subcarrier must be the third harmonic of the pilot.",
             ),
             check(
                 "RDS phase",
-                phase,
+                of_rds(phase),
                 "\u{b1} 10\u{b0}",
                 source("Anexo III, 4.2"),
                 "Mean distance from the nearest one of 0\u{b0} and 90\u{b0}.",
@@ -741,7 +874,7 @@ fn emission_check(r: &Results) -> Check {
         if let Some((low, high)) = emission.range().filter(|_| !emission.is_complete()) {
             text += &format!(", only {:.0} to {:+.0} kHz", low / 1e3, high / 1e3);
         }
-        let is_good = emission.margin >= 0.0 && emission.is_complete();
+        let is_good = emission.margin >= EMISSION_UNCERTAINTY && emission.is_complete();
         (text, pass_or(is_good, Status::NotSure))
     });
     let is_partial = r.emission.as_ref().is_some_and(|e| !e.is_complete());
@@ -749,8 +882,9 @@ fn emission_check(r: &Results) -> Check {
         "The receiver range ends before 600 kHz on one side. Select a frequency offset from -450 to \
          450 kHz in Settings for a full measurement."
     } else {
-        "Relative to the carrier without modulation, with a bandwidth of 1 kHz. An antenna also \
-         receives the stations on the adjacent channels, thus a level above the limit is no proof."
+        "Relative to the carrier without modulation, with a bandwidth of 1 kHz. The uncertainty is \
+         2 dB. An antenna also receives the stations on the adjacent channels, thus a level above \
+         the limit is no proof."
     };
     check(
         "Unwanted emissions to \u{b1} 600 kHz",
@@ -764,14 +898,19 @@ fn emission_check(r: &Results) -> Check {
 fn mask_check(r: &Results) -> Check {
     let result = r.mask.map(|(margin, offset)| {
         let text = format!("{margin:+.1} dB margin at {:+.0} kHz", offset / 1e3);
-        (text, pass_or(margin >= 0.0, Status::NotSure))
+        let is_quiet = r
+            .carrier_to_noise
+            .is_some_and(|range| range.minimum >= MASK_NOISE_RATIO);
+        let is_good = margin >= EMISSION_UNCERTAINTY && is_quiet;
+        (text, pass_or(is_good, Status::NotSure))
     });
     check(
         "Spectrum mask",
         result,
         "min. 0 dB margin",
         "ITU-R SM.1268",
-        "An antenna also receives other stations, thus a level above the mask is no proof.",
+        "The standard needs a C/N of 50 dB, which an 8-bit receiver cannot supply. An antenna also \
+         receives other stations, thus a level above the mask is no proof.",
     )
 }
 
@@ -783,7 +922,8 @@ mod tests {
         standard: Standard::Anatel,
         frequency_mhz: 100.0,
         power_limit_db: 0.0,
-        clock_uncertainty_ppm: Some(0.5),
+        clock_uncertainty_ppm: Some(1.0),
+        inaccurate_settings: Vec::new(),
     };
 
     fn constant(value: f64) -> Option<Range> {
@@ -797,13 +937,13 @@ mod tests {
     fn good() -> Results {
         Results {
             seconds: 900.0,
-            peak: 74e3,
-            highest_peak: 74e3,
+            peak: 72.5e3,
+            highest_peak: 72.8e3,
             peaks_per_minute: 0,
             sure_peaks_per_minute: 0,
             fraction_above_limit: 0.0,
             exceedance: Vec::new(),
-            power: Some(-0.5),
+            power: Some(-1.0),
             carrier_offset: constant(-50.0),
             stereo_part: 1.0,
             pilot_deviation: constant(6750.0),
@@ -811,11 +951,13 @@ mod tests {
             subcarrier_percent: constant(0.05),
             rds_deviation: constant(3000.0),
             rds_phase: constant(4.0),
-            rds_locked: Some(true),
+            rds_locked_part: Some(1.0),
+            unknown_subcarriers: constant(100.0),
+            possible_peaks_per_minute: 0,
             rds_errors: constant(0.0),
             subcarriers: constant(3000.0),
             high_subcarriers: constant(0.0),
-            carrier_to_noise: constant(50.0),
+            carrier_to_noise: constant(51.0),
             am_noise: constant(-55.0),
             suitable: Some(true),
             clipped_percent: 0.0,
@@ -836,7 +978,7 @@ mod tests {
     fn verdicts() {
         type Change = fn(&mut Results);
         // The results for ANATEL and for the ITU.
-        let cases: [(Change, Verdict, Verdict); 10] = [
+        let cases: [(Change, Verdict, Verdict); 23] = [
             (|_| {}, Verdict::Pass, Verdict::Pass),
             (
                 |r| r.pilot_deviation = constant(5000.0),
@@ -848,6 +990,60 @@ mod tests {
                 |r| r.emission.as_mut().unwrap().levels[530..].fill(None),
                 Verdict::NotSure,
                 Verdict::Pass,
+            ),
+            // Each of these values is good, but the uncertainty goes beyond the limit.
+            (|r| r.peak = 74e3, Verdict::Pass, Verdict::NotSure),
+            (|r| r.peak = 81e3, Verdict::NotSure, Verdict::NotSure),
+            (
+                |r| r.highest_peak = 82e3,
+                Verdict::NotSure,
+                Verdict::NotSure,
+            ),
+            (
+                |r| r.pilot_deviation = constant(7450.0),
+                Verdict::NotSure,
+                Verdict::NotSure,
+            ),
+            (
+                |r| r.carrier_offset = constant(1950.0),
+                Verdict::NotSure,
+                Verdict::NotSure,
+            ),
+            (|r| r.power = Some(-0.1), Verdict::Pass, Verdict::NotSure),
+            (
+                |r| r.emission.as_mut().unwrap().margin = 1.0,
+                Verdict::NotSure,
+                Verdict::Pass,
+            ),
+            // The standard needs a better C/N for its mask.
+            (
+                |r| r.carrier_to_noise = constant(45.0),
+                Verdict::Pass,
+                Verdict::NotSure,
+            ),
+            // There are signals that the program does not know.
+            (
+                |r| r.unknown_subcarriers = constant(2000.0),
+                Verdict::NotSure,
+                Verdict::Pass,
+            ),
+            // A missing result is not a good result.
+            (|r| r.suitable = None, Verdict::NotSure, Verdict::NotSure),
+            (|r| r.emission = None, Verdict::NotSure, Verdict::Pass),
+            (
+                |r| r.rds_locked_part = Some(0.9),
+                Verdict::NotSure,
+                Verdict::NotSure,
+            ),
+            // With noise, a high peak is no proof against the station.
+            (
+                |r| {
+                    r.peak = 90e3;
+                    r.fraction_above_limit = 1e-3;
+                    r.carrier_to_noise = constant(30.0);
+                },
+                Verdict::NotSure,
+                Verdict::NotSure,
             ),
             // Between 75 and 77 kHz, the measurement is not sure. ANATEL permits 110% with RDS.
             (|r| r.peak = 76e3, Verdict::Pass, Verdict::NotSure),
@@ -902,10 +1098,11 @@ mod tests {
 
     #[test]
     fn frequent_peaks() {
-        let status = |above_75, above_77, subcarriers| {
+        let status = |above_73, above_75, above_77, subcarriers| {
             let results = Results {
                 peaks_per_minute: above_75,
                 sure_peaks_per_minute: above_77,
+                possible_peaks_per_minute: above_73,
                 subcarriers: constant(subcarriers),
                 ..good()
             };
@@ -913,11 +1110,49 @@ mod tests {
             let check = checks.iter().find(|c| c.name == "Peaks above 100%");
             check.unwrap().status
         };
-        assert_eq!(status(15, 15, 0.0), Status::Pass);
-        assert_eq!(status(16, 15, 0.0), Status::NotSure);
-        assert_eq!(status(16, 16, 0.0), Status::Fail);
+        assert_eq!(status(15, 15, 15, 0.0), Status::Pass);
+        // The real peaks can be higher or lower by 2 kHz.
+        assert_eq!(status(16, 15, 15, 0.0), Status::NotSure);
+        assert_eq!(status(16, 16, 15, 0.0), Status::NotSure);
+        assert_eq!(status(16, 16, 16, 0.0), Status::Fail);
         // The two items of the Ato do not agree.
-        assert_eq!(status(16, 16, 3000.0), Status::NotSure);
+        assert_eq!(status(16, 16, 16, 3000.0), Status::NotSure);
+    }
+
+    #[test]
+    fn inaccurate_settings_are_not_sure() {
+        let conditions = Conditions {
+            inaccurate_settings: vec!["Channel filter 200 kHz".to_owned()],
+            ..CONDITIONS
+        };
+        let assessment = assess(&good(), &conditions);
+        assert_eq!(assessment.verdict, Verdict::NotSure);
+        // Without a receiver, there are no results for the carrier.
+        let conditions = Conditions {
+            clock_uncertainty_ppm: None,
+            ..CONDITIONS
+        };
+        let results = Results {
+            carrier_offset: None,
+            ..good()
+        };
+        assert_eq!(assess(&results, &conditions).verdict, Verdict::NotSure);
+    }
+
+    /// A signal at 92 kHz that is not in the settings.
+    #[test]
+    fn unknown_subcarriers_are_found() {
+        let mut inspection = Inspection::new(300e3);
+        let tone = |n: i32| {
+            let time = f64::from(n) / MPX_RATE;
+            let wave = |f: f64| (std::f64::consts::TAU * f * time).sin();
+            (60e3 * wave(1e3) + 3e3 * wave(57e3) + 2e3 * wave(92e3)) as f32
+        };
+        let mpx: Vec<f32> = (0..300_000).map(tone).collect();
+        inspection.add_mpx(&mpx);
+        let level = inspection.upper_level().unwrap();
+        assert!((level - 2e3).abs() < 20.0, "{level}");
+        assert_eq!(inspection.upper_level(), None);
     }
 
     #[test]

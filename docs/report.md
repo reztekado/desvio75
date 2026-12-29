@@ -3,6 +3,44 @@
 The screen *Report* measures a station during a fixed time and compares the results with the limits of
 a standard. At the end, it makes a report as PDF and JSON.
 
+## Meaning of the results
+
+| Result | Meaning |
+|---|---|
+| Pass | The value is inside the limit also with the largest possible measurement error |
+| Fail | The value is outside the limit also with the largest possible measurement error |
+| Not sure | The limit is in the range of the uncertainty, or something disturbs the measurement |
+| Not valid (only the total result) | The program lost samples, the converter had too much level, or the noise was too high. Correct the cause and measure again |
+| Not measured | There is no result. The total result is then *Not sure* |
+| Information | The standard has no limit, or the station does not send this signal |
+
+The total result is *Pass* only if all checks are *Pass* or *Information*. The program uses these
+uncertainties:
+
+| Value | Uncertainty |
+|---|---|
+| Peak deviation | 2 kHz (ITU-R SM.1268). A sure result needs less than 73 kHz or more than 77 kHz |
+| MPX power | 0.2 dB (ITU-R SM.1268) |
+| Pilot, RDS and other subcarriers | 0.1 kHz |
+| Carrier frequency | 1 ppm with a calibrated clock, 3 ppm without |
+| Emissions and spectrum mask | 2 dB |
+| RDS phase | 1° |
+
+**Many good stations have a peak deviation of exactly 75 kHz. Their result is always *Not sure*,** because no
+receiver can measure this more accurately than the uncertainty in the standard.
+
+These conditions also prevent a *Pass*:
+
+- a C/N below 40 dB, or a location with reflections at some time of the inspection
+- a channel filter below 300 kHz, a deviation bandwidth below 100 kHz, or a slow peak detector, because the
+  peaks are then too low
+- a sound card or an MPX file as the source, because the program cannot verify its level
+- signals above 61 kHz that the program does not know. Switch on RDS2 or type the SCA frequency
+- for the ITU mask, a C/N below 50 dB, which an RTL-SDR cannot reach
+
+With noise, reflections or errors of the receiver, a high peak is also no *Fail*, because they make the peaks
+higher.
+
 ## Procedure
 
 1. Calibrate the clock of the dongle (*Calibration*). Without this, the uncertainty of the carrier
@@ -19,15 +57,6 @@ the end of the time. This is possible after one minute.
 
 The reports are in the directory `desvio75-reports`, near the settings file. The program makes the PDF
 from the JSON file when you open it.
-
-## Results
-
-| Result | Meaning |
-|---|---|
-| Pass | All values are in the limits. |
-| Fail | One or more values are out of the limits, and the measurement uncertainty cannot be the cause. |
-| Not sure | A value is out of the limits, but the uncertainty or a different station can be the cause. A time below 15 minutes and unsuitable reception also give this result. |
-| Not valid | The program lost samples, the converter had too much level, or the noise was too high. Correct the cause and measure again. |
 
 ## Limits: ANATEL
 

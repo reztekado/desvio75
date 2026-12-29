@@ -72,10 +72,11 @@ the SCA subcarriers stay in kHz.
   - No color: the program cannot measure the C/N, for example with a sound card.
 
   The color does not include reflections of the signal and signals from other stations.
-- **Numbers:** green is in the limits, and yellow is outside the limits.
+- **Numbers:** green is surely in the limits, and yellow is near or outside the limits. See
+  *Colors of the results* below.
 - **Deviation:** the measurement uncertainty in ITU-R SM.1268 is 2 kHz. Thus the deviation and the lamp
-  *> 75 kHz* are yellow from 75 to 77 kHz: it is not sure that the station has too much deviation. They
-  are red only above 77 kHz. If *Measure deviation up to* is below 100 kHz, its value is below the numbers.
+  *> 75 kHz* are yellow from 73 to 77 kHz: it is not sure that the station has too much deviation. They
+  are red only above 77 kHz with good reception. If *Measure deviation up to* is below 100 kHz, its value is below the numbers.
 - **Level bars:** RMS of L and R after the de-emphasis. The line is the peak without de-emphasis. 0 dB is
   75 kHz deviation.
 - **Short-term loudness:** the last 10 minutes, with the time of your computer.
@@ -247,3 +248,12 @@ same in all browsers.
 With infinite persistence, the display keeps all peaks until you click *Clear*. The article
 [Algorithm for simulating Phosphor Persistence of Analog Oscilloscopes](https://richardandersson.net/?p=350)
 by Richard Andersson describes the same physical model.
+
+## Colors of the results
+
+Green shows that a value is surely inside its limits, and red that it is surely outside. Yellow is for a value
+near a limit, or outside the limits without a sure measurement. Without a color, there is no sure result.
+For example, the peak deviation is green up to 73 kHz, yellow from 73 to 77 kHz, and red above this. Green
+also needs a C/N of 40 dB or more, a location without important reflections (after 10 s), no overload, and
+settings with the full accuracy. For a source without a receiver, there is no green peak deviation, because the
+program cannot verify its level.

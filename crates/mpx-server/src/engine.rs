@@ -407,6 +407,7 @@ impl Active {
         }
         let has_tone = streams.contains(&Stream::Tone);
         let tone = &mut self.tone;
+        let mut inspection = self.inspection.as_mut();
         if !has_tone {
             tone.clear();
         }
@@ -415,6 +416,9 @@ impl Active {
             recorder.add_block(&signals);
             if has_tone {
                 tone.add_mpx(signals.mpx);
+            }
+            if let Some(inspection) = &mut inspection {
+                inspection.meter().add_mpx(signals.mpx);
             }
             if speaker.is_none() && streamer.is_none() {
                 return;
