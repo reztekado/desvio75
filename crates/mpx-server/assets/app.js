@@ -864,9 +864,9 @@ function monitor() {
     modulation: tile("+ Mod −", unit().name, "wide", "Positive and negative peak deviation"),
     pilot: tile("Pilot", unit().name, "", "Deviation of the 19 kHz pilot"),
     rds: tile("RDS", unit().name, "", "Deviation of the RDS subcarrier"),
-    channels: tile("L  R", unit().name, "wide", "Peaks of the left and right channel without de-emphasis"),
+    channels: tile("De-mod", unit().name, "wide", "Peaks of the left and right channel without de-emphasis"),
   };
-  const levels = ["left", "right"].map((key) => ({ key, rms: null, bar: new ColorBar({ name: key === "left" ? "L" : "R", min: -40, max: 6 }) }));
+  const levels = ["left", "right"].map((key) => ({ key, bar: new ColorBar({ name: key === "left" ? "L" : "R", min: -40, max: 6 }) }));
   const loudness = tile("LUFS-S", "", "", "Short-term loudness of EBU R 128: 3 s, without a gate");
   const psr = tile("PSR", "dB", "", "Peak to short-term loudness ratio");
   const scale = element("div", { className: "bar-scale" }, ...[-36, -30, -24, -18, -12, -6, 0].map((db) => {
@@ -926,7 +926,7 @@ function monitor() {
     element("section", { className: "panel numbers" },
       element("div", { className: "readings" }, ...Object.values(tiles).map((t) => t.node)),
       element("div", { className: "loudness" },
-        element("div", { className: "levels", title: "Audio level after the de-emphasis. The line is the peak without de-emphasis. 0 dB is 75 kHz (100%)." },
+        element("div", { className: "levels", title: "Audio after the de-emphasis. Bar: RMS level of 600 ms. Line: peak. 0 dB is 75 kHz (100%)." },
           scale, ...levels.map(({ bar }) => bar.node)),
         loudness.node, psr.node)),
     panel(loudnessGraph, "bottom right", "Short-term loudness"),
@@ -950,7 +950,7 @@ function monitor() {
   applyOptions(scopeOptions());
   return {
     get streams() {
-      return ["rf", "spectrum", "vector", "audio", ...(scopeOptions().style === "phosphor" ? ["phosphor", "phosphor2"] : ["scope", "quadrature"])];
+      return ["rf", "spectrum", "audio", ...(scopeOptions().style === "phosphor" ? ["phosphor", "phosphor2"] : ["scope", "quadrature"])];
     },
     node,
     scopeOptions: applyOptions,
@@ -1008,7 +1008,7 @@ function monitor() {
       tiles.channels.show(["left", "right"].map((key) => number(inUnit(stereo[key].peak), 0)).join(" "));
       loudness.show(number(r.loudness.short_term));
       psr.show(number(r.loudness.psr), psrState(r.loudness.psr));
-      for (const { key, rms, bar } of levels) bar.show(rms, 20 * Math.log10(stereo[key].peak / FULL_DEVIATION));
+      for (const { key, bar } of levels) bar.show(stereo[key].bar_db, stereo[key].peak_deemphasized_db);
     },
     history(points) {
       const minutes = -loudnessGraph.x.min;
@@ -1061,12 +1061,6 @@ function monitor() {
           return { name, color: curveColor(name), x0, dx, y: levels.map((level, k) => level + (AUDIO_SLOPE - 3) * (x0 + k * dx - log(1e3))) };
         };
         audioSpectrum.show(audioCurves.map(curve).reverse());
-      } else if (stream === STREAMS.vector) {
-        levels.forEach((level, side) => {
-          let sum = 0;
-          for (let n = side; n < values.length; n += 2) sum += values[n] ** 2;
-          level.rms = 10 * Math.log10((2 * sum) / (values.length / 2));
-        });
       }
     },
   };

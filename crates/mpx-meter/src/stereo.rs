@@ -2,7 +2,7 @@
 
 use crate::pilot::PhaseModel;
 use crate::window::Window;
-use crate::{BLOCKS_PER_SECOND, rms_to_db};
+use crate::{BLOCKS_PER_SECOND, FULL_DEVIATION, rms_to_db};
 use mpx_dsp::filter::{LowPass, gain_at};
 use mpx_dsp::fir::{Fir, Interpolator};
 use mpx_dsp::frontend::MPX_RATE;
@@ -12,6 +12,10 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 
 const AUDIO_BANDWIDTH: f64 = 15e3;
 const SUBCARRIER: f64 = 38e3;
+/// Window of the level bars, 600 ms. A VU meter needs a similar time to show a change.
+const BAR_BLOCKS: usize = BLOCKS_PER_SECOND * 6 / 10;
+/// Decrease of the peak in dB per second: 20 dB in 1.7 s, as in IEC 60268-18.
+const PEAK_DECAY: f64 = 20.0 / 1.7;
 
 /// Time constant of the de-emphasis.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +63,10 @@ pub struct LevelReport {
     pub rms_db: f64,
     /// RMS level with de-emphasis.
     pub rms_deemphasized_db: f64,
+    /// RMS level of the last 600 ms with de-emphasis, for level bars.
+    pub bar_db: f64,
+    /// Peak with de-emphasis in dB relative to 75 kHz, with an instant rise and a slow decrease.
+    pub peak_deemphasized_db: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
@@ -88,6 +96,7 @@ struct Level {
     peak: f64,
     square: f64,
     square_deemphasized: f64,
+    peak_deemphasized: f64,
 }
 
 /// Measures one audio channel.
@@ -99,6 +108,8 @@ struct Channel {
     fine: Vec<f32>,
     deemphasis: Fir,
     deemphasized: Vec<f32>,
+    /// Peak with de-emphasis, which decreases slowly.
+    held: f64,
 }
 
 impl Channel {
@@ -110,6 +121,7 @@ impl Channel {
             fine: Vec::new(),
             deemphasis: Fir::new(kernels, deemphasis),
             deemphasized: Vec::new(),
+            held: 0.0,
         }
     }
 
@@ -117,12 +129,18 @@ impl Channel {
         self.interpolator.process(&self.samples, &mut self.fine);
         self.deemphasis
             .process(&self.samples, &mut self.deemphasized);
-        let [low, high] = self.kernels.curve_range(&self.fine).map(f64::from);
+        let peak = |samples: &[f32]| {
+            let [low, high] = self.kernels.curve_range(samples).map(f64::from);
+            high.max(-low)
+        };
+        let decay = 10f64.powf(-PEAK_DECAY / BLOCKS_PER_SECOND as f64 / 20.0);
+        self.held = peak(&self.deemphasized).max(self.held * decay);
         let mean_square = |x: &[f32]| self.kernels.stats(x).sum_squares / x.len().max(1) as f64;
         Level {
-            peak: high.max(-low),
+            peak: peak(&self.fine),
             square: mean_square(&self.samples),
             square_deemphasized: mean_square(&self.deemphasized),
+            peak_deemphasized: self.held,
         }
     }
 }
@@ -273,6 +291,16 @@ impl StereoMeter {
     pub fn report(&self) -> StereoReport {
         let mean = |value: &dyn Fn(Block) -> f64| self.blocks.mean_of(value).unwrap_or(0.0);
         let square = |channel: usize| mean(&|b| b.levels[channel].square);
+        let levels = |channel: usize| self.blocks.iter().rev().map(move |b| b.levels[channel]);
+        let bar = |channel: usize| {
+            let last = levels(channel).take(BAR_BLOCKS);
+            let sum: f64 = last.map(|level| level.square_deemphasized).sum();
+            rms_to_db((sum / BAR_BLOCKS as f64).sqrt())
+        };
+        let held = |channel: usize| {
+            let peak = levels(channel).next().map_or(0.0, |l| l.peak_deemphasized);
+            20.0 * (peak / FULL_DEVIATION).log10()
+        };
         let level = |channel: usize| LevelReport {
             peak: self
                 .blocks
@@ -280,6 +308,8 @@ impl StereoMeter {
                 .unwrap_or(0.0),
             rms_db: rms_to_db(square(channel).sqrt()),
             rms_deemphasized_db: rms_to_db(mean(&|b| b.levels[channel].square_deemphasized).sqrt()),
+            bar_db: bar(channel),
+            peak_deemphasized_db: held(channel),
         };
         // The lower level relative to the higher level.
         let ratio = |a: f64, b: f64| 10.0 * (a.min(b) / a.max(b)).log10();
@@ -300,5 +330,45 @@ impl StereoMeter {
             subcarrier_phase: (strength > 500f64.powi(2)).then(|| im.atan2(re).to_degrees() / 2.0),
             subcarrier_db: rms_to_db(carrier[0].hypot(carrier[1]) / 2f64.sqrt()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mpx_dsp::SimdLevel;
+
+    #[test]
+    fn level_bars_have_the_correct_ballistics() {
+        let kernels = Kernels::for_level(SimdLevel::highest()).unwrap();
+        let mut meter = StereoMeter::new(kernels, Deemphasis::Us75);
+        // A mono signal of 400 Hz. The de-emphasis decreases it by 0.15 dB.
+        let mut play = |blocks: usize, deviation: f64| {
+            for _ in 0..blocks {
+                let sample = |n: i32| (TAU * 400.0 * f64::from(n) / MPX_RATE).sin();
+                let mpx: Vec<f32> = (0..15_000)
+                    .map(|n| (deviation * sample(n)) as f32)
+                    .collect();
+                meter.process(&mpx, None);
+            }
+            meter.report().left
+        };
+        let near = |value: f64, expected: f64| {
+            assert!((value - expected).abs() < 0.1, "{value} is not {expected}");
+        };
+        let steady = play(40, 37.5e3);
+        near(steady.bar_db, -6.17);
+        near(steady.peak_deemphasized_db, -6.17);
+        // After 300 ms without a signal, the half of the window is empty.
+        let half = play(6, 0.0);
+        near(half.bar_db, -6.17 - 3.01);
+        // The first of these blocks has the end of the tone, because the filters have a delay.
+        near(half.peak_deemphasized_db, -6.17 - 20.0 / 1.7 * 0.25);
+        assert!(play(7, 0.0).bar_db < -60.0);
+        // The peak rises immediately, and the bar needs 600 ms.
+        let start = play(2, 75e3);
+        near(start.peak_deemphasized_db, -0.15);
+        assert!(start.bar_db < -7.0);
+        near(play(11, 75e3).bar_db, -0.15);
     }
 }
