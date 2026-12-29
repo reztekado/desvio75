@@ -100,7 +100,6 @@ fn web_page_replaces_the_program() {
     let _running = Running(child);
     let first = wait_for_instance(port, "");
 
-    assert_eq!(permit(port, "wrong password").0, 401);
     // The program is different, thus the test sees the replacement.
     let mut new = fs::read(&program).unwrap();
     new.push(0);
@@ -122,6 +121,7 @@ fn web_page_replaces_the_program() {
         (200, mpx_server::version().as_str())
     );
     wait_for_instance(port, &first);
+    assert_eq!(permit(port, "wrong password").0, 401);
     assert!(fs::read(&program).unwrap() == new);
     assert_eq!(fs::read(&old).unwrap().len(), new.len() - 1);
 }

@@ -11,7 +11,7 @@ different computer, also over the internet.
    ./desvio75 remote
    ```
 
-   Type a password with 12 characters or more. The command makes a certificate and switches on the access.
+   Type a password. The command makes a certificate and switches on the access.
 2. Start the program: `./desvio75`. It shows the port (8074) and the SHA-256 value of the certificate.
 3. Open the port in the firewall of the computer. On Fedora:
 
@@ -37,11 +37,14 @@ start the program again.
 ## Protection
 
 - The connection uses TLS 1.3. All data go through one port.
-- After five wrong passwords, an address must wait for one minute.
+- After a wrong password, the address must wait before the next attempt: 30 s after the first one, 1 minute after the
+  second one, then 2 minutes, 4 minutes and so on. The time doubles after each wrong password. A correct password, a
+  new start of the program, or one day without an attempt after the waiting time removes this.
 - The settings file has the key of the certificate and a hash value of the password, but not the password. Do not
   give this file to other persons.
-- A person with the password can use all functions, and can also replace the program. Use a long password that you
-  use nowhere else.
+- A person with the password can use all functions, and can also replace the program. The password can have
+  any length, but a short one is easy to guess. Use a long password if the port is open to the internet, and use it
+  nowhere else.
 - The page on the same computer (port 8073) needs no password, but an update always needs it.
 - A VPN or an SSH tunnel is safer than an open port, because attackers cannot see the program:
 

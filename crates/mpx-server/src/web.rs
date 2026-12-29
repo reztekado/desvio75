@@ -462,20 +462,45 @@ fn attachment(name: &str, content_type: &'static str, data: impl IntoResponse) -
     (headers, data).into_response()
 }
 
+/// Time for a person, for example "30 s" or "4 minutes".
+fn wait_text(wait: Duration) -> String {
+    let seconds = wait.as_secs_f64().ceil() as u64;
+    if seconds <= 90 {
+        format!("{seconds} s")
+    } else {
+        format!("{} minutes", seconds.div_ceil(60))
+    }
+}
+
 fn refuse(refusal: Refusal) -> Response {
-    let (status, text) = match refusal {
+    // The page counts the seconds until the next attempt.
+    let delayed = |status: StatusCode, wait: Duration, text: String| {
+        let seconds = wait.as_secs_f64().ceil().to_string();
+        (status, [(header::RETRY_AFTER, seconds)], text).into_response()
+    };
+    match refusal {
         Refusal::NoPassword => (
             StatusCode::CONFLICT,
             "There is no password. Stop the program and use this command in the terminal: \
              desvio75 remote",
-        ),
-        Refusal::WrongPassword => (StatusCode::UNAUTHORIZED, "The password is not correct."),
-        Refusal::TooManyAttempts => (
-            StatusCode::TOO_MANY_REQUESTS,
-            "Too many attempts. Wait for one minute.",
-        ),
-    };
-    (status, text).into_response()
+        )
+            .into_response(),
+        Refusal::WrongPassword(wait) => {
+            let text = wait_text(wait);
+            let text = format!("The password is not correct. Wait for {text}, then try again.");
+            delayed(StatusCode::UNAUTHORIZED, wait, text)
+        }
+        Refusal::Wait(wait) => {
+            let text = wait_text(wait);
+            let text = format!("After a wrong password, you must wait. Try again in {text}.");
+            delayed(StatusCode::TOO_MANY_REQUESTS, wait, text)
+        }
+        Refusal::NoToken => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The system supplies no random numbers.",
+        )
+            .into_response(),
+    }
 }
 
 fn failure(error: impl ToString) -> Response {
