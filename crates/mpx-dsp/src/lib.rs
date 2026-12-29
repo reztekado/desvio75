@@ -7,6 +7,7 @@ pub mod filter;
 pub mod fir;
 pub mod frontend;
 pub mod kernels;
+pub mod mobile;
 pub mod nco;
 pub mod rds;
 pub mod resample;

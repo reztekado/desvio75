@@ -1739,12 +1739,45 @@ function calibration() {
     setClock(ppm.value === "" ? null : Number(ppm.value));
   };
 
+  const findClock = button("Find the clock error (2 min)", () => send({ command: "test_receiver", test: "clock" }));
+  const cancelClock = button("Cancel", () => send({ command: "cancel_test" }));
+  const useClock = button("Use this value", () => setClock(Number(app.state.tests.clock.clock_ppm.toFixed(2))));
+  useClock.className = "primary";
+  const clockStatus = element("div", { className: "status big" });
+  const clockText = element("p", { className: "muted" });
+  const clockRows = element("tbody");
+  const clockTable = element("div", { className: "wide-table" }, element("table", { className: "list" },
+    element("thead", {}, element("tr", {}, ...["Network", "Frequency", "Clock error", ""].map((name) => element("th", { textContent: name })))), clockRows));
+
+  /** Search for base stations. Only a sure result has a button to use it. */
+  function showClock({ tests, test_progress: part, running, profile }) {
+    const { clock: c } = tests;
+    const isActive = part !== null;
+    const isComplete = Boolean(c?.is_complete);
+    findClock.disabled = isActive || !running;
+    cancelClock.hidden = !isActive;
+    useClock.hidden = isActive || !isComplete || !c.is_sure || Math.abs((profile?.ppm ?? 0) - c.clock_ppm) < 0.005;
+    clockTable.hidden = !c?.stations.length;
+    clockStatus.hidden = !c;
+    clockStatus.className = `status big ${!isComplete ? "" : c.is_sure ? "good" : "warning"}`;
+    clockStatus.textContent = !isComplete ? (isActive ? `The program looks for base stations: ${number(100 * part, 0)}%` : "The search is not complete")
+      : c.clock_ppm === null ? "No base station found"
+        : c.is_sure ? `Clock error ${signed(c.clock_ppm, 2)} ppm (± ${number(c.uncertainty_ppm, 2)} ppm)` : `Not sure: ${signed(c.clock_ppm, 2)} ppm`;
+    clockText.textContent = !isComplete ? "The program receives GSM and LTE base stations from 717 to 960 MHz. Their frequency is much more accurate than the clock of the dongle. Let the dongle become warm for 10 minutes first. The FM measurements are interrupted."
+      : c.clock_ppm === null ? "Use an antenna for 700 to 960 MHz, for example the small one of the dongle near a window. A filter for the FM band blocks these signals."
+        : c.is_sure ? "Two or more base stations agree. The clock changes with the temperature, thus do this again if the temperature changes."
+          : "Two or more base stations must agree. Try a different antenna or place.";
+    clockRows.replaceChildren(...(c?.stations ?? []).map((s) => element("tr", {}, ...[
+      s.network, `${number(s.frequency_mhz)} MHz`, `${signed(s.clock_ppm, 3)} ppm`, s.agrees ? "Agrees" : "Different, not used",
+    ].map((textContent) => element("td", { textContent })))));
+  }
+
   const inputs = {
     loss_db: numberInput("plan-loss", 10), uncertainty_db: numberInput("plan-uncertainty", 2),
     start_dbm: numberInput("plan-start", -50), lowest_dbm: numberInput("plan-lowest", -76), highest_dbm: numberInput("plan-highest", -6),
   };
   const planForm = element("form", {},
-    element("p", { textContent: "Connect: signal generator, attenuator (10 dB is best), cable, dongle. Let the generator and the dongle become warm for 10 minutes. Set a sine wave without modulation. The default values are for the low output of a tinySA Basic. Do not connect more than +10 dBm to the dongle." }),
+    element("p", { textContent: "Connect: signal generator, attenuator (10 to 30 dB), cable, dongle. Let the generator and the dongle become warm for 10 minutes. Set a sine wave without modulation. The default values are for the low output of a tinySA Basic. Do not connect more than +10 dBm to the dongle." }),
     field("Loss of attenuator and cable (dB)", inputs.loss_db, "Use the exact value, for example measured with a NanoVNA at 98 MHz. Each error of it goes into the result."),
     field("Uncertainty of the generator (dB)", inputs.uncertainty_db),
     field("First level (dBm)", inputs.start_dbm),
@@ -1816,10 +1849,13 @@ function calibration() {
         card(["Clock of the dongle ", profileName], clockForm,
           element("p", {}, "Measured with the active station: ", estimate, " ", use),
           element("p", { className: "muted", textContent: "This value is the mean of up to 20 s. It is correct only if the frequency of the station or generator is more accurate than the dongle. For most FM stations this is not true." })),
+        card("Clock error from base stations", clockStatus, clockText, clockTable, element("div", { className: "actions" }, useClock, findClock, cancelClock)),
         card("Input level in dBµV", planForm, steps)),
       card("Stored level calibration", stored))),
-    state({ profile, receiver: name, calibration: active }) {
+    state(state) {
+      const { profile, receiver: name, calibration: active } = state;
       showSteps(active);
+      showClock(state);
       // The user can type while the state changes for a different reason.
       const next = JSON.stringify([name, profile]);
       if (shown === next) return;

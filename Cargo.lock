@@ -1460,6 +1460,7 @@ dependencies = [
  "mpx-input",
  "mpx-meter",
  "mpx-sim",
+ "rustfft",
  "serde",
 ]
 
@@ -1501,6 +1502,7 @@ name = "mpx-sim"
 version = "0.1.0"
 dependencies = [
  "mpx-dsp",
+ "rustfft",
 ]
 
 [[package]]

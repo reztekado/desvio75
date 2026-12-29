@@ -75,6 +75,35 @@ The tuner can set its frequency only in steps of approximately 30 Hz near 100 MH
 calculates the real frequency and corrects the difference. This calculation is available for the
 tuners R820T, R820T2 and R828D.
 
+### Automatic measurement
+
+*Find the clock error* in the screen *Calibration* uses the base stations of mobile networks. The standards
+permit an error of 0.05 ppm for a large GSM or LTE base station, and up to 0.25 ppm for a small one. The idea
+comes from [kalibrate-rtl](https://github.com/steve-m/kalibrate-rtl), but the program has its own method and
+also uses LTE, because many countries stop GSM.
+
+1. Let the dongle become warm for 10 minutes.
+2. Connect an antenna that receives 700 to 960 MHz. A filter for the FM band blocks these signals.
+3. Press *Find the clock error*. The search needs approximately 2 minutes, and interrupts the FM measurements.
+4. If the result is green, press *Use this value*.
+
+The program looks for LTE from 717 to 821, 859 to 894 and 925 to 960 MHz, and for GSM from 869 to 894 and 925 to
+960 MHz. It measures the six best stations of each network. The result is sure only if two or more of them, and
+more than half of all, agree within 0.15 ppm. The search finds clock errors up to 28 ppm from the stored value.
+If your dongle has a larger error, type an approximate value first.
+
+The program uses only the synchronization signals of the base stations. It does not decode any data.
+
+| Test | Error of the result |
+|---|---|
+| Simulated GSM and LTE stations, clock errors from -24 to +25 ppm | Less than 0.02 ppm |
+| Simulated weak stations | Less than 0.03 ppm |
+
+The detectors also found the correct channel in two public recordings of real GSM and LTE stations. A test of the
+full search with a real dongle is not done yet.
+
+### Measurement with a different signal
+
 If you have a signal with a very accurate frequency, tune to it. The screen *Calibration* shows the clock
 error that this signal gives, as a mean of up to 20 s. *Use this value* stores it.
 

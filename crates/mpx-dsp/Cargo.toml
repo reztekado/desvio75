@@ -8,4 +8,4 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-rustfft = "6"
+rustfft.workspace = true

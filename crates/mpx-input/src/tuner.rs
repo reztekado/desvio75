@@ -143,6 +143,12 @@ pub const HIGHEST_PEAK: f64 = -3.0;
 /// Finds the best gain: the highest one that keeps a distance to the limit of the converter.
 /// Gives the index of the gain. The tuner uses this gain after the call.
 pub fn select_gain(tuner: &mut dyn Tuner) -> Result<usize, Error> {
+    let middle = tuner.gains().len() / 2;
+    select_gain_from(tuner, middle)
+}
+
+/// The same, but the first measurement uses the gain `index`. This is faster for a similar signal.
+pub fn select_gain_from(tuner: &mut dyn Tuner, mut index: usize) -> Result<usize, Error> {
     const TARGET_PEAK: f64 = -5.0;
     const MEASURE_BLOCKS: usize = 8;
     const MAX_STEPS: usize = 12;
@@ -151,7 +157,6 @@ pub fn select_gain(tuner: &mut dyn Tuner) -> Result<usize, Error> {
     if gains.is_empty() {
         return Err("the receiver has no gain settings".into());
     }
-    let mut index = gains.len() / 2;
     // The lowest gain that was too high.
     let mut limit = gains.len();
     for _ in 0..MAX_STEPS {

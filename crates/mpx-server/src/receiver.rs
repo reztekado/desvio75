@@ -9,8 +9,8 @@ use mpx_input::{
 };
 use mpx_rtlsdr::LinkReport;
 use mpx_scan::{
-    BandScan, HarmonicResult, HarmonicSearch, OffsetResult, OffsetSearch, ScanOptions, ScanPlan,
-    ScanResult,
+    BandScan, ClockResult, ClockSearch, HarmonicResult, HarmonicSearch, OffsetResult, OffsetSearch,
+    ScanOptions, ScanPlan, ScanResult,
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -110,6 +110,7 @@ pub enum TestKind {
     Scan(ScanPlan),
     Harmonics,
     Offsets,
+    Clock,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -119,6 +120,7 @@ pub struct TestResults {
     pub scan: Option<ScanResult>,
     harmonics: Option<HarmonicResult>,
     offsets: Option<OffsetResult>,
+    clock: Option<ClockResult>,
 }
 
 pub enum ReceiverTest {
@@ -127,6 +129,7 @@ pub enum ReceiverTest {
     Scan(Box<BandScan>),
     Harmonics(Box<HarmonicSearch>),
     Offsets(Box<OffsetSearch>),
+    Clock(Box<ClockSearch>),
 }
 
 impl ReceiverTest {
@@ -166,6 +169,7 @@ impl ReceiverTest {
                 let search = OffsetSearch::new(kernels, frequency, settings.front_end(), gain);
                 Self::Offsets(Box::new(search))
             }
+            TestKind::Clock => Self::Clock(Box::new(ClockSearch::new(source.ppm()))),
         })
     }
 
@@ -176,6 +180,7 @@ impl ReceiverTest {
             Self::Scan(test) => test.progress(),
             Self::Harmonics(test) => test.progress(),
             Self::Offsets(test) => test.progress(),
+            Self::Clock(test) => test.progress(),
         }
     }
 
@@ -206,6 +211,11 @@ impl ReceiverTest {
             Self::Offsets(test) => {
                 let is_complete = test.advance(tuner)?;
                 results.offsets = Some(test.result().clone());
+                is_complete.then_some(())
+            }
+            Self::Clock(test) => {
+                let is_complete = test.advance(tuner)?;
+                results.clock = Some(test.result().clone());
                 is_complete.then_some(())
             }
         }

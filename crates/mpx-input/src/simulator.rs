@@ -3,7 +3,7 @@
 use crate::Error;
 use crate::tuner::{Tuner, corrected_frequency};
 use mpx_dsp::frontend::INPUT_RATE;
-use mpx_sim::{FmConfig, FmGenerator, MpxConfig, Noise};
+use mpx_sim::{BaseStation, FmConfig, FmGenerator, MpxConfig, Network, Noise};
 
 /// Nominal gains of the R820T tuner in dB.
 pub const GAINS: [f64; 29] = [
@@ -45,6 +45,8 @@ pub struct SimulatedTuner {
     input_dbuv: f64,
     mpx: MpxConfig,
     others: Vec<Station>,
+    /// Base stations of mobile networks: frequency in Hz, level in dBµV, and network.
+    base_stations: Vec<(f64, f64, Network)>,
     /// Carriers that the dongle makes itself: distance from the center in Hz, and level in dBFS.
     spurs: Vec<(f64, f64)>,
     /// Input level that gives 0 dBFS with a gain of 0 dB, in dBµV.
@@ -60,6 +62,7 @@ pub struct SimulatedTuner {
     counter: Option<u8>,
     /// One for each signal in the range of the receiver. Empty after a change of the settings.
     generators: Vec<FmGenerator>,
+    mobile: Vec<BaseStation>,
 }
 
 impl SimulatedTuner {
@@ -70,6 +73,7 @@ impl SimulatedTuner {
             input_dbuv,
             mpx,
             others: Vec::new(),
+            base_stations: Vec::new(),
             spurs: Vec::new(),
             full_scale: FULL_SCALE_DBUV,
             center: frequency - 300e3,
@@ -79,6 +83,7 @@ impl SimulatedTuner {
             seed: 0,
             counter: None,
             generators: Vec::new(),
+            mobile: Vec::new(),
         }
     }
 
@@ -97,6 +102,12 @@ impl SimulatedTuner {
             input_dbuv,
             mpx,
         });
+        self
+    }
+
+    /// Adds a base station of a mobile network.
+    pub fn with_base_station(mut self, frequency: f64, input_dbuv: f64, network: Network) -> Self {
+        self.base_stations.push((frequency, input_dbuv, network));
         self
     }
 
@@ -182,6 +193,17 @@ impl SimulatedTuner {
             })
         };
         self.generators = signals.into_iter().enumerate().map(generator).collect();
+        // These signals need a very exact simulation, thus the sample rate also has the clock error.
+        let rate = INPUT_RATE * (1.0 + self.clock_error * 1e-6);
+        let stations = self.base_stations.iter();
+        self.mobile = stations
+            .filter(|(frequency, ..)| (frequency - self.center).abs() < RANGE)
+            .map(|&(frequency, dbuv, network)| {
+                let level = self.level_of(frequency, dbuv);
+                let seed = self.seed ^ frequency as u64;
+                BaseStation::new(network, frequency - self.center, level, rate, seed)
+            })
+            .collect();
     }
 }
 
@@ -223,13 +245,16 @@ impl Tuner for SimulatedTuner {
             self.start_generators();
         }
         let mut block = vec![0; BLOCK_LEN];
-        if let [generator] = self.generators.as_mut_slice() {
+        if let ([generator], []) = (self.generators.as_mut_slice(), self.mobile.as_slice()) {
             generator.fill_u8(&mut block);
             return Ok(block);
         }
         for pair in block.as_chunks_mut::<2>().0 {
             let samples = self.generators.iter_mut().map(FmGenerator::next_sample);
-            let sum = samples.fold([0.0; 2], |[i, q], [x, y]| [i + x, q + y]);
+            let mobile = self.mobile.iter_mut().map(BaseStation::next_sample);
+            let sum = samples
+                .chain(mobile)
+                .fold([0.0; 2], |[i, q], [x, y]| [i + x, q + y]);
             // The conversion to u8 also limits the value, as a converter does.
             *pair = sum.map(|x| (x * 127.5 + 127.5).round() as u8);
         }

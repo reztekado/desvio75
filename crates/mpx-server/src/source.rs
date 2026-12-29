@@ -7,8 +7,8 @@ use mpx_input::sample_file::SampleFile;
 use mpx_input::sound_card::SoundCard;
 use mpx_input::{Error, Profile, RtlSdr, SimulatedTuner, Tuner, select_gain};
 use mpx_rtlsdr::devices;
-use mpx_sim::Preset;
 use mpx_sim::rds::Program;
+use mpx_sim::{Network, Preset};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::thread::sleep;
@@ -93,6 +93,17 @@ fn simulated_band(frequency: f64) -> SimulatedTuner {
     // The selected station replaces the ones near it.
     let is_free = |other: f64| (other - frequency).abs() > 350e3;
     let others = OTHERS.into_iter().filter(|station| is_free(station.0));
+    const BASE_STATIONS: [(f64, f64, Network); 4] = [
+        (763e6, 20.0, Network::Lte { cell: 0 }),
+        (788e6, 15.0, Network::Lte { cell: 2 }),
+        (882.6e6, 20.0, Network::Gsm),
+        (951.2e6, 25.0, Network::Gsm),
+    ];
+    let tuner = BASE_STATIONS
+        .into_iter()
+        .fold(tuner, |tuner, (frequency, dbuv, network)| {
+            tuner.with_base_station(frequency, dbuv, network)
+        });
     others.fold(tuner, |tuner, (frequency, dbuv, pi, ps, tone)| {
         let mut mpx = mpx.clone();
         for tone_of_channel in mpx.left.iter_mut().chain(&mut mpx.right) {

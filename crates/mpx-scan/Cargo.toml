@@ -11,6 +11,7 @@ repository.workspace = true
 mpx-dsp.workspace = true
 mpx-input.workspace = true
 mpx-meter.workspace = true
+rustfft.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

@@ -32,6 +32,7 @@ mpx-sim = { path = "crates/mpx-sim" }
 mpx-sound = { path = "crates/mpx-sound" }
 
 cpal = "0.18"
+rustfft = "6"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 
