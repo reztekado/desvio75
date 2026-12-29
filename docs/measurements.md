@@ -51,8 +51,9 @@ sine wave with a deviation of 75 kHz.
   factor. The default is the theoretical value 1.444. The value 1.51 (*RDS crest factor* in *Settings*) comes from
   the project [sdrpp-mpx-analyzer](https://github.com/mrwish7/sdrpp-mpx-analyzer), which compared
   real encoders with reference instruments.
-- **Phase:** relative to the third harmonic of the pilot. IEC 62106 permits 0° or 90°, with a
-  tolerance of 10°.
+- **Phase:** relative to the third harmonic of the pilot. IEC 62106 permits 0° (in phase) or 90° (in
+  quadrature), with a tolerance of 10°. The page shows which of them the station uses. A difference of 180° has no
+  effect on the data and cannot be measured, thus the values are from −45° to 135°.
 - **Data:** PI, PS, long PS, PTY, PTYN, TP, TA, M/S, DI, RadioText, RT+, AF, ECC, clock time, EON
   names, applications, group counts and raw groups.
 - **RDS2:** level, phase and block errors of the subcarriers at 66.5, 71.25 and 76 kHz. This

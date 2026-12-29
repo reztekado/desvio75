@@ -444,7 +444,7 @@ class Values {
 
 /** Meter with a bar, or with a needle if the range has positive and negative values. */
 class Meter {
-  constructor({ name, unit, min, max, zone, limit, needle, decimals = 1, scale = "" }) {
+  constructor({ name, unit, min, max, zones = [], limit, needle, decimals = 1, scale = "" }) {
     Object.assign(this, { min, max, limit, needle, decimals });
     this.text = element("span");
     this.amount = element("div", { className: needle ? "needle" : "amount" });
@@ -452,10 +452,10 @@ class Meter {
     this.hold = element("div", { className: "hold", hidden: true });
     this.status = element("div", { className: "status" });
     const bar = element("div", { className: "bar" });
-    if (zone) {
+    for (const [start, end] of zones) {
       const area = element("div", { className: "zone" });
-      area.style.left = `${this.part(zone[0])}%`;
-      area.style.width = `${this.part(zone[1]) - this.part(zone[0])}%`;
+      area.style.left = `${this.part(start)}%`;
+      area.style.width = `${this.part(end) - this.part(start)}%`;
       bar.append(area);
     }
     bar.append(this.amount, this.over, this.hold);
@@ -494,10 +494,15 @@ class Meter {
 /** Below 1%, there is only noise, and the modulation has no meaning. */
 const scaText = (sca) => sca && `${number(sca.frequency / 1e3, 1)} kHz: ` + (sca.injection < 750 ? "none"
   : `${withUnit(sca.injection)}, modulation ${withUnit(sca.modulation, UNITS.khz)}`);
-const rdsPhaseError = (phase) => {
-  if (phase === null || phase === undefined) return null;
-  const distance = Math.abs(phase);
-  return Math.min(distance, 90 - distance);
+/** The data hides the difference between a phase and the same phase plus 180°. From −45° to 135°, the angles near
+    0° and near 90° have no step. */
+const rdsAngle = (phase) => (phase !== null && phase < -45 ? phase + 180 : phase);
+/** IEC 62106 permits both phases, with a tolerance of 10°. */
+const rdsPhaseState = (angle) => (Math.abs(angle) <= 10 ? ["good", "In phase (0°)"]
+  : Math.abs(angle - 90) <= 10 ? ["good", "In quadrature (90°)"] : ["warning", "Not 0° or 90°"]);
+const rdsPhaseText = ({ rds: { phase } }) => {
+  const angle = rdsAngle(phase);
+  return angle !== null && `${number(angle)}°, ${rdsPhaseState(angle)[1].toLowerCase()}`;
 };
 /** Between the limit and the limit with the uncertainty, it is not sure that the station has too much deviation. */
 const deviationState = (peak) => (peak <= FULL_DEVIATION ? "good" : peak <= SURE_EXCESS ? "warning" : "critical");
@@ -536,17 +541,17 @@ function overview() {
   const expert = store.get("expert", false);
   const { name, decimals, large, small } = unit();
   const subcarrierMeter = (title, min, max) => new Meter({
-    name: title, unit: name, min: 0, max: small, zone: [inUnit(min), inUnit(max)], decimals, scale: `Correct: ${limitText(min)} to ${limitText(max)}`,
+    name: title, unit: name, min: 0, max: small, zones: [[inUnit(min), inUnit(max)]], decimals, scale: `Correct: ${limitText(min)} to ${limitText(max)}`,
   });
   const meters = {
     deviation: new Meter({ name: "Deviation (peak, 1 s)", unit: name, min: 0, max: large, limit: inUnit(FULL_DEVIATION), decimals: 1, scale: `Limit ${limitText(FULL_DEVIATION)}` }),
     power: new Meter({ name: "MPX power (60 s)", unit: "dBr", min: -12, max: 12, limit: 0, decimals: 2 }),
     pilot: subcarrierMeter("Pilot level", 6e3, 7.5e3),
     rds: subcarrierMeter("RDS level", 1e3, 7.5e3),
-    subcarrier: new Meter({ name: "38 kHz phase", unit: "°", min: -15, max: 15, zone: [-3, 3], needle: true, decimals: 1, scale: "Correct: 0° ± 3°" }),
-    phase: new Meter({ name: "RDS phase (distance from 0° or 90°)", unit: "°", min: 0, max: 45, zone: [0, 10], needle: true, decimals: 1, scale: "Correct: less than 10°" }),
+    subcarrier: new Meter({ name: "38 kHz phase", unit: "°", min: -15, max: 15, zones: [[-3, 3]], needle: true, decimals: 1, scale: "Correct: 0° ± 3°" }),
+    phase: new Meter({ name: "RDS phase", unit: "°", min: -45, max: 135, zones: [[-10, 10], [80, 100]], needle: true, decimals: 1, scale: "Correct: 0° or 90°, ± 10°" }),
     level: new Meter({ name: "Input level", unit: "dBFS", min: -60, max: 0, decimals: 1, scale: "0 dBFS is the converter limit" }),
-    dbuv: new Meter({ name: "Input level", unit: "dBµV", min: 0, max: 110, zone: [60, 110], decimals: 1, scale: "SM.1268: 60 dBµV or more" }),
+    dbuv: new Meter({ name: "Input level", unit: "dBµV", min: 0, max: 110, zones: [[60, 110]], decimals: 1, scale: "SM.1268: 60 dBµV or more" }),
   };
   const plot = new Plot({ x: minutesAxis(), y: deviationAxis(large), unit: name, xUnit: "min" });
   plot.lines = [{ y: inUnit(FULL_DEVIATION), name: `Limit ${limitText(FULL_DEVIATION)}` }];
@@ -583,7 +588,7 @@ function overview() {
       ["Pilot frequency", (r) => r.pilot.present && `${number(r.pilot.frequency, 3)} Hz`],
       ["Pilot AM", (r) => r.pilot.present && `${number(r.pilot.am_percent, 2)}%`],
       ["RDS S/N", (r) => `${number(r.rds.snr_db)} dB`],
-      ["RDS phase", (r) => `${number(r.rds.phase)}°`],
+      ["RDS phase", rdsPhaseText],
       ["RDS lock to the pilot", (r) => yesNo(r.rds.locked)],
       ...[0, 1, 2].map((n) => [`RDS2 at ${[66.5, 71.25, 76][n]} kHz`, (r) => r.rds2[n] && (r.rds2[n].status === "none" ? "None" : withUnit(r.rds2[n].deviation))]),
       ...[0, 1].map((n) => [`SCA ${n + 1}`, (r) => scaText(r.sca[n])]),
@@ -627,8 +632,8 @@ function overview() {
       meters.rds.show(rds.status === "none" ? null : inUnit(rds.deviation),
         rds.status === "weak" ? ["warning", "Weak, not accurate"] : within(rdsOk, "Correct", "Out of range"));
       meters.subcarrier.show(stereo.subcarrier_phase, within(Math.abs(stereo.subcarrier_phase) <= 3, "Correct", "Out of range"));
-      const error = rdsPhaseError(rds.phase);
-      meters.phase.show(error, within(error <= 10, "Correct", "Out of range"));
+      const angle = rdsAngle(rds.phase);
+      meters.phase.show(angle, rdsPhaseState(angle));
       const calibrated = r.input.level;
       meters.level.node.hidden = Boolean(calibrated) || !reflection;
       meters.dbuv.node.hidden = !calibrated;
@@ -1168,7 +1173,7 @@ function rds() {
   const signal = new Values([
     ["Level", (r) => (r.rds.status === "none" ? "None" : deviationText(r.rds.deviation))],
     ["S/N", (r) => `${number(r.rds.snr_db)} dB`],
-    ["Phase to the pilot", (r) => `${number(r.rds.phase)}°`],
+    ["Phase to the pilot", rdsPhaseText],
     ["Locked to the pilot", (r) => yesNo(r.rds.locked)],
     ["Block errors", (r) => r.rds.block_error_rate !== null && `${number(100 * r.rds.block_error_rate)}%`],
     ["Not corrected", (r) => r.rds.lost_block_rate !== null && `${number(100 * r.rds.lost_block_rate)}%`],
@@ -1223,7 +1228,7 @@ function audio() {
     const { positive, negative } = app.report.deviation;
     changeAudio({ full_scale_khz: Math.min(300, Math.ceil(Math.max(positive, negative, app.report.deviation.hold) / 5e3) * 5) });
   };
-  const correlation = new Meter({ name: "Correlation of L and R", unit: "", min: -1, max: 1, zone: [0, 1], needle: true, decimals: 2, scale: "+1 is mono, below 0 is a phase error" });
+  const correlation = new Meter({ name: "Correlation of L and R", unit: "", min: -1, max: 1, zones: [[0, 1]], needle: true, decimals: 2, scale: "+1 is mono, below 0 is a phase error" });
   const plot = new Plot({ x: minutesAxis(), y: { min: -50, max: 0, label: "Loudness (LUFS)" }, unit: "LUFS", xUnit: "min" });
   return {
     streams: ["vector"],
@@ -1262,9 +1267,9 @@ function audio() {
 }
 
 function receiver() {
-  const converter = new Meter({ name: "Converter peak", unit: "dBFS", min: -48, max: 0, zone: [-12, -2], decimals: 1, scale: "Best: −12 to −2 dBFS" });
-  const depth = new Meter({ name: "AM depth", unit: "%", min: 0, max: 20, zone: [0, 5], decimals: 1, scale: "Below 5% is always suitable" });
-  const gradient = new Meter({ name: "Reflection gradient", unit: "%/kHz", min: 0, max: 1, zone: [0, 0.4], decimals: 3, scale: "Limit 0.4 %/kHz" });
+  const converter = new Meter({ name: "Converter peak", unit: "dBFS", min: -48, max: 0, zones: [[-12, -2]], decimals: 1, scale: "Best: −12 to −2 dBFS" });
+  const depth = new Meter({ name: "AM depth", unit: "%", min: 0, max: 20, zones: [[0, 5]], decimals: 1, scale: "Below 5% is always suitable" });
+  const gradient = new Meter({ name: "Reflection gradient", unit: "%/kHz", min: 0, max: 1, zones: [[0, 0.4]], decimals: 3, scale: "Limit 0.4 %/kHz" });
   const status = element("div", { className: "status big" });
   const reflection = (read) => (r) => r.reflection && read(r.reflection);
   const input = new Values([
