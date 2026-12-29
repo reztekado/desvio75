@@ -147,10 +147,15 @@ impl LogDirectory {
         date.parse().ok().filter(|d: &Date| d.to_string() == date)
     }
 
-    /// Only the names of log files are possible, thus the browser cannot get other files.
-    pub fn read(&self, name: &str) -> Option<Vec<u8>> {
+    /// Path of a log file. Other files are not possible, because the name can come from the browser.
+    fn file(&self, name: &str) -> Option<PathBuf> {
         let is_log = name == ALARM_FILE || Self::day_of(name).is_some();
-        fs::read(self.0.join(name)).ok().filter(|_| is_log)
+        is_log.then(|| self.0.join(name))
+    }
+
+    /// The program must not open other files, because a pipe or a device can stop it.
+    pub fn read(&self, name: &str) -> Option<Vec<u8>> {
+        fs::read(self.file(name)?).ok()
     }
 
     /// All files, with the newest one first.
@@ -159,11 +164,9 @@ impl LogDirectory {
         let mut files: Vec<LogFile> = files
             .filter_map(|file| {
                 let name = file.file_name().into_string().ok()?;
-                let is_log = name == ALARM_FILE || Self::day_of(&name).is_some();
-                is_log.then_some(LogFile {
-                    name,
-                    size: file.metadata().ok()?.len(),
-                })
+                self.file(&name)?;
+                let size = file.metadata().ok()?.len();
+                Some(LogFile { name, size })
             })
             .collect();
         // The file of the alarms is first.
@@ -344,12 +347,13 @@ mod tests {
         let logs = LogDirectory::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("x").as_path());
         for name in [
             "../Cargo.toml",
+            "/dev/zero",
             "2026-12-29",
             "2026-12-29.csv/..",
             "x.csv",
             "",
         ] {
-            assert!(logs.read(name).is_none(), "{name}");
+            assert!(logs.file(name).is_none(), "{name}");
         }
         assert!(LogDirectory::day_of("2026-12-29.csv").is_some());
         assert!(LogDirectory::day_of("2026-12-29T10:00.csv").is_none());

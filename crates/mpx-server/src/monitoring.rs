@@ -101,10 +101,11 @@ impl MonitoringSettings {
         if !self.rotates || !self.is_on() {
             return None;
         }
-        let frequencies = || self.channels.iter().map(|channel| channel.frequency_mhz);
-        let position = frequencies().position(|frequency| is_same(frequency, now));
-        let next = position.map_or(0, |n| (n + 1) % self.channels.len());
-        frequencies().nth(next).filter(|&f| !is_same(f, now))
+        let frequencies = self.channels.iter().map(|channel| channel.frequency_mhz);
+        let position = frequencies.clone().position(|f| is_same(f, now));
+        // The list can have the same frequency more than one time.
+        let next = frequencies.cycle().skip(position.map_or(0, |n| n + 1));
+        next.take(self.channels.len()).find(|&f| !is_same(f, now))
     }
 }
 
@@ -295,6 +296,8 @@ impl Monitoring {
         let dbuv = update.input.level.as_ref().map(|level| level.dbuv);
         let ps = report.rds.data.ps.as_deref();
         let station = station(settings, frequency, ps);
+        // `None` also if the list has only this station.
+        let next = settings.next_frequency(frequency);
         if settings.has_alarms {
             let channel = settings.channel(frequency);
             let condition = Condition {
@@ -302,7 +305,7 @@ impl Monitoring {
                 input_dbuv: dbuv,
                 power_limit_db: update.power_limit_db,
                 expected_pi: channel.and_then(|channel| channel.pi),
-                visit_seconds: settings.rotates.then_some(settings.seconds),
+                visit_seconds: next.map(|_| settings.seconds),
             };
             let events = self
                 .watcher
@@ -310,7 +313,7 @@ impl Monitoring {
             outcome.is_changed = self.add_events(events);
         }
         self.interval.update(report, seconds);
-        let is_complete = if settings.rotates && update.can_rotate {
+        let is_complete = if next.is_some() && update.can_rotate {
             update.time >= settings.seconds
         } else {
             self.interval.seconds() >= settings.seconds
@@ -333,7 +336,7 @@ impl Monitoring {
             outcome.line = Some(row.line());
         }
         if update.can_rotate {
-            outcome.next = settings.next_frequency(frequency);
+            outcome.next = next;
         }
         outcome
     }
@@ -380,11 +383,51 @@ mod tests {
         // The user selected a station that is not in the list.
         assert_eq!(list.next_frequency(99.9), Some(89.1));
         assert_eq!(settings(&[89.1]).next_frequency(89.1), None);
+        let double = settings(&[89.1, 89.1, 94.5]);
+        assert_eq!(double.next_frequency(89.1), Some(94.5));
+        assert_eq!(double.next_frequency(94.5), Some(89.1));
         let off = MonitoringSettings {
             logs: false,
             ..list
         };
         assert_eq!(off.next_frequency(89.1), None);
+    }
+
+    #[test]
+    fn one_station_has_one_line_in_each_interval() {
+        use mpx_dsp::{Kernels, SimdLevel};
+        use mpx_meter::{Analyzer, AnalyzerConfig};
+        let kernels = Kernels::for_level(SimdLevel::highest()).unwrap();
+        let report = Analyzer::new(kernels, &AnalyzerConfig::default()).report();
+        let name = format!("desvio75-monitoring-{}/x", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let directory = LogDirectory::new(&path);
+        let mut monitoring = Monitoring::new(directory, &MonitoringStorage::default()).unwrap();
+        for (list, expected) in [(&[89.1][..], 5), (&[89.1, 89.1], 5)] {
+            let settings = MonitoringSettings {
+                seconds: 5.0,
+                ..settings(list)
+            };
+            monitoring.start(&settings, 89.1);
+            let update = |n: u32| {
+                let update = Update {
+                    time: f64::from(n) * 0.1,
+                    frequency_mhz: 89.1,
+                    power_limit_db: 0.0,
+                    report: &report,
+                    input: &InputStatus::default(),
+                    can_rotate: true,
+                };
+                let outcome = monitoring.update(&settings, &update);
+                assert_eq!(outcome.next, None);
+                outcome.line.is_some()
+            };
+            // The first 2 s are not in the log.
+            let lines = (1..=275).map(update).filter(|&is_line| is_line).count();
+            assert_eq!(lines, expected);
+        }
+        drop(monitoring);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
