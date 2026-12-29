@@ -79,7 +79,8 @@ the SCA subcarriers stay in kHz.
   are red only above 77 kHz with good reception. If *Measure deviation up to* is below 100 kHz, its value is below the numbers.
 - **De-mod:** peaks of L and R in the last second, without de-emphasis.
 - **Level bars:** L and R after the de-emphasis. 0 dB is 75 kHz deviation. The colors are green up to −12 dB, yellow
-  from −12 to −8 dB, and red above. They are only a help to read the level, and not a limit of a standard. The bar is the RMS level of the last
+  from −12 to −8 dB, and red above. They are only a help to read the level, and not a limit of a standard. The
+  scale is linear from −24 to +3 dB. Below, to −60 dB, it is compressed. The bar is the RMS level of the last
   600 ms, which moves almost as a VU meter. The line is the peak. It rises immediately and falls by 20 dB in 1.7 s,
   as in IEC 60268-18. The standard VU meter (IEC 60268-17) has a rise time of 300 ms and shows the mean value, not
   the RMS value.

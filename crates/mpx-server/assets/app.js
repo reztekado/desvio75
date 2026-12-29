@@ -804,8 +804,9 @@ const scopeCurves = (values) => {
 
 /** Vertical or horizontal bar with colors from blue to red. */
 class ColorBar {
-  constructor({ name, min, max, vertical = false }) {
-    Object.assign(this, { min, max, vertical });
+  /** `position` gives the place of a value in percent. The usual scale is linear. */
+  constructor({ name, min, max, vertical = false, position = (x) => (100 * (x - min)) / (max - min) }) {
+    Object.assign(this, { position, vertical });
     this.amount = element("div", { className: "amount" });
     this.mark = element("div", { className: "mark", hidden: true });
     this.value = element("b", { textContent: "–" });
@@ -816,7 +817,7 @@ class ColorBar {
   }
 
   show(value, mark = null, text = "") {
-    const part = (x) => 100 * Math.max(0, Math.min(1, (x - this.min) / (this.max - this.min) || 0));
+    const part = (x) => Math.max(0, Math.min(100, this.position(x) || 0));
     const rest = 100 - (Number.isFinite(value) && value !== null ? part(value) : 0);
     this.amount.style.clipPath = this.vertical ? `inset(${rest}% 0 0 0)` : `inset(0 ${rest}% 0 0)`;
     this.mark.hidden = mark === null || !Number.isFinite(mark);
@@ -825,33 +826,47 @@ class ColorBar {
   }
 }
 
-/** Range of the level bars in dB. Each zone has its lower end and its color. */
-const AUDIO_LEVELS = { min: -40, max: 3, lines: [-36, -30, -24, -18, -12, -8, -4, 0], zones: [[-40, "good"], [-12, "warning"], [-8, "critical"]] };
-const levelPosition = (db) => `${(100 * (db - AUDIO_LEVELS.min)) / (AUDIO_LEVELS.max - AUDIO_LEVELS.min)}%`;
+/**
+ * Level bars in dB. The scale has a level and its place in percent for each point, and is linear between
+ * two points. Low levels have less space. Each zone has its lower end and its color.
+ */
+const AUDIO_LEVELS = {
+  scale: [[-60, 0], [-30, 18], [-24, 25], [3, 100]],
+  lines: [-60, -50, -40, -30, -24, -20, -16, -12, -8, -4, 0],
+  withoutNumber: [-50, -30],
+  zones: [[-60, "good"], [-12, "warning"], [-8, "critical"]],
+};
+
+function levelPosition(db) {
+  const { scale } = AUDIO_LEVELS;
+  const next = Math.max(1, scale.findIndex(([level]) => db <= level));
+  const [[low, start], [high, end]] = db > scale.at(-1)[0] ? scale.slice(-2) : [scale[next - 1], scale[next]];
+  return start + ((end - start) * (db - low)) / (high - low);
+}
 
 /** Marks at some levels, as children of a scale or a bar. */
 const levelMarks = (levels, className, text = () => "") => levels.map((db) => {
   const mark = element("span", { className, textContent: text(db) });
-  mark.style.left = levelPosition(db);
+  mark.style.left = `${levelPosition(db)}%`;
   return mark;
 });
 
 /** A horizontal bar with color zones. The part above the level is dark, and lines divide the bar. */
 function levelBar(name) {
-  const { min, max, lines, zones } = AUDIO_LEVELS;
-  const bar = new ColorBar({ name, min, max });
-  const colors = zones.map(([start, color], n) => `var(--${color}) ${levelPosition(start)} ${levelPosition(zones[n + 1]?.[0] ?? max)}`);
+  const { lines, zones } = AUDIO_LEVELS;
+  const bar = new ColorBar({ name, position: levelPosition });
+  const colors = zones.map(([start, color], n) => `var(--${color}) ${levelPosition(start)}% ${n + 1 < zones.length ? levelPosition(zones[n + 1][0]) : 100}%`);
   bar.node.style.setProperty("--zones", `linear-gradient(to right, ${colors.join(", ")})`);
   bar.amount.after(...levelMarks(lines, "line"));
   return bar;
 }
 
-/** The numbers and the marks above the bars, with a mark for each 1 dB in the upper part. */
+/** The numbers and the marks above the bars, with a mark for each 1 dB in the wide part. */
 function levelScale() {
-  const { min, max, lines } = AUDIO_LEVELS;
-  const small = [...steps(min, -12, 2), ...steps(-11, max, 1)].filter((db) => !lines.includes(db));
+  const { lines } = AUDIO_LEVELS;
+  const small = [...steps(-55, -35, 10), ...steps(-23, 3, 1)].filter((db) => !lines.includes(db));
   return element("div", { className: "bar-scale" },
-    ...levelMarks(lines, "number", (db) => number(db, 0)), ...levelMarks(lines, "tick large"), ...levelMarks(small, "tick"));
+    ...levelMarks(lines.filter((db) => !AUDIO_LEVELS.withoutNumber.includes(db)), "number", (db) => number(db, 0)), ...levelMarks(lines, "tick large"), ...levelMarks(small, "tick"));
 }
 
 /** All important data on one page without scrolling. */
