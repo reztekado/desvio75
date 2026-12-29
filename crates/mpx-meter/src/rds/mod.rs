@@ -4,6 +4,6 @@ mod decoder;
 mod receiver;
 mod sync;
 
-pub use decoder::{OtherNetwork, RadioTextPlus, RdsData};
+pub use decoder::{OtherNetwork, RadioTextPlus, RdsData, encode_text};
 pub use receiver::{RdsConfig, RdsReceiver, RdsReport, RdsStatus};
 pub use sync::{Group, Synchronizer};

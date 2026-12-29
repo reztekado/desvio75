@@ -3,7 +3,7 @@
 **FM modulation monitor.** Software for measurements on FM broadcast signals with an RTL-SDR Blog V3 receiver.
 The main goals are accuracy first, then speed. The targets are all supported Fedora versions and Windows 10/11.
 
-**Status: phase 5 of 6.** The graphical display and all measurements operate with an RTL-SDR dongle, a
+**Status: phase 5 of 6 is complete.** The graphical display and all measurements operate with an RTL-SDR dongle, a
 sound card, a file or a simulated station. The measurements were tested with an RTL-SDR Blog V3. The
 level calibration was tested only with a simulated dongle.
 
@@ -18,7 +18,7 @@ level calibration was tested only with a simulated dongle.
 | | Logger for 50 stations, alarms by email, SNMP and syslog | Done |
 | | Recording, condition of the signal, comparison, ERP estimate | Done |
 | | Adjustment of the output level and the tilt with test tones | Done |
-| | UECP | In progress |
+| | RDS data for encoders (UECP) | Done |
 | 6 | Fedora and Windows packages, user guide | - |
 
 ## Use
@@ -118,7 +118,8 @@ inspection of a station with a PDF report is in [docs/report.md](docs/report.md)
 in [docs/scan.md](docs/scan.md). For permanent operation, see
 [docs/monitoring.md](docs/monitoring.md), and for recordings and the condition of the signal,
 [docs/recording.md](docs/recording.md). The adjustment of a transmitter with test tones is in
-[docs/adjustment.md](docs/adjustment.md).
+[docs/adjustment.md](docs/adjustment.md), and the transmission of the RDS data to an encoder in
+[docs/uecp.md](docs/uecp.md).
 
 Results are indicative. They do not replace a measurement with a calibrated instrument.
 

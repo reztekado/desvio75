@@ -19,6 +19,7 @@ mod settings;
 mod source;
 mod speaker;
 mod storage;
+mod uecp;
 mod update;
 mod web;
 

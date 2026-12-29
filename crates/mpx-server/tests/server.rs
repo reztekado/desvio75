@@ -568,3 +568,43 @@ fn recordings_can_be_measured() {
         json(m, "state").filter(|s| s["recorder"]["files"].as_array().unwrap().is_empty())
     });
 }
+
+/// A program connects to the UECP port and gets the RDS data of the simulated station.
+#[test]
+fn rds_data_go_to_other_programs() {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let server = TestServer::start("uecp");
+    let mut socket = connect(&server.url, server.url.trim_end_matches('/')).unwrap();
+    wait(&mut socket, |m| {
+        // The name needs two receptions, thus it can come after the RadioText.
+        let is_complete =
+            |data: &serde_json::Value| data["radio_text"].is_string() && data["ps"].is_string();
+        json(m, "report").filter(|r| is_complete(&r["rds"]["data"]))
+    });
+    let settings = serde_json::json!({
+        "is_on": true, "connection": "tcp_server", "port": port, "other_groups": true,
+    });
+    let request = serde_json::json!({"command": "uecp", "settings": settings});
+    socket.send(Message::text(request.to_string())).unwrap();
+    wait(&mut socket, |m| {
+        json(m, "report").filter(|r| r["uecp"]["connections"] == 0)
+    });
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(LIMIT)).unwrap();
+    let mut received = Vec::new();
+    while received.last() != Some(&0xFF) {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).unwrap();
+        received.push(byte[0]);
+    }
+    let has = |part: &[u8]| received.windows(part.len()).any(|w| w == part);
+    assert!(has(&[0x01, 0, 0, 0x8F, 0xFD, 0x02]), "PI 8FFF");
+    assert!(has(b"\x02\0\0DESVIO75"));
+    assert!(has(b"\x0A\0\0\x15\0Desvio75 test signal"));
+    let report = wait(&mut socket, |m| {
+        json(m, "report").filter(|r| r["uecp"]["frames"].as_u64() > Some(0))
+    });
+    assert_eq!(report["uecp"]["connections"], 1);
+}

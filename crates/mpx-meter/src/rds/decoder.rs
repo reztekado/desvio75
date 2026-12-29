@@ -2,7 +2,7 @@
 
 use super::sync::Group;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const APPLICATION_RADIO_TEXT_PLUS: u16 = 0x4BD7;
 const APPLICATIONS_TMC: [u16; 2] = [0xCD46, 0xCD47];
@@ -87,6 +87,11 @@ pub struct RdsData {
     pub group_counts: BTreeMap<String, u64>,
     /// The last groups as hexadecimal numbers, with the newest one last.
     pub raw_groups: Vec<String>,
+    /// The same groups as numbers, and the number of all groups since the start of the station.
+    #[serde(skip)]
+    pub last_groups: VecDeque<Group>,
+    #[serde(skip)]
+    pub total_groups: u64,
 
     #[serde(skip)]
     pi_candidate: Option<u16>,
@@ -118,7 +123,10 @@ impl RdsData {
         self.raw_groups.push(hex.join(" "));
         if self.raw_groups.len() > Self::RAW_GROUPS {
             self.raw_groups.remove(0);
+            self.last_groups.pop_front();
         }
+        self.last_groups.push_back(group);
+        self.total_groups += 1;
 
         if let Some(pi) = group[0] {
             self.set_pi(pi);
@@ -354,11 +362,28 @@ fn date(modified_julian_day: i64) -> (i64, i64, i64) {
     (era * 400 + year_of_era + next_year, month, day)
 }
 
+/// Characters 0x80 to 0xFF.
+const HIGH: &str = "áàéèíìóòúùÑÇŞß¡Ĳâäêëîïôöûüñçşğıĳªα©‰Ğěňőπ€£$←↑→↓º¹²³±İńűµ¿÷°¼½¾§\
+                    ÁÀÉÈÍÌÓÒÚÙŘČŠŽÐĿÂÄÊËÎÏÔÖÛÜřčšžđŀÃÅÆŒŷÝÕØÞŊŔĆŚŹŦðãåæœŵýõøþŋŕćśźŧ\u{FF}";
+
+/// Changes a text to the RDS character set. Unknown characters become spaces.
+pub fn encode_text(text: &str) -> Vec<u8> {
+    let encode = |c| match c {
+        '¤' => 0x24,
+        '―' => 0x5E,
+        '‖' => 0x60,
+        '¯' => 0x7E,
+        ' '..='}' if !"$^`".contains(c) => c as u8,
+        _ => HIGH
+            .chars()
+            .position(|high| high == c)
+            .map_or(b' ', |n| 0x80 + n as u8),
+    };
+    text.chars().map(encode).collect()
+}
+
 /// Changes the RDS character set to Unicode and removes the spaces at the end.
 fn decode_text(bytes: &[u8]) -> String {
-    /// Characters 0x80 to 0xFF.
-    const HIGH: &str = "áàéèíìóòúùÑÇŞß¡Ĳâäêëîïôöûüñçşğıĳªα©‰Ğěňőπ€£$←↑→↓º¹²³±İńűµ¿÷°¼½¾§\
-                        ÁÀÉÈÍÌÓÒÚÙŘČŠŽÐĿÂÄÊËÎÏÔÖÛÜřčšžđŀÃÅÆŒŷÝÕØÞŊŔĆŚŹŦðãåæœŵýõøþŋŕćśźŧ\u{FF}";
     let decode = |&byte: &u8| match byte {
         0x24 => '¤',
         0x5E => '―',
@@ -402,6 +427,14 @@ mod tests {
                 ]
             })
             .collect()
+    }
+
+    #[test]
+    fn text_has_the_same_bytes_after_the_conversion() {
+        // The ends of a text are not spaces here, because the program removes them.
+        let bytes: Vec<u8> = (0x21..=0xFF).filter(|&byte| byte != 0x7F).collect();
+        assert_eq!(encode_text(&decode_text(&bytes)), bytes);
+        assert_eq!(encode_text("São Paulo Ж$"), b"S\xF0o Paulo  \xAB");
     }
 
     #[test]

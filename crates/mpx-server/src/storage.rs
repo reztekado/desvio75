@@ -7,6 +7,7 @@ use crate::monitoring::MonitoringStorage;
 use crate::recorder::RecorderSettings;
 use crate::remote::Remote;
 use crate::settings::Settings;
+use crate::uecp::UecpSettings;
 use mpx_input::{Error, Profile};
 use mpx_meter::IntervalReport;
 use mpx_scan::KnownStation;
@@ -43,6 +44,7 @@ pub struct Contents {
     pub reference: Option<Reference>,
     pub monitoring: MonitoringStorage,
     pub recorder: RecorderSettings,
+    pub uecp: UecpSettings,
     /// Stored results, to compare antennas, receivers or settings.
     pub readings: Vec<StoredReading>,
 }
@@ -238,6 +240,7 @@ fn parse(text: &str) -> Result<Contents, Error> {
     contents.inspection.check()?;
     contents.monitoring.settings.check()?;
     contents.recorder.check()?;
+    contents.uecp.check()?;
     for (name, profile) in &contents.receivers {
         profile
             .check()

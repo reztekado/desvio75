@@ -13,6 +13,7 @@ use crate::settings::{Settings, SourceKind};
 use crate::source::{Samples, Source, TunerSource, duration};
 use crate::speaker::{self, Speaker};
 use crate::storage::{Reading, Reference, Storage, StoredReading};
+use crate::uecp::{Uecp, UecpSettings, UecpStatus};
 use mpx_dsp::{FrontEndConfig, Kernels};
 use mpx_input::{
     AdcMeter, CalibrationProgress, Error, InputStatus, LevelCalibrator, LevelPlan, Profile,
@@ -115,6 +116,10 @@ pub enum Command {
         settings: Box<MonitoringSettings>,
         email_password: Option<String>,
     },
+    /// Settings for sending the RDS data.
+    Uecp {
+        settings: UecpSettings,
+    },
     /// Settings of the permanent audio recording.
     Recorder {
         settings: RecorderSettings,
@@ -215,6 +220,7 @@ enum Text<'a> {
         plan: &'a Plan,
         monitoring: MonitoringStatus<'a>,
         recorder: RecorderStatus<'a>,
+        uecp: &'a UecpSettings,
         readings: &'a [StoredReading],
         /// Date of the reference for the scan, and the changes since then.
         reference_date: Option<&'a str>,
@@ -232,6 +238,7 @@ enum Text<'a> {
         clock_error: Option<f64>,
         inspection: Option<Progress>,
         recordings: Vec<RecordingProgress>,
+        uecp: UecpStatus,
         /// `None` if no display needs it.
         receiver: Option<&'a ReceiverReport>,
         #[serde(flatten)]
@@ -287,6 +294,7 @@ pub struct Engine {
     reports: ReportFiles,
     monitoring: Monitoring,
     recorder: Recorder,
+    uecp: Uecp,
     /// Last complete reading of the active station.
     reading: Option<Reading>,
     findings: Vec<Finding>,
@@ -522,6 +530,7 @@ impl Engine {
             reports,
             monitoring,
             recorder,
+            uecp: Uecp::default(),
             reading: None,
             findings: Vec::new(),
             retry: None,
@@ -538,6 +547,7 @@ impl Engine {
 
     /// Operates until the web server stops.
     pub fn run(mut self) {
+        self.uecp.start(&self.storage.contents.uecp);
         self.start();
         loop {
             self.check_storage();
@@ -671,6 +681,7 @@ impl Engine {
             plan: &contents.inspection,
             monitoring: self.monitoring.status(&contents.monitoring),
             recorder: self.recorder.status(&contents.recorder),
+            uecp: &contents.uecp,
             readings: &contents.readings,
             reference_date: contents.reference.as_ref().map(|r| r.date.as_str()),
             changes: self.changes(),
@@ -924,6 +935,15 @@ impl Engine {
                     Err(error) => self.reject(&error),
                 }
             }
+            Command::Uecp { settings } => match settings.check() {
+                Ok(()) => {
+                    self.uecp.start(&settings);
+                    self.storage.contents.uecp = settings;
+                    self.save();
+                    self.send_state();
+                }
+                Err(error) => self.reject(&error),
+            },
             Command::Recorder { settings } => match settings.check() {
                 Ok(()) => {
                     self.storage.contents.recorder = settings;
@@ -1044,6 +1064,10 @@ impl Engine {
             return;
         };
         let seconds = active.time - std::mem::replace(&mut active.interval_time, active.time);
+        if report.rds.synchronized {
+            let data = &report.rds.data;
+            self.uecp.update(&self.storage.contents.uecp, data, seconds);
+        }
         active.interval.update(report, seconds);
         if active.interval.seconds() >= READING_SECONDS {
             self.reading = Some(Reading {
@@ -1467,6 +1491,7 @@ impl Engine {
             clock_error,
             inspection,
             recordings: self.recorder.progress(),
+            uecp: self.uecp.status(),
             receiver,
             report: &report,
         });

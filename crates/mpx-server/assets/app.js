@@ -1265,7 +1265,67 @@ function statistics() {
   };
 }
 
+/** Form for sending the RDS data to an encoder. */
+function uecpForm() {
+  const input = (id, properties) => element("input", { id: `uecp-${id}`, ...properties });
+  const integer = (id, max) => input(id, { type: "number", min: 0, max, step: 1, required: true });
+  const on = input("on", { type: "checkbox" });
+  const groups = input("groups", { type: "checkbox" });
+  const frequencies = input("frequencies", { type: "checkbox" });
+  const address = input("address", { placeholder: "192.168.1.20:4001", maxLength: 200 });
+  const port = input("port", { type: "number", min: 1, max: 65535, step: 1, required: true });
+  const repeat = input("repeat", { type: "number", min: 1, max: 600, step: "any", required: true });
+  const [site, encoder, dataSet, service] = [["site", 1023], ["encoder", 63], ["data-set", 255], ["service", 255]].map(([id, max]) => integer(id, max));
+  const connection = element("select", { id: "uecp-connection" }, ...[["tcp_client", "TCP: connect to an encoder"], ["tcp_server", "TCP: other programs connect to Desvio75"], ["udp", "UDP: send to an address"]]
+    .map(([value, textContent]) => element("option", { value, textContent })));
+  const addressRow = field("Address and port", address, "Of the encoder or the program that receives the data.");
+  const portRow = field("Port", port, "Other programs connect to this TCP port. Everybody in your network can read the data. They are the same data that the station sends to all receivers.");
+  const update = () => { addressRow.hidden = connection.value === "tcp_server"; portRow.hidden = !addressRow.hidden; };
+  connection.onchange = update;
+  const status = element("p", { className: "status" });
+  const node = element("form", { className: "settings" },
+    card(["Send the RDS data ", element("small", { textContent: "UECP (EBU SPB 490), for RDS encoders and other programs" })],
+      field("Send", on, "Sends each change immediately. An encoder at a different transmitter can then send the same RDS data. The encoder must not be the one of the received station."),
+      field("Connection", connection, "For an encoder with a serial port, use a TCP to serial converter."), addressRow, portRow,
+      field("Also send all other groups", groups, "RadioText Plus, traffic data (TMC), other networks (EON) and applications. The group sequence of the encoder must contain these groups."),
+      field("Also send the alternative frequencies (AF)", frequencies, "Replaces the list in the encoder. For a relay transmitter, keep this off, because its list needs its own frequency."),
+      field("Repeat all data (s)", repeat, "Also without a change, thus an encoder gets the data again after a restart."),
+      field("Site address", site, "0 is for all sites."), field("Encoder address", encoder, "0 is for all encoders."),
+      field("Data set (DSN)", dataSet, "0 is the active data set of the encoder."), field("Program service (PSN)", service, "0 is the main service. Some encoders need 1."),
+      status,
+      element("div", { className: "actions" }, element("button", { className: "primary", textContent: "Apply" }))));
+  node.onsubmit = (event) => {
+    event.preventDefault();
+    showMessage(null);
+    send({ command: "uecp", settings: {
+      is_on: on.checked, connection: connection.value, address: address.value.trim(), port: Number(port.value), site: Number(site.value), encoder: Number(encoder.value),
+      data_set: Number(dataSet.value), service: Number(service.value), repeat: Number(repeat.value), other_groups: groups.checked, frequencies: frequencies.checked,
+    } });
+  };
+  let last = "";
+  return {
+    node,
+    state({ uecp: s }) {
+      if (JSON.stringify(s) === last) return;
+      last = JSON.stringify(s);
+      [on.checked, groups.checked, frequencies.checked] = [s.is_on, s.other_groups, s.frequencies];
+      Object.entries({ connection, address, port, repeat, site, encoder, service }).forEach(([key, control]) => { control.value = s[key]; });
+      dataSet.value = s.data_set;
+      update();
+    },
+    report({ uecp: s, rds: { synchronized } }) {
+      const isOn = app.state.uecp.is_on;
+      const isWaiting = !s.error && s.connections === 0;
+      status.className = `status ${!isOn ? "" : s.error ? "critical" : isWaiting || !synchronized ? "warning" : "good"}`;
+      status.textContent = !isOn ? "Off" : s.error ? `No connection: ${s.error}`
+        : isWaiting ? "Waiting for a connection" : !synchronized ? "The station has no RDS data now"
+          : `${s.connections === null ? "Sending" : `${s.connections} connected`}, ${s.frames} frames`;
+    },
+  };
+}
+
 function rds() {
+  const uecp = uecpForm();
   const ps = element("p", { className: "big" });
   const text = element("p", { className: "big" });
   const flags = (r) => {
@@ -1310,9 +1370,12 @@ function rds() {
       element("div", { className: "columns" },
         card("Signal", signal.node), card("Data", values.node), card("Group types", element("table", {}, groups))),
       element("div", { className: "columns" },
-        card("Last RadioTexts", history), card("Last groups", raw))),
+        card("Last RadioTexts", history), card("Last groups", raw)),
+      uecp.node),
+    state: uecp.state,
     report(r) {
       const d = r.rds.data;
+      uecp.report(r);
       status.className = `status ${r.rds.synchronized ? "good" : "warning"}`;
       status.textContent = r.rds.synchronized ? "Synchronized" : "Not synchronized";
       ps.textContent = d.ps ?? "–";
