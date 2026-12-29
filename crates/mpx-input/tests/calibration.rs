@@ -151,7 +151,8 @@ fn calibration_ends_if_the_generator_has_a_small_range() {
     assert!(calibration.corrections[GAINS.len() - 1].is_some());
     let level = calibration.input_level(-10.0, 0.0, 98e6, 0.0).unwrap();
     assert_eq!(level.status, LevelStatus::Estimated);
-    assert!((level.dbuv - (FULL_SCALE_DBUV - 10.0)).abs() < 3.5);
+    // The program knows only the nominal gain, which has a large error for a small gain.
+    assert!((level.dbuv - (FULL_SCALE_DBUV - 10.0)).abs() < 7.0);
 }
 
 /// The measurements see the signal after the correction of the filter in the receiver chip.
@@ -231,7 +232,7 @@ fn clock_error_is_found_from_the_offset() {
 
 #[test]
 fn tone_measurement_is_accurate() {
-    let mut dongle = dongle(70.0, MpxConfig::default());
+    let mut dongle = dongle(60.0, MpxConfig::default());
     dongle.set_gain(10).unwrap();
     let reading = measure_tone(&mut dongle, &kernels(), CARRIER).unwrap();
     assert!(
@@ -293,7 +294,6 @@ fn sensitive_dongle_can_be_calibrated() {
         for (index, &gain) in GAINS.iter().enumerate() {
             let dbfs = 30.0 - FULL_SCALE + SimulatedTuner::real_gain(index);
             let level = calibration.input_level(dbfs, gain, 98e6, 0.0).unwrap();
-            // The simulated gains have errors to 1.5 dB, thus an estimated gain has 3 dB or less.
             let limit = match level.status {
                 LevelStatus::Calibrated => 0.12,
                 LevelStatus::Estimated => 3.1,

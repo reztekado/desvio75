@@ -229,10 +229,10 @@ mod tests {
         assert!(checker.errors > 1000);
     }
 
-    /// The simulated tuner has a noise of 3 dBµV in 250 kHz, and the converter -55 dBFS.
+    /// The simulated tuner has a noise of -5 dBµV in 250 kHz, and the converter -50 dBFS.
     #[test]
     fn gain_test_finds_the_best_gain() {
-        let mut tuner = tuner(50.0);
+        let mut tuner = tuner(40.0);
         let kernels = Kernels::for_level(SimdLevel::highest()).unwrap();
         let mut test = GainTest::new(kernels, 300e3);
         let result = loop {
@@ -245,8 +245,8 @@ mod tests {
         for point in &result.points {
             println!("{point:?}");
         }
-        // The two noises are equal at 97.3 - 3 - 55 = 39.3 dB.
-        assert!((36.0..42.5).contains(&result.noise_limit.unwrap()));
+        // The two noises are equal with a real gain of 92 + 5 - 50 = 47 dB, a nominal gain of 44 dB.
+        assert!((42.0..48.5).contains(&result.noise_limit.unwrap()));
         let best = result.best.unwrap();
         assert!((40.0..46.0).contains(&best), "{best}");
         assert!(result.points.last().unwrap().clipped_percent > 0.0);

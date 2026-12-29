@@ -20,7 +20,8 @@ A full band needs 6 to 17 groups. With 5 s for each group, the scan takes one to
 time finds more RDS names of weak stations.
 
 If the gain in *Settings* is automatic, each position has its own best gain. The levels are the reading
-minus the gain, thus they are comparable. With a level calibration, the table shows dBµV.
+minus the nominal gain. The real gain of a dongle can be 6 dB different, thus the levels of two stations
+are only approximately comparable. With a level calibration, the table shows dBµV without this error.
 
 The other values are a fast preview: the channel filter has only 200 kHz, because the adjacent stations
 can be strong, and the time is short. For a correct measurement, tune to the station.

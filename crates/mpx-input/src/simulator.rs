@@ -11,11 +11,23 @@ pub const GAINS: [f64; 29] = [
     32.8, 33.8, 36.4, 37.2, 38.6, 40.2, 42.1, 43.4, 43.9, 44.5, 48.0, 49.6,
 ];
 /// Input level that gives 0 dBFS with a gain of 0 dB, in dBµV.
-pub const FULL_SCALE_DBUV: f64 = 97.3;
+pub const FULL_SCALE_DBUV: f64 = 92.0;
+/// Nominal and real gains of an RTL-SDR Blog V3 in dB, relative to the lowest one.
+///
+/// The gains, the input level for the full range and the noise come from measurements of J. Ackermann
+/// at 144.2 MHz (<https://blog.febo.com/?p=267>).
+const REAL_GAINS: [(f64, f64); 6] = [
+    (0.0, 0.0),
+    (12.5, 18.0),
+    (22.9, 29.0),
+    (32.8, 37.0),
+    (42.1, 45.0),
+    (49.6, 52.0),
+];
 /// Noise of the tuner in 250 kHz, in dBµV at the input.
-const TUNER_NOISE_DBUV: f64 = 3.0;
+const TUNER_NOISE_DBUV: f64 = -5.0;
 /// Noise of the converter in 250 kHz.
-const CONVERTER_NOISE_DBFS: f64 = -55.0;
+const CONVERTER_NOISE_DBFS: f64 = -50.0;
 const BLOCK_LEN: usize = 65_536;
 
 /// A station in addition to the main signal.
@@ -105,7 +117,15 @@ impl SimulatedTuner {
 
     /// The real gain is not the nominal gain.
     pub fn real_gain(index: usize) -> f64 {
-        GAINS[index] + 1.5 * (index as f64 * 1.7).sin()
+        let gain = GAINS[index];
+        let part = REAL_GAINS
+            .windows(2)
+            .find(|w| gain <= w[1].0)
+            .map_or(gain, |w| {
+                w[0].1 + (gain - w[0].0) / (w[1].0 - w[0].0) * (w[1].1 - w[0].1)
+            });
+        // The steps between the measured gains are not regular.
+        part + 0.5 * (index as f64 * 1.7).sin()
     }
 
     /// Change of the gain with the frequency in dB.

@@ -48,7 +48,8 @@ The rules are in `crates/mpx-meter/src/condition.rs`.
 The program makes mean values of 5 s. *Store the values of now* keeps them with a name, for example for one
 antenna. The table then shows the present values, the stored values and the difference. You can store 20
 readings. *Level minus gain* is comparable also without a level calibration, but the nominal gains of a
-dongle have errors of 1 to 2 dB.
+dongle have errors: [measurements of an RTL-SDR Blog V3](https://blog.febo.com/?p=267) show up to 6 dB. Thus
+use the same gain for both readings, or make a level calibration.
 
 ## Transmitter power (ERP)
 

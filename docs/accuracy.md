@@ -83,6 +83,22 @@ measurement is also higher than these values.
 An ideal 8-bit converter is better than a real RTL-SDR, which also has noise, phase noise and
 non-linear errors.
 
+### Highest C/N with an RTL-SDR Blog V3
+
+J. Ackermann [measured this dongle at 144.2 MHz](https://blog.febo.com/?p=267). His noise values for 500 Hz
+give the highest possible C/N, if the converter peak is at -5 dBFS as with the automatic gain:
+
+| Gain | Highest C/N in 200 kHz |
+|---|---|
+| 0 to 33 dB | 46 dB |
+| 42 dB | 43 dB |
+| 50 dB | 40 dB |
+
+Thus a real measurement has always some noise: with a strong station and this dongle, the peak deviation is
+approximately 1 kHz too high at 100 kHz bandwidth. Other strong stations in the range of the receiver need a
+part of the converter range, and the C/N is then lower. The simulated dongle of the program uses these
+measured values.
+
 ## Effect of the channel filter
 
 A narrow channel filter removes the outer sidebands and decreases the peaks. The table shows the

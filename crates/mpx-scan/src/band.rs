@@ -607,9 +607,9 @@ mod tests {
         ];
         assert_eq!(names, expected);
         for (station, dbuv) in result.stations.iter().zip([65.0, 35.0, 50.0, 45.0]) {
-            // The simulated gains have errors to 1.5 dB.
+            // The nominal gains are up to 6 dB lower than the real ones.
             let input = station.level + mpx_input::simulator::FULL_SCALE_DBUV;
-            assert!((input - dbuv).abs() < 2.0, "{input} {dbuv}");
+            assert!((-1.0..7.0).contains(&(input - dbuv)), "{input} {dbuv}");
             assert!((station.pilot - 6750.0).abs() < 100.0, "{station:?}");
             assert_eq!(station.is_receiver_product, Some(false));
         }
