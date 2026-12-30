@@ -620,11 +620,14 @@ export class Afterglow extends Surface {
     c.lineWidth = 1;
     for (const { y, name } of [{ y: 0, name: "" }, ...this.limits]) {
       const position = Math.round(this.yOf(y)) + 0.5;
-      c.strokeStyle = color(name ? "muted" : "grid");
+      // The signal shows through the zero line, which is above its brightest part.
+      c.strokeStyle = color(name ? "muted" : "text");
+      c.globalAlpha = name ? 1 : 0.3;
       c.beginPath();
       c.moveTo(0, position);
       c.lineTo(this.width, position);
       c.stroke();
+      c.globalAlpha = 1;
       c.textBaseline = y > 0 ? "bottom" : "top";
       c.fillStyle = color("muted");
       c.fillText(name, this.width - 6, position + (y > 0 ? -2 : 3));
