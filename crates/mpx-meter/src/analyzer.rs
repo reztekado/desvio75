@@ -6,6 +6,7 @@ use crate::deviation::{DeviationConfig, DeviationMeter, DeviationReport, Deviati
 use crate::loudness::{LoudnessMeter, LoudnessReport};
 use crate::pilot::{PhaseModel, PilotMeter, PilotReport};
 use crate::power::{PowerMeter, PowerReport};
+use crate::punch::{PunchMeter, PunchReport};
 use crate::rds::{RdsConfig, RdsReceiver, RdsReport};
 use crate::reflection::{ReflectionMeter, ReflectionReport};
 use crate::sca::{ScaConfig, ScaMeter, ScaReport};
@@ -71,6 +72,8 @@ pub struct Report {
     pub pilot: PilotReport,
     pub stereo: StereoReport,
     pub loudness: LoudnessReport,
+    /// `None` until there are sufficient results.
+    pub punch: Option<PunchReport>,
     pub rds: RdsReport,
     pub rds2: Vec<RdsReport>,
     pub sca: Vec<ScaReport>,
@@ -100,6 +103,7 @@ pub struct Analyzer {
     pilot: PilotMeter,
     stereo: StereoMeter,
     loudness: LoudnessMeter,
+    punch: PunchMeter,
     rds: RdsReceiver,
     rds2: Vec<RdsReceiver>,
     sca: Vec<ScaMeter>,
@@ -125,6 +129,7 @@ impl Analyzer {
             power: PowerMeter::new(),
             pilot: PilotMeter::new(kernels),
             loudness: LoudnessMeter::new(kernels, stereo.audio_rate()),
+            punch: PunchMeter::new(stereo.audio_rate()),
             stereo,
             rds: rds(RDS_FREQUENCY),
             rds2: if config.rds2 {
@@ -179,6 +184,7 @@ impl Analyzer {
         self.deviation.reset();
         self.power.reset();
         self.loudness.reset();
+        self.punch.reset();
     }
 
     fn process_receiver(&mut self, observe: impl FnMut(BlockSignals)) {
@@ -230,6 +236,7 @@ impl Analyzer {
         // carrier offset must not be a part of it.
         if is_valid && self.was_valid {
             self.loudness.process(self.stereo.audio());
+            self.punch.process(self.stereo.audio());
         }
         self.was_valid = is_valid;
         for rds in std::iter::once(&mut self.rds).chain(&mut self.rds2) {
@@ -247,6 +254,7 @@ impl Analyzer {
     pub fn report(&self) -> Report {
         // With a clock that is too fast, all frequencies appear too low.
         let mut pilot = self.pilot.report();
+        let loudness = self.loudness.report();
         pilot.frequency *= 1.0 + self.clock_ppm * 1e-6;
         Report {
             carrier_offset: self.carrier.offset(),
@@ -260,7 +268,8 @@ impl Analyzer {
             power: self.power.report(),
             pilot,
             stereo: self.stereo.report(),
-            loudness: self.loudness.report(),
+            loudness,
+            punch: self.punch.report(loudness.integrated),
             rds: self.rds.report(),
             rds2: self.rds2.iter().map(RdsReceiver::report).collect(),
             sca: self.sca.iter().map(ScaMeter::report).collect(),

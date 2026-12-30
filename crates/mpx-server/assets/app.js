@@ -1488,6 +1488,8 @@ function audio() {
     return { value, node: element("div", { className: "tile" }, element("div", { className: "muted", textContent: name }), value) };
   };
   const tiles = { momentary: tile("LUFS-M (0.4 s)"), short_term: tile("LUFS-S (3 s)"), long_term: tile("LUFS-L (10 s)"), integrated: tile("LUFS-I (all)"), psr: tile("PSR (dB)") };
+  const punch = { p95: tile("P95 (dB)"), p95m: tile("P95M (%)"), mean: tile("Mean (dB)") };
+  const group = (items) => element("div", { className: "tiles" }, ...Object.values(items).map((t) => t.node));
   const meters = ["left", "right"].map((key) => ({
     key,
     meter: new Meter({ name: key === "left" ? "Left, peak" : "Right, peak", unit: unit().name, min: 0, max: unit().large, limit: inUnit(FULL_DEVIATION) }),
@@ -1503,21 +1505,25 @@ function audio() {
     streams: ["vector"],
     node: element("div", { className: "screen" },
       element("div", { className: "toolbar" },
-        button("Reset", () => send({ command: "reset" }), "Starts LUFS-L, LUFS-I, the held peak of the PSR and all statistics again"),
+        button("Reset", () => send({ command: "reset" }), "Starts LUFS-L, LUFS-I, the punch, the held peak of the PSR and all statistics again"),
         select("Vector gain", [[1, "× 1"], [2, "× 2"], [5, "× 5"], [10, "× 10"]], 1, (gain) => { vector.gain = gain; }),
         element("span", { className: "muted", textContent: "0 LUFS refers to 75 kHz deviation after the de-emphasis" })),
       element("div", { className: "columns" },
         element("div", { className: "screen" },
           card(["Loudness in LUFS, and PSR ", element("small", { textContent: "EBU R 128, AES e-Brief 373" })],
-            element("div", { className: "tiles" }, ...Object.values(tiles).map((t) => t.node)),
-            element("p", { className: "muted", textContent: "LUFS-L and LUFS-I: mean value of 10 s and since the last reset, without the quiet parts. PSR: sample peak (decay 0.5 dB/s) minus the short-term loudness. A low value shows strong compression." })),
+            group(tiles),
+            element("p", { className: "muted", textContent: "LUFS-L and LUFS-I: mean value of 10 s and since the last reset, without the quiet parts. PSR: sample peak (decay 0.5 dB/s) minus the short-term loudness. A low value shows strong compression." }),
+            element("h3", {}, "Punch ", element("small", { textContent: "experimental, Fenton and Lee" })),
+            group(punch),
+            element("p", { className: "muted", textContent: "Strength of the beats in the last 7 s, calculated for a loudness of −23 LUFS. P95: the highest 5% of the scores are above this value. More punch gives a higher P95 and a lower P95M." })),
           card("Levels", ...meters.map(({ meter }) => meter.node), correlation.node),
           card("Audio output", output.node, element("div", { className: "actions" },
             button("Set 0 dB to the highest deviation", () => app.report && fit(), "Uses the highest deviation since the last reset")))),
         card("Stereo image", vector.node)),
       card("Short-term loudness", plot.node)),
-    report({ loudness, stereo }) {
+    report({ loudness, stereo, punch: scores }) {
       for (const [key, { value }] of Object.entries(tiles)) value.textContent = number(loudness[key]);
+      for (const [key, { value }] of Object.entries(punch)) value.textContent = number(scores?.[key] ?? null);
       tiles.psr.node.dataset.state = psrState(loudness.psr);
       for (const { key, meter } of meters) meter.show(inUnit(stereo[key].peak), ["", `RMS ${number(stereo[key].rms_db)} dB`]);
       const levels = app.audio.filter(Boolean).map((audio) => audio.peak_db);

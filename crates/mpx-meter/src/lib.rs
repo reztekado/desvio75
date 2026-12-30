@@ -4,6 +4,7 @@
 //! peak values in Hz, and all phases are in degrees.
 
 mod analyzer;
+mod biquad;
 mod carrier;
 mod condition;
 mod deviation;
@@ -15,6 +16,7 @@ mod mask;
 mod monitor;
 mod pilot;
 mod power;
+mod punch;
 mod range;
 pub mod rds;
 mod reflection;
@@ -40,6 +42,7 @@ pub use mask::{MASK, MASK_SECONDS, MaskDetector, MaskMeter, MaskReport, mask_lev
 pub use monitor::{Monitor, MonitorChannels, MonitorConfig};
 pub use pilot::PilotReport;
 pub use power::PowerReport;
+pub use punch::PunchReport;
 pub use range::Range;
 pub use rds::{RdsConfig, RdsReport, RdsStatus};
 pub use reflection::ReflectionReport;

@@ -48,7 +48,7 @@ frequency.
 | Mask | Spectrum mask of ITU-R SM.1268-5, Annex 1 |
 | Statistics | Deviation statistics of ITU-R SM.1268-5, Annex 2, and graphs of up to one hour |
 | RDS | All RDS data, group types and raw groups |
-| Audio | Loudness (EBU R 128), PSR, levels, correlation and stereo image |
+| Audio | Loudness (EBU R 128), PSR, punch, levels, correlation and stereo image |
 | Receiver | Load of the converter, quality of the measurement location, and processor |
 | Dongle | Tests of the dongle, its USB connection and its signal |
 | Calibration | Clock error (ppm) and input level in dBµV. See [calibration.md](calibration.md) |
@@ -234,6 +234,23 @@ No other program can use this input during the measurement.
   the two channels, with an instant rise and a decay of 0.5 dB/s, minus the short-term loudness (3 s).
   Negative values are 0. The program measures it after the de-emphasis.
   The number is green from 8.0 dB and yellow below it.
+- **Punch (experimental):** how strong a listener feels the beats of the music. The method is that of S. Fenton and
+  H. Lee, University of Huddersfield: [*A Perceptual Model of "Punch" Based on Weighted Transient
+  Loudness*](https://doi.org/10.17743/jaes.2019.0017) (2019). The program uses the real-time version of
+  A. Parker, S. Fenton and H. Lee (2018), and parameters of their
+  [Perceptual Punch Tool](https://zenodo.org/records/4560084). It keeps only the quick changes of the audio, and
+  finds the start of each sound in five octave bands from 63 Hz to 1 kHz. Low bands and fast starts have a larger
+  weight. This gives 20 scores in each second. A score without the start of a sound is −100 dB.
+  - **P95:** the highest 5% of the scores of the last 7 s are above this value. A higher value is more punch. In
+    the listening tests of the authors, this value agreed best with the listeners.
+  - **P95M:** P95 in percent of the mean value. A lower value is more punch.
+  - **Mean:** the mean value of the scores. The authors did not compare this value alone with listeners. It shows
+    mostly how many scores contain the start of a sound.
+
+  The program calculates the scores for a loudness of −23 LUFS, as in the listening tests. It uses LUFS-I for this,
+  thus the values are not stable immediately after a reset. The audio after the de-emphasis ends at 15 kHz. The
+  values were not compared with those of the original program. Use them only to compare stations or settings of a
+  processor in this program.
 - **MPX power:** the limit of 0 dBr is a part of ITU-R BS.412. Not all countries use it. You can change
   the limit in *Settings*. This has no effect on the measured value.
 
