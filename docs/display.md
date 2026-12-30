@@ -96,6 +96,9 @@ the SCA subcarriers stay in kHz.
   the active station.
 - **Spectrum:** select the signal in the title. The MPX spectrum shows 0 to 63 kHz. The screen *Spectrum*
   shows more. The two screens use the same signal.
+- **RF spectrum over time** (screen *Spectrum*): the newest line is at the top. The colors go from blue for the
+  noise through green and yellow to red and white for the highest level. The range changes slowly with the signal,
+  thus a color is not a fixed level.
 - **Audio:** mean energy of the last 10 seconds, after the de-emphasis. Each value is the power in a band
   of 1/12 octave, and 0 dB is a sine wave with 75 kHz deviation. The curve has an additional slope as in
   other audio analyzers: a spectrum with −4.5 dB per octave is a horizontal line, and the level at 1 kHz
