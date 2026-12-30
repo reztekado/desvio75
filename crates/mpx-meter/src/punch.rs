@@ -2,8 +2,9 @@
 //!
 //! The method is that of S. Fenton and H. Lee, University of Huddersfield: "Towards a Perceptual Model
 //! of 'Punch' in Musical Signals" (AES 139, 2015), and of A. Parker, S. Fenton and H. Lee, "Development
-//! of a Real-Time Punch Meter Plugin" (2018). The papers do not have all values. The others are those
-//! of the Perceptual Punch Tool v1.1 of the authors.
+//! of a Real-Time Punch Meter Plugin" (2018). The papers do not have all values. The others come from
+//! the presentation and the videos of the Perceptual Punch Tool v1.1 of the authors. The high-pass
+//! filter of 59 Hz and [`TRANSIENT_THRESHOLD`] are not proven.
 
 use crate::FULL_DEVIATION;
 use crate::biquad::Biquad;
@@ -37,7 +38,8 @@ pub struct PunchReport {
     pub mean: f64,
     /// The highest 5% of the scores are above this value in dB.
     pub p95: f64,
-    /// `p95` in percent of `mean`. A lower value is more punch, because the two are negative.
+    /// `p95` in percent of `mean`, with the negative sign of the original program. A value nearer to
+    /// 0 is more punch.
     pub p95m: Option<f64>,
 }
 
@@ -56,14 +58,14 @@ struct Onsets {
 /// Samples for one fine energy, and their number in one frame.
 const FINE: usize = 63;
 const FINE_HISTORY: usize = FINE + FINE / 2;
-const MEDIAN_FRAMES: usize = 5;
-const MEAN_FRAMES: usize = 3;
+/// Frames for the threshold of the energy, with the new frame.
+const THRESHOLD_FRAMES: usize = 5;
 
 impl Onsets {
     fn new(band: usize) -> Self {
         Self {
             band,
-            energies: Window::new(MEDIAN_FRAMES),
+            energies: Window::new(THRESHOLD_FRAMES),
             fine: [0.0; FINE_HISTORY],
             envelope: 0.0,
         }
@@ -87,16 +89,23 @@ impl Onsets {
 
         let total = energy(frame);
         self.energies.push(total);
-        let mut sorted: Vec<f64> = self.energies.iter().collect();
-        sorted.resize(MEDIAN_FRAMES, 0.0);
-        sorted.sort_by(f64::total_cmp);
-        let last = self.energies.iter().rev().take(MEAN_FRAMES);
-        let threshold = sorted[MEDIAN_FRAMES / 2] + last.sum::<f64>() / MEAN_FRAMES as f64;
-        if total <= threshold {
+        if total <= self.threshold() {
             return 0.0;
         }
+        // The 2019 paper has this weight without the 1. The videos agree only with the sum.
         let weight = 0.954 - 0.171 * self.band as f64 - 0.088 * onset_step(&envelope);
         total / frame.len() as f64 * (1.0 + weight)
+    }
+
+    /// Sum of the mean and the median of the last energies. Slide 11 of the presentation shows it.
+    fn threshold(&self) -> f64 {
+        let mut sorted = [0.0; THRESHOLD_FRAMES];
+        for (sorted, energy) in sorted.iter_mut().zip(self.energies.iter()) {
+            *sorted = energy;
+        }
+        sorted.sort_by(f64::total_cmp);
+        let mean = sorted.iter().sum::<f64>() / THRESHOLD_FRAMES as f64;
+        mean + sorted[THRESHOLD_FRAMES / 2]
     }
 }
 
@@ -235,7 +244,7 @@ impl PunchMeter {
         Some(PunchReport {
             mean,
             p95,
-            p95m: (mean < 0.0).then(|| 100.0 * p95 / mean),
+            p95m: (mean < 0.0).then(|| -100.0 * p95 / mean),
         })
     }
 }
@@ -284,7 +293,7 @@ mod tests {
         // A steady tone has no transients.
         let tone = measure(|time| 0.3 * (TAU * 250.0 * time).sin());
         assert!(tone.p95 < -90.0 && tone.mean < -99.0);
-        assert!(kick.p95m < slow.p95m && slow.p95m < tone.p95m);
+        assert!(kick.p95m > slow.p95m && slow.p95m > tone.p95m);
     }
 
     #[test]
@@ -293,6 +302,26 @@ mod tests {
         let (high, low) = (measure(&signal), measure(|time| 0.1 * signal(time)));
         assert!((high.p95 - low.p95).abs() < 0.1);
         assert!((high.mean - low.mean).abs() < 0.1);
+    }
+
+    #[test]
+    fn the_threshold_is_that_of_the_original_program() {
+        // Heights in the graph on slide 11 of the presentation: the frames, and then the threshold.
+        for (energies, expected) in [
+            ([0.0, 358.0, 361.0, 3.0, 0.0], 148.0),
+            ([2.0, 137.0, 109.0, 34.0, 4.0], 92.0),
+            ([2.0, 132.0, 132.0, 1.0, 2.0], 58.0),
+        ] {
+            let mut onsets = Onsets::new(1);
+            for energy in energies {
+                onsets.energies.push(energy);
+            }
+            let threshold = onsets.threshold();
+            assert!(
+                (threshold - expected).abs() < 4.0,
+                "{threshold}, {expected}"
+            );
+        }
     }
 
     #[test]

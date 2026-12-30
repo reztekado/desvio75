@@ -260,18 +260,20 @@ No other program can use this input during the measurement.
   Loudness*](https://doi.org/10.17743/jaes.2019.0017) (2019). The program uses the real-time version of
   A. Parker, S. Fenton and H. Lee (2018), and parameters of their
   [Perceptual Punch Tool](https://zenodo.org/records/4560084). It keeps only the quick changes of the audio, and
-  finds the start of each sound in five octave bands from 63 Hz to 1 kHz. Low bands and fast starts have a larger
-  weight. This gives 20 scores in each second. A score without the start of a sound is −100 dB.
+  finds the start of each sound in five octave bands from 63 Hz to 1 kHz. A sound starts when the energy of 0.1 s
+  is more than the sum of the mean and the median of the last five energies. Low bands and fast starts have a
+  larger weight. This gives 20 scores in each second. A score without the start of a sound is −100 dB.
   - **P95:** the highest 5% of the scores of the last 7 s are above this value. A higher value is more punch. In
     the listening tests of the authors, this value agreed best with the listeners.
-  - **P95M:** P95 in percent of the mean value. A lower value is more punch.
+  - **P95M:** P95 in percent of the mean value, with a negative sign as in the program of the authors. A value
+    nearer to 0 is more punch.
   - **Mean:** the mean value of the scores. The authors did not compare this value alone with listeners. It shows
     mostly how many scores contain the start of a sound.
 
   The program calculates the scores for a loudness of −23 LUFS, as in the listening tests. It uses LUFS-I for this,
-  thus the values are not stable immediately after a reset. The audio after the de-emphasis ends at 15 kHz. The
-  values were not compared with those of the original program. Use them only to compare stations or settings of a
-  processor in this program.
+  thus the values are not stable immediately after a reset. The audio after the de-emphasis ends at 15 kHz. Two
+  videos of the original program agree with the method, but they do not prove all filters and thresholds. Use the
+  values only to compare stations or settings of a processor in this program.
 - **Graphs of 6 and 24 hours (screen *Statistics*):** the program stores the lowest and the highest value of each
   minute. A short error thus stays visible. A gap is a time without a signal or a measurement. Each station has its own
   graphs, also with a change between the stations. A change of the settings, a stop and the button *Reset* do not
