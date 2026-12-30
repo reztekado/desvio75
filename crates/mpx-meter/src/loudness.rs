@@ -2,6 +2,7 @@
 //!
 //! 0 dBFS is a deviation of 75 kHz, after the de-emphasis.
 
+use crate::biquad::Biquad;
 use crate::window::Window;
 use crate::{BLOCKS_PER_SECOND, FULL_DEVIATION};
 use mpx_dsp::Kernels;
@@ -37,52 +38,33 @@ pub struct LoudnessReport {
     pub psr: Option<f64>,
 }
 
-/// Filter of the second order.
-#[derive(Clone, Copy, Debug)]
-struct Biquad {
-    b: [f64; 3],
-    a: [f64; 2],
-    state: [f64; 2],
+/// First filter of the standard, which increases high frequencies. The standard gives the
+/// coefficients only for 48 kHz. These parameters make the same filter for all rates.
+fn shelf(rate: f64) -> Biquad {
+    let (frequency, gain, q) = (1681.974450955533, 3.999843853973347, 0.7071752369554196);
+    let k = (PI * frequency / rate).tan();
+    let high = 10f64.powf(gain / 20.0);
+    let band = high.powf(0.4996667741545416);
+    let a0 = 1.0 + k / q + k * k;
+    Biquad::new(
+        [
+            (high + band * k / q + k * k) / a0,
+            2.0 * (k * k - high) / a0,
+            (high - band * k / q + k * k) / a0,
+        ],
+        [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
+    )
 }
 
-impl Biquad {
-    fn next(&mut self, x: f64) -> f64 {
-        let y = self.b[0] * x + self.state[0];
-        self.state[0] = self.b[1] * x - self.a[0] * y + self.state[1];
-        self.state[1] = self.b[2] * x - self.a[1] * y;
-        y
-    }
-
-    /// First filter of the standard, which increases high frequencies. The standard gives the
-    /// coefficients only for 48 kHz. These parameters make the same filter for all rates.
-    fn shelf(rate: f64) -> Self {
-        let (frequency, gain, q) = (1681.974450955533, 3.999843853973347, 0.7071752369554196);
-        let k = (PI * frequency / rate).tan();
-        let high = 10f64.powf(gain / 20.0);
-        let band = high.powf(0.4996667741545416);
-        let a0 = 1.0 + k / q + k * k;
-        Self {
-            b: [
-                (high + band * k / q + k * k) / a0,
-                2.0 * (k * k - high) / a0,
-                (high - band * k / q + k * k) / a0,
-            ],
-            a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
-            state: [0.0; 2],
-        }
-    }
-
-    /// Second filter of the standard, which decreases low frequencies.
-    fn high_pass(rate: f64) -> Self {
-        let (frequency, q) = (38.13547087602444, 0.5003270373238773);
-        let k = (PI * frequency / rate).tan();
-        let a0 = 1.0 + k / q + k * k;
-        Self {
-            b: [1.0, -2.0, 1.0],
-            a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
-            state: [0.0; 2],
-        }
-    }
+/// Second filter of the standard, which decreases low frequencies.
+fn high_pass(rate: f64) -> Biquad {
+    let (frequency, q) = (38.13547087602444, 0.5003270373238773);
+    let k = (PI * frequency / rate).tan();
+    let a0 = 1.0 + k / q + k * k;
+    Biquad::new(
+        [1.0, -2.0, 1.0],
+        [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
+    )
 }
 
 /// Blocks with a lower loudness have no effect.
@@ -163,7 +145,7 @@ fn lufs(power: f64) -> f64 {
 
 impl LoudnessMeter {
     pub fn new(kernels: Kernels, sample_rate: f64) -> Self {
-        let filters = [Biquad::shelf(sample_rate), Biquad::high_pass(sample_rate)];
+        let filters = [shelf(sample_rate), high_pass(sample_rate)];
         Self {
             filters: [filters; 2],
             blocks: Window::new(SHORT_TERM_BLOCKS),

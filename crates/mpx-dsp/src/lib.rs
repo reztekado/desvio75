@@ -14,7 +14,9 @@ pub mod resample;
 pub mod spectrum;
 pub mod subband;
 pub mod tone;
+pub mod transient;
 
 pub use frontend::{FrontEnd, FrontEndConfig};
 pub use kernels::{Kernels, SimdLevel, Stats};
+pub use rustfft::num_complex::Complex64;
 pub use subband::{Subband, SubbandConfig};
