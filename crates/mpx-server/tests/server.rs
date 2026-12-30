@@ -378,7 +378,6 @@ fn other_computers_need_the_password() {
         let body = serde_json::json!({ "password": password }).to_string();
         request("POST /login", headers, &body)
     };
-    has_status(&login("wrong password", ""), 401);
     has_status(&login(PASSWORD, "Origin: https://example.com\r\n"), 403);
     let answer = login(PASSWORD, &format!("Origin: {origin}\r\n"));
     has_status(&answer, 200);
@@ -423,6 +422,12 @@ fn other_computers_need_the_password() {
     has_status(&request("GET /reports/no.pdf", "", ""), 401);
     has_status(&request("POST /logout", &headers, ""), 200);
     has_status(&request("GET /instance", &headers, ""), 401);
+
+    // After a wrong password, also the correct one must wait.
+    let answer = login("wrong password", "");
+    has_status(&answer, 401);
+    assert!(answer.contains("retry-after: 30\r\n"), "{answer}");
+    has_status(&login(PASSWORD, ""), 429);
 }
 
 /// A file comes to its end, and the last results stay.

@@ -24,7 +24,7 @@ level calibration was tested only with a simulated dongle.
 ## Use
 
 Start with the [user guide](docs/guide.md). It explains the installation, the first measurement and the solution of
-problems. The program also shows it: click *Guide* at the top of the web page.
+problems. The program also shows it: click *Guide* at the bottom right of the web page.
 
 There is one zip file for Windows and one for each supported Fedora version. It contains the program and its
 documents. An installation is not necessary: extract the file and start the program.

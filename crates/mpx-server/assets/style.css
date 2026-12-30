@@ -85,10 +85,10 @@ header {
   padding: 2px 8px;
 }
 #frequency[aria-invalid="true"] { border-color: var(--critical); }
-#station { min-width: 150px; }
-#ps { display: block; font-size: 20px; line-height: 1.2; white-space: pre; }
-#program { color: var(--muted); }
-#lamps { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; order: 1; width: 100%; }
+/* The header shows only the warnings. They always have a place, because the size of the page must not
+   change with a warning. */
+#run, #play { min-width: 88px; }
+#lamps { display: flex; flex-wrap: wrap; flex: 1 1 240px; gap: 6px; list-style: none; padding: 0; }
 .lamp {
   padding: 2px 8px;
   border: 1px solid var(--border);
@@ -98,8 +98,6 @@ header {
 }
 /* All symbols have the same width, thus a change does not move the other lamps. */
 .lamp::before { content: "○ "; display: inline-block; width: 1.3em; }
-.lamp.on { color: var(--text); border-color: currentColor; }
-.lamp.on::before { content: "● "; color: var(--good); }
 .lamp.alarm::before { content: "▲ "; color: var(--critical); }
 .lamp.alarm { border-color: var(--critical); color: var(--text); }
 .lamp.alarm.warning { border-color: var(--warning); }
@@ -138,6 +136,9 @@ nav { margin-bottom: 10px; }
 #message::before { content: "▲ "; color: var(--critical); }
 main { flex: 1; min-height: 0; overflow: auto; padding: 0 16px 12px; }
 footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
   padding: 4px 16px;
   color: var(--muted);
   font-size: 12px;
@@ -371,12 +372,6 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .bar-scale .tick { bottom: 0; width: 1px; height: 4px; background: var(--muted); }
 .bar-scale .tick.large { height: 8px; background: var(--text); }
 
-/* The page has the data of the station, thus the header shows only the warnings. They always have a
-   place, because the size of the page must not change with a warning. */
-[data-screen="Monitor"] #station,
-[data-screen="Monitor"] .lamp:not(.fault) { display: none; }
-[data-screen="Monitor"] #lamps { order: 0; flex: 1 1 240px; width: auto; }
-
 @media (max-width: 800px) {
   .checks .status { min-width: 0; }
   .diagrams { grid-template-columns: 1fr; }
@@ -400,7 +395,7 @@ form.settings .card .actions { position: static; padding: 12px 0 0; background: 
 .login label { display: grid; gap: 6px; }
 
 /* Pages of the user guide. */
-#controls a, #guide a { color: var(--accent); }
+footer a, #guide a { color: var(--accent); }
 #guide { display: flex; flex-direction: row; align-items: flex-start; gap: 32px; height: auto; max-width: 1200px; margin: auto; padding: 24px 16px; }
 #guide nav { display: block; flex: 0 0 200px; position: sticky; top: 24px; padding: 0; border: 0; background: none; }
 #guide nav a { display: block; padding: 4px 8px; border-radius: 6px; text-decoration: none; }

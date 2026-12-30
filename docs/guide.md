@@ -139,7 +139,7 @@ To make a backup, stop the program and copy these files and directories.
 | The frequency is red or yellow | The signal is weak. Use a better antenna or a different place |
 | The peak deviation is much too high | Look at the C/N, the reflections and the converter level in *Receiver*. Noise and overload increase the peaks |
 | Lost samples | Connect the dongle directly to the computer, without a hub. Close programs that need much processor time |
-| No sound | Look at the selection beside *Listen*: *Speaker* is the computer with the program, and the others are this browser |
+| No sound | On the computer with the program, you hear the audio from its audio output: look at *Audio output* in *Settings*. On other computers, the browser plays the audio |
 | The program cannot write its settings | Move the directory of the program to a place where you can write |
 
 To test the program itself, type `./desvio75 selftest` in a terminal. All lines with a result must show *PASS*.

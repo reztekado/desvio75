@@ -283,6 +283,9 @@ function showScopeOptions() {
   dialog.show();
 }
 
+/** The oscilloscopes start again only if this value changes. */
+const curvesKey = ({ session, running, view }) => JSON.stringify([session, running, view]);
+
 /** Time of all oscilloscopes. */
 const scopeTime = (view, label) => {
   const node = select(label, [0.2, 0.5, 1, 2, 5, 10, 20, 50, 100].map((ms) => [ms, `${ms} ms`]), view.scope_ms, (scope_ms) => changeView({ scope_ms }));
@@ -306,20 +309,8 @@ function showFrequency() {
 
 function showHeader() {
   const { report, state } = app;
-  const data = report?.rds.data;
-  byId("ps").textContent = data?.ps ?? "–";
-  byId("program").textContent = [
-    data?.pi != null && `PI ${data.pi.toString(16).toUpperCase().padStart(4, "0")}`,
-    data?.pty != null && PROGRAM_TYPES[data.pty],
-  ].filter(Boolean).join(" · ");
   const highest = report && Math.max(report.deviation.positive, report.deviation.negative);
   const lamps = [
-    ["Carrier", report?.reflection?.carrier_present],
-    ["Stereo", report?.pilot.present],
-    ["RDS", report?.rds.synchronized],
-    ["TP", data?.traffic_program],
-    ["TA", data?.traffic_announcement],
-    [data?.music === false ? "Speech" : "Music", data?.music != null],
     [`> ${limitText(FULL_DEVIATION)}`, highest > FULL_DEVIATION, (report && deviationState(highest, report)) || "warning"],
     ["Converter limit", report?.input.clipped_percent > 0, "critical"],
     ["Audio clipping", app.audio.some((audio) => audio?.is_clipped), "critical"],
@@ -327,11 +318,11 @@ function showHeader() {
     ["Alarm", state?.monitoring.active.length > 0, "critical"],
   ];
   byId("lamps").replaceChildren(...lamps.map(([name, on, alarm]) =>
-    element("li", { className: `lamp ${alarm ? "fault" : ""} ${on ? (alarm ? `alarm ${alarm}` : "on") : ""}`, textContent: name })));
+    element("li", { className: `lamp ${on ? `alarm ${alarm}` : ""}`, textContent: name })));
   byId("run").textContent = state?.running ? "■ Stop" : "▶ Start";
   const isStopped = Boolean(state) && !state.running && !state.is_finished && !state.calibration && state.test_progress === null;
   byId("run").classList.toggle("primary", isStopped);
-  const isListening = audioOutput() === "speaker" ? Boolean(state?.listening) : player.isOn;
+  const isListening = IS_REMOTE ? player.isOn : Boolean(state?.listening);
   byId("play").textContent = isListening ? "■ Mute" : "▶ Listen";
   byId("play").setAttribute("aria-pressed", String(isListening));
   if (state) {
@@ -342,7 +333,7 @@ function showHeader() {
     if (document.activeElement !== scale || scale.value === "") scale.value = state.settings.audio.full_scale_khz;
     if (!byId("volume").matches(":active")) byId("volume").value = state.settings.audio.volume;
   }
-  byId("footer").textContent = !state ? "" : [
+  byId("status").textContent = !state ? "" : [
     isStopped && "Stopped",
     player.isOn && bufferText(),
     { rtl_sdr: "RTL-SDR", simulator: "Simulator", sound_card: "Sound card", file: "File" }[state.settings.source],
@@ -358,8 +349,14 @@ function showHeader() {
   ].filter(Boolean).join("  ·  ");
 }
 
-const AUDIO_OUTPUTS = [["speaker", "Speaker"], ["opus_64", "Opus 64"], ["opus_128", "Opus 128"], ["opus_256", "Opus 256"], ["flac", "FLAC"]];
-const audioOutput = () => local.get("output", IS_REMOTE ? "opus_128" : "speaker");
+/** The speaker is that of the computer with the program. Other computers get the audio in the browser. */
+const AUDIO_OUTPUTS = IS_REMOTE ? [["opus_64", "Opus 64"], ["opus_128", "Opus 128"], ["opus_256", "Opus 256"], ["flac", "FLAC"]] : [["speaker", "Speaker"]];
+const audioOutput = () => {
+  if (!IS_REMOTE) return "speaker";
+  const stored = local.get("output", null);
+  // Earlier versions had the speaker in this list.
+  return AUDIO_OUTPUTS.some(([value]) => value === stored) ? stored : "opus_128";
+};
 const bufferText = () => (player.status?.isPlaying ? `Buffer ${number(player.status.waiting)} s` : `Buffer ${number(player.status?.waiting ?? 0)} of ${number(player.target)} s`);
 
 /** Starts or stops the audio in this browser. */
@@ -377,10 +374,10 @@ function startAudioOutput() {
   node.onchange = () => {
     const wasOn = player.isOn;
     local.set("output", node.value);
-    if (wasOn) playHere(node.value === "speaker" ? null : node.value);
+    if (wasOn) playHere(node.value);
     showHeader();
   };
-  for (const option of [...node.options].slice(1)) {
+  for (const option of IS_REMOTE ? node.options : []) {
     canPlay(option.value).then((possible) => {
       option.disabled = !possible;
       if (!possible) option.textContent += " (not in this browser)";
@@ -388,8 +385,8 @@ function startAudioOutput() {
   }
   player.selectBuffer(local.get("buffer", null));
   byId("play").onclick = () => {
-    if (audioOutput() === "speaker") send({ command: "listen", on: !app.state?.listening });
-    else playHere(player.isOn ? null : audioOutput());
+    if (IS_REMOTE) playHere(player.isOn ? null : audioOutput());
+    else send({ command: "listen", on: !app.state?.listening });
   };
 }
 
@@ -397,7 +394,11 @@ const AUDIO_CHANNELS = [["stereo", "L | R"], ["swapped", "R | L"], ["sum", "M | 
 const AUDIO_LOW_PASS = [...[15, 16, 17, 17.5, 18, 20].map((khz) => [khz, `${khz} kHz`]), [null, "Off"]];
 
 function changeAudio(changes) {
-  if (app.state) changeSettings({ audio: { ...(app.requested ?? app.state.settings).audio, ...changes } });
+  if (!app.state) return;
+  const { audio } = app.requested ?? app.state.settings;
+  // The same settings again would start the measurements again.
+  if (Object.entries(changes).every(([key, value]) => audio[key] === value)) return;
+  changeSettings({ audio: { ...audio, ...changes } });
 }
 
 /** Connects a selection of the page header with one of the audio settings. */
@@ -874,6 +875,7 @@ function levelScale() {
 
 /** All important data on one page without scrolling. */
 function monitor() {
+  let shown = {};
   const cell = (className, title = "") => element("div", { className: `cell ${className}`, title, textContent: "–" });
   const station = {
     frequency: cell("frequency", `Frequency in MHz. The color shows the C/N: green from ${GOOD_NOISE} dB, yellow from ${USABLE_NOISE} dB, red below`), ps: cell("ps", "Station name (PS)"), pi: cell("pi", "Program identification (PI)"),
@@ -997,11 +999,16 @@ function monitor() {
     node,
     scopeOptions: applyOptions,
     clearScopes,
-    state({ settings, view }, changed) {
-      if (changed) Object.values(traces).forEach((trace) => trace.reset());
+    state(state) {
+      const { settings, view, session } = state;
+      if (shown.session !== session) Object.values(traces).forEach((trace) => trace.reset());
       const khz = settings.deviation_bandwidth_khz;
       tiles.modulation.note.textContent = khz < FULL_BANDWIDTH_KHZ ? `up to ${khz} kHz` : "";
       station.frequency.textContent = number(settings.frequency_mhz, 2).replace(/0$/, "");
+      // A change of the volume, for example, must not remove the curves.
+      const isSame = shown.key === curvesKey(state);
+      shown = { session, key: curvesKey(state) };
+      if (isSame) return;
       multiplex.isMpx = view.spectrum_signal === "mpx";
       names.spectrum.replaceChildren(select("Spectrum", SIGNALS, view.spectrum_signal, (spectrum_signal) => { traces.multiplex.reset(); changeView({ spectrum_signal }); }));
       names.scope.replaceChildren(select("Oscilloscope", SIGNALS, view.scope_signal, (scope_signal) => changeView({ scope_signal })), scopeTime(view, ""), button("⚙", showScopeOptions, "Options of the oscilloscope display"));
@@ -1171,6 +1178,7 @@ function spectrum() {
 }
 
 function scope() {
+  let shown = null;
   const plot = new Plot({ x: { min: 0, max: 5, label: "Time (ms)" }, y: deviationAxis(unit().large, -unit().large), unit: unit().name, xUnit: "ms", markers: true });
   const tools = element("div", { className: "toolbar" });
   const readout = element("span", { className: "readout" });
@@ -1200,7 +1208,10 @@ function scope() {
     scopeOptions: applyOptions,
     clearScopes() { envelope = null; beam.clear(); plot.draw(); },
     node: element("div", { className: "screen fill" }, tools, card("Oscilloscope", plot.node)),
-    state({ view }) {
+    state(state) {
+      const { view } = state;
+      if (shown === curvesKey(state)) return;
+      shown = curvesKey(state);
       envelope = null;
       const range = view.scope_signal === "rds" ? unit().small : unit().large;
       Object.assign(plot.y, { min: -range, max: range });
@@ -2103,8 +2114,9 @@ function remote() {
 
   return {
     node: element("div", { className: "screen" },
-      card("Audio in this browser", element("div", { className: "toolbar" }, buffer, curves), audio.node,
-        element("p", { className: "muted", textContent: "Select Opus or FLAC in the page header and click Listen. The page then shows each reading when you hear the audio of the same time. A larger buffer prevents interruptions on a slow connection. Automatic increases the buffer after each interruption. If the connection is too slow for the curves, decrease their number." })),
+      IS_REMOTE ? card("Audio in this browser", element("div", { className: "toolbar" }, buffer, curves), audio.node,
+        element("p", { className: "muted", textContent: "Select Opus or FLAC in the page header and click Listen. The page then shows each reading when you hear the audio of the same time. A larger buffer prevents interruptions on a slow connection. Automatic increases the buffer after each interruption. If the connection is too slow for the curves, decrease their number." }))
+        : card("Curves in this browser", element("div", { className: "toolbar" }, curves)),
       access, update),
     state({ remote: { settings: s, has_password: hasPassword }, version: text }) {
       if (!access.contains(document.activeElement)) {
@@ -3024,7 +3036,6 @@ const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scop
 function openScreen(name) {
   app.screenName = SCREENS[name] ? name : "Monitor";
   document.querySelector("dialog")?.remove();
-  document.body.dataset.screen = app.screenName;
   if (store.get("screen") !== app.screenName) store.set("screen", app.screenName);
   app.screen = SCREENS[app.screenName]();
   byId("tabs").replaceChildren(...Object.keys(SCREENS).map((title) => {

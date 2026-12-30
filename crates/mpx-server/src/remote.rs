@@ -17,7 +17,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -27,8 +27,6 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
 const DEFAULT_PORT: u16 = 8074;
-/// Shorter passwords are not sufficient for the internet.
-pub const MIN_PASSWORD: usize = 12;
 
 /// Settings on the web page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -166,8 +164,8 @@ impl Remote {
 
     /// Stores the password, and makes a certificate if there is none.
     pub fn set_password(&mut self, password: &str) -> Result<(), Error> {
-        if password.chars().count() < MIN_PASSWORD {
-            return Err(format!("the password must have {MIN_PASSWORD} characters or more").into());
+        if password.is_empty() {
+            return Err("the password is empty".into());
         }
         self.password = Some(PasswordHash::new(password)?);
         if self.identity.is_none() {
@@ -288,8 +286,62 @@ impl Tokens {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     NoPassword,
-    WrongPassword,
-    TooManyAttempts,
+    /// The next attempt is possible after this time.
+    WrongPassword(Duration),
+    /// The address must still wait for this time.
+    Wait(Duration),
+    /// The system cannot make a secret number.
+    NoToken,
+}
+
+/// Wrong passwords of the addresses. After each one, the address must wait for a longer time.
+#[derive(Default)]
+struct Attempts(HashMap<IpAddr, Attempt>);
+
+struct Attempt {
+    count: u32,
+    /// Time of the next permitted attempt.
+    next: Instant,
+}
+
+impl Attempts {
+    /// Waiting time after the first wrong password. Each other one doubles it.
+    const FIRST_WAIT: Duration = Duration::from_secs(30);
+    /// The program forgets an address that makes no attempt for this time after its waiting time.
+    const MEMORY: Duration = Duration::from_secs(86_400);
+    /// Highest number of addresses in the list.
+    const MAX_ADDRESSES: usize = 10_000;
+
+    /// Counts the attempt before the check, as if the password were wrong. Thus parallel attempts must
+    /// also wait. Gives the new waiting time, or the remaining time as an error.
+    fn register(&mut self, address: IpAddr, now: Instant) -> Result<Duration, Duration> {
+        let address = network(address);
+        self.0
+            .retain(|_, attempt| now.saturating_duration_since(attempt.next) < Self::MEMORY);
+        if self.0.len() >= Self::MAX_ADDRESSES && !self.0.contains_key(&address) {
+            let first = self.0.iter().min_by_key(|(_, attempt)| attempt.next);
+            if let Some(first) = first.map(|(&address, _)| address) {
+                self.0.remove(&first);
+            }
+        }
+        let attempt = self.0.entry(address).or_insert(Attempt {
+            count: 0,
+            next: now,
+        });
+        if attempt.next > now {
+            return Err(attempt.next - now);
+        }
+        // More than one year has no additional use.
+        let wait = Self::FIRST_WAIT * 2u32.pow(attempt.count.min(20));
+        attempt.count += 1;
+        attempt.next = now + wait;
+        Ok(wait)
+    }
+
+    /// The password was correct.
+    fn forget(&mut self, address: IpAddr) {
+        self.0.remove(&network(address));
+    }
 }
 
 /// Decides who has access.
@@ -298,8 +350,7 @@ pub struct Access {
     sessions: Tokens,
     /// Each one permits one update.
     updates: Tokens,
-    /// Number of wrong passwords from an address, and the time of the last one.
-    attempts: Mutex<HashMap<IpAddr, (u32, Instant)>>,
+    attempts: Mutex<Attempts>,
     /// Only one check at a time, because each one needs much processor time.
     checking: Semaphore,
 }
@@ -307,10 +358,6 @@ pub struct Access {
 impl Access {
     pub const SESSION: Duration = Duration::from_secs(7 * 86_400);
     const UPDATE: Duration = Duration::from_secs(300);
-    const MAX_ATTEMPTS: u32 = 5;
-    const WAIT: Duration = Duration::from_secs(60);
-    /// Highest number of addresses in the list.
-    const MAX_ADDRESSES: usize = 10_000;
 
     pub fn new(password: Option<PasswordHash>) -> Self {
         Self {
@@ -322,43 +369,29 @@ impl Access {
         }
     }
 
-    /// Counts the attempt before the check, thus parallel attempts have the same limit.
-    fn register(&self, address: IpAddr) -> bool {
-        let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
-        attempts.retain(|_, (_, last)| last.elapsed() < Self::WAIT);
-        if attempts.len() >= Self::MAX_ADDRESSES {
-            return false;
-        }
-        let (count, last) = attempts
-            .entry(network(address))
-            .or_insert((0, Instant::now()));
-        if *count >= Self::MAX_ATTEMPTS {
-            return false;
-        }
-        *count += 1;
-        *last = Instant::now();
-        true
+    fn attempts(&self) -> MutexGuard<'_, Attempts> {
+        self.attempts.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     async fn check(&self, address: IpAddr, password: String) -> Result<(), Refusal> {
         let hash = self.password.clone().ok_or(Refusal::NoPassword)?;
-        if !self.register(address) {
-            return Err(Refusal::TooManyAttempts);
-        }
+        let wait = self
+            .attempts()
+            .register(address, Instant::now())
+            .map_err(Refusal::Wait)?;
         let _permit = self.checking.acquire().await;
         let is_correct = tokio::task::spawn_blocking(move || hash.matches(&password)).await;
         if !is_correct.unwrap_or(false) {
-            return Err(Refusal::WrongPassword);
+            return Err(Refusal::WrongPassword(wait));
         }
-        let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
-        attempts.remove(&network(address));
+        self.attempts().forget(address);
         Ok(())
     }
 
     /// Gives the secret number of a new session.
     pub async fn log_in(&self, address: IpAddr, password: String) -> Result<String, Refusal> {
         self.check(address, password).await?;
-        self.sessions.create().map_err(|_| Refusal::WrongPassword)
+        self.sessions.create().map_err(|_| Refusal::NoToken)
     }
 
     pub fn has_session(&self, token: &str) -> bool {
@@ -376,7 +409,7 @@ impl Access {
         password: String,
     ) -> Result<String, Refusal> {
         self.check(address, password).await?;
-        self.updates.create().map_err(|_| Refusal::WrongPassword)
+        self.updates.create().map_err(|_| Refusal::NoToken)
     }
 
     pub fn take_update_permit(&self, token: &str) -> bool {
@@ -569,7 +602,7 @@ mod tests {
         let mut without = Remote::default();
         assert!(without.change(enabled.clone()).is_err());
         assert_eq!(without, Remote::default());
-        assert!(without.set_password("too short").is_err());
+        assert!(without.set_password("").is_err());
         let mut remote = remote();
         remote.change(enabled.clone()).unwrap();
         assert!(remote.settings.enabled);
@@ -605,17 +638,41 @@ mod tests {
         access.log_out(&token);
         assert!(!access.has_session(&token));
 
-        for _ in 0..Access::MAX_ATTEMPTS {
-            let result = access.log_in(bad, "wrong".to_owned()).await;
-            assert_eq!(result, Err(Refusal::WrongPassword));
-        }
+        let result = access.log_in(bad, "wrong".to_owned()).await;
+        assert_eq!(result, Err(Refusal::WrongPassword(Attempts::FIRST_WAIT)));
         let result = access.log_in(bad, PASSWORD.to_owned()).await;
-        assert_eq!(result, Err(Refusal::TooManyAttempts));
+        assert!(matches!(result, Err(Refusal::Wait(_))), "{result:?}");
         // Other addresses still have access.
         let permit = access.permit_update(good, PASSWORD.to_owned()).await;
         let permit = permit.unwrap();
         assert!(access.take_update_permit(&permit));
         assert!(!access.take_update_permit(&permit), "it is valid one time");
+    }
+
+    #[test]
+    fn each_wrong_password_increases_the_waiting_time() {
+        let mut attempts = Attempts::default();
+        let [a, b]: [IpAddr; 2] = ["192.0.2.1", "192.0.2.2"].map(|a| a.parse().unwrap());
+        let second = Duration::from_secs(1);
+        let mut now = Instant::now();
+        for seconds in [30, 60, 120, 240, 480] {
+            let wait = Duration::from_secs(seconds);
+            assert_eq!(attempts.register(a, now), Ok(wait));
+            // An attempt during this time does not change it.
+            assert_eq!(attempts.register(a, now + wait - second), Err(second));
+            now += wait;
+        }
+        // Other addresses do not wait, and a correct password removes the waiting time.
+        assert_eq!(attempts.register(b, now), Ok(Attempts::FIRST_WAIT));
+        attempts.forget(a);
+        assert_eq!(attempts.register(a, now), Ok(Attempts::FIRST_WAIT));
+        now += Attempts::FIRST_WAIT + Attempts::MEMORY;
+        assert_eq!(attempts.register(a, now), Ok(Attempts::FIRST_WAIT));
+        // Very many wrong passwords must not cause an overflow.
+        now += Attempts::FIRST_WAIT;
+        for _ in 0..40 {
+            now += attempts.register(a, now).unwrap();
+        }
     }
 
     #[test]

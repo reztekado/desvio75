@@ -294,7 +294,7 @@ fn read_password() -> Result<String, Error> {
         std::io::stdin().read_line(&mut line)?;
         return Ok(line.trim_end_matches(['\r', '\n']).to_owned());
     }
-    let password = rpassword::prompt_password("New password (12 characters or more): ")?;
+    let password = rpassword::prompt_password("New password: ")?;
     if rpassword::prompt_password("The same password again: ")? != password {
         return Err("the two passwords are different".into());
     }
