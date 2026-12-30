@@ -80,7 +80,10 @@ the SCA subcarriers stay in kHz.
   - Red, below 20 dB: do not use the measurements. Only the pilot level stays correct.
   - No color: the program cannot measure the C/N, for example with a sound card.
 
-  The color does not include reflections of the signal and signals from other stations.
+  The color does not include reflections of the signal and signals from other stations. The bar *C/N* has the same
+  colors.
+- **Bar I/Q:** the highest peak at the converter of the receiver. Blue is too low, and green is the best range from
+  −12 dBFS. Yellow is less than 3 dB to the overload, and red is the overload. The scale has more space near 0 dBFS.
 - **Numbers:** green is surely in the limits, and yellow is near or outside the limits. See
   *Colors of the results* below.
 - **Deviation:** the measurement uncertainty in ITU-R SM.1268 is 2 kHz. Thus the deviation and the lamp

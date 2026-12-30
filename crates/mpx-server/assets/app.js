@@ -632,6 +632,8 @@ const psrState = (psr) => (psr === null ? "" : psr >= GOOD_PSR ? "good" : "warni
     Below the second value, it also changes the MPX power by more than 0.2 dB, and the RDS data has errors. */
 const [GOOD_NOISE, USABLE_NOISE] = [40, 20];
 const noiseState = (db) => (db === null ? "" : db >= GOOD_NOISE ? "good" : db >= USABLE_NOISE ? "warning" : "critical");
+/** Peak at the converter in dBFS. Above it, the samples are at the limit. */
+const OVERLOAD = -0.1;
 const within = (ok, good, bad) => (ok ? ["good", good] : ["warning", bad]);
 const historyColumns = (points, key, scale = 1) =>
   points.map((point) => (point[key] === null ? NaN : point[key] * scale));
@@ -810,11 +812,17 @@ const scopeCurves = (values) => {
   return { step, count, low, high };
 };
 
-/** Vertical or horizontal bar with colors from blue to red. */
+/** Vertical or horizontal bar with a color for each value. */
 class ColorBar {
-  /** `position` gives the place of a value in percent. The usual scale is linear. */
-  constructor({ name, min, max, vertical = false, position = (x) => (100 * (x - min)) / (max - min) }) {
-    Object.assign(this, { position, vertical });
+  /** `scale` has a value and its place in percent for each point, and is linear between two points. `colors` has a
+   *  value and its color for each point, with a gradient between two points. */
+  constructor({ name, scale, colors, vertical = false }) {
+    this.position = (value) => {
+      const next = Math.max(1, scale.findIndex(([x]) => value <= x));
+      const [[low, start], [high, end]] = value > scale.at(-1)[0] ? scale.slice(-2) : [scale[next - 1], scale[next]];
+      return start + ((end - start) * (value - low)) / (high - low);
+    };
+    this.vertical = vertical;
     this.amount = element("div", { className: "amount" });
     this.mark = element("div", { className: "mark", hidden: true });
     this.value = element("b", { textContent: "–" });
@@ -822,6 +830,8 @@ class ColorBar {
     this.node = element("div", { className: `color-bar ${vertical ? "vertical" : ""}` },
       ...(vertical ? [this.value] : []),
       element("div", { className: "track" }, this.amount, this.mark), this.name);
+    const stops = colors.map(([value, name]) => `${name.startsWith("#") ? name : `var(--${name})`} ${this.position(value)}%`);
+    this.node.style.setProperty("--colors", `linear-gradient(to ${vertical ? "top" : "right"}, ${stops.join(", ")})`);
   }
 
   show(value, mark = null, text = "") {
@@ -834,47 +844,49 @@ class ColorBar {
   }
 }
 
-/**
- * Level bars in dB. The scale has a level and its place in percent for each point, and is linear between
- * two points. Low levels have less space. Each zone has its lower end and its color.
- */
+/** Color bars of the signal quality. The color at the top of the bar shows the condition. */
+const NOISE_BAR = {
+  name: "C/N", vertical: true, scale: [[0, 0], [60, 100]],
+  colors: [[0, "critical"], [USABLE_NOISE - 4, "critical"], [USABLE_NOISE, "warning"], [GOOD_NOISE - 4, "warning"], [GOOD_NOISE, "good"]],
+};
+const LEVEL_BAR = {
+  name: "dBµV", vertical: true, scale: [[0, 0], [110, 100]],
+  colors: [[0, "#1020c0"], [38, "#2080c0"], [66, "#20c040"], [110, "#d0e020"]],
+};
+/** The last part of the scale is only for the overload, because the peak cannot be higher than 0 dBFS. */
+const CONVERTER_BAR = {
+  name: "I/Q", vertical: true, scale: [[-48, 0], [-12, 50], [-3, 78], [OVERLOAD, 90], [0, 100]],
+  colors: [[-48, "#1020c0"], [-15, "#2080c0"], [-12, "#20c040"], [-4, "#20c040"], [-3, "#d0e020"], [OVERLOAD, "#d0e020"], [OVERLOAD, "critical"]],
+};
+
+/** Level bars in dB. Low levels have less space. */
 const AUDIO_LEVELS = {
   scale: [[-60, 0], [-30, 18], [-24, 25], [3, 100]],
   lines: [-60, -50, -40, -30, -24, -20, -16, -12, -8, -4, 0],
   withoutNumber: [-50, -30],
-  zones: [[-60, "good"], [-12, "warning"], [-8, "critical"]],
+  colors: [[-60, "good"], [-12, "good"], [-12, "warning"], [-8, "warning"], [-8, "critical"]],
 };
 
-function levelPosition(db) {
-  const { scale } = AUDIO_LEVELS;
-  const next = Math.max(1, scale.findIndex(([level]) => db <= level));
-  const [[low, start], [high, end]] = db > scale.at(-1)[0] ? scale.slice(-2) : [scale[next - 1], scale[next]];
-  return start + ((end - start) * (db - low)) / (high - low);
-}
-
 /** Marks at some levels, as children of a scale or a bar. */
-const levelMarks = (levels, className, text = () => "") => levels.map((db) => {
+const levelMarks = (bar, levels, className, text = () => "") => levels.map((db) => {
   const mark = element("span", { className, textContent: text(db) });
-  mark.style.left = `${levelPosition(db)}%`;
+  mark.style.left = `${bar.position(db)}%`;
   return mark;
 });
 
 /** A horizontal bar with color zones. The part above the level is dark, and lines divide the bar. */
 function levelBar(name) {
-  const { lines, zones } = AUDIO_LEVELS;
-  const bar = new ColorBar({ name, position: levelPosition });
-  const colors = zones.map(([start, color], n) => `var(--${color}) ${levelPosition(start)}% ${n + 1 < zones.length ? levelPosition(zones[n + 1][0]) : 100}%`);
-  bar.node.style.setProperty("--zones", `linear-gradient(to right, ${colors.join(", ")})`);
-  bar.amount.after(...levelMarks(lines, "line"));
+  const bar = new ColorBar({ name, ...AUDIO_LEVELS });
+  bar.amount.after(...levelMarks(bar, AUDIO_LEVELS.lines, "line"));
   return bar;
 }
 
-/** The numbers and the marks above the bars, with a mark for each 1 dB in the wide part. */
-function levelScale() {
-  const { lines } = AUDIO_LEVELS;
+/** The numbers and the marks above a bar, with a mark for each 1 dB in the wide part. */
+function levelScale(bar) {
+  const { lines, withoutNumber } = AUDIO_LEVELS;
   const small = [...steps(-55, -35, 10), ...steps(-23, 3, 1)].filter((db) => !lines.includes(db));
   return element("div", { className: "bar-scale" },
-    ...levelMarks(lines.filter((db) => !AUDIO_LEVELS.withoutNumber.includes(db)), "number", (db) => number(db, 0)), ...levelMarks(lines, "tick large"), ...levelMarks(small, "tick"));
+    ...levelMarks(bar, lines.filter((db) => !withoutNumber.includes(db)), "number", (db) => number(db, 0)), ...levelMarks(bar, lines, "tick large"), ...levelMarks(bar, small, "tick"));
 }
 
 /** All important data on one page without scrolling. */
@@ -897,13 +909,13 @@ function monitor() {
     cmp: flag("CMP", "Compressed", identification(2)),
   };
   const bars = {
-    noise: new ColorBar({ name: "C/N", min: 0, max: 60, vertical: true }),
-    level: new ColorBar({ name: "dBµV", min: 0, max: 110, vertical: true }),
-    converter: new ColorBar({ name: "I/Q", min: -48, max: 0, vertical: true }),
+    noise: new ColorBar(NOISE_BAR),
+    level: new ColorBar(LEVEL_BAR),
+    converter: new ColorBar(CONVERTER_BAR),
   };
-  bars.noise.node.title = "Carrier to noise ratio in 200 kHz (estimate) in dB";
+  bars.noise.node.title = "Carrier to noise ratio in 200 kHz (estimate) in dB. The colors are those of the frequency";
   bars.level.node.title = "Input level";
-  bars.converter.node.title = "Peak at the converter in dBFS";
+  bars.converter.node.title = "Peak at the converter in dBFS. Blue: too low. Green: from −12 dB. Yellow: less than 3 dB to the overload. Red: overload";
 
   const tile = (name, unit, className, title) => {
     const value = element("div", { className: "cell value", textContent: "–" });
@@ -975,7 +987,7 @@ function monitor() {
       element("div", { className: "readings" }, ...Object.values(tiles).map((t) => t.node)),
       element("div", { className: "loudness" },
         element("div", { className: "levels", title: "Audio after the de-emphasis. Bar: RMS level of 600 ms. Line: peak. 0 dB is 75 kHz (100%). Green to −12 dB, yellow to −8 dB, red above." },
-          levelScale(), ...levels.map(({ bar }) => bar.node)),
+          levelScale(levels[0].bar), ...levels.map(({ bar }) => bar.node)),
         loudness.node, psr.node)),
     panel(loudnessGraph, "bottom right", "Short-term loudness"),
     panel(rf, "bottom left", "RF spectrum"),
@@ -1592,7 +1604,7 @@ function receiver() {
       channel.show(r);
       const x = r.reflection;
       const peak = r.input.converter_peak_dbfs;
-      converter.show(x ? peak : null, peak > -0.1 ? ["critical", "Too high"] : within(peak >= -12, "Good", "Low"));
+      converter.show(x ? peak : null, peak > OVERLOAD ? ["critical", "Too high"] : within(peak >= -12, "Good", "Low"));
       depth.show(x?.am_depth, within(x?.am_depth < 5, "Good", "High"));
       gradient.show(x?.gradient, within(x?.gradient <= 0.4, "Good", "High"));
       status.className = `status big ${!x || x.suitable === null ? "" : x.suitable ? "good" : "critical"}`;
