@@ -186,6 +186,21 @@ fn measurements_start_with_a_command() {
 }
 
 #[test]
+fn page_shows_the_cpu_usage() {
+    let server = TestServer::start("cpu");
+    let mut socket = connect(&server.url, server.url.trim_end_matches('/')).unwrap();
+    let mut percent = || {
+        wait(&mut socket, |m| json(m, "cpu"))["percent"]
+            .as_f64()
+            .unwrap()
+    };
+    let start = Instant::now();
+    assert!(percent() >= 0.0);
+    assert!(percent() >= 0.0);
+    assert!(start.elapsed() > Duration::from_secs(3));
+}
+
+#[test]
 fn pages_from_the_internet_have_no_access() {
     let server = TestServer::start("access");
     assert!(connect(&server.url, "http://example.com").is_none());

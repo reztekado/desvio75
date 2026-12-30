@@ -114,6 +114,7 @@ function connect() {
   };
   socket.onmessage = ({ data }) => (typeof data === "string" ? receive(JSON.parse(data)) : receiveFrame(data));
   socket.onclose = () => {
+    byId("cpu").textContent = "";
     showMessage("There is no connection to the program. Start it again: desvio75");
     setTimeout(checkProgram, 2000);
   };
@@ -185,6 +186,9 @@ function receive(message) {
     case "devices":
       app.devices = message;
       app.screen?.devices?.(message);
+      break;
+    case "cpu":
+      byId("cpu").textContent = `CPU ${number(message.percent, 0)}%`;
       break;
     case "error":
       showMessage(message.message);

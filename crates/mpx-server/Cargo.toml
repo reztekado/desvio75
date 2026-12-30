@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 cpal.workspace = true
+cpu-time = "1"
 mpx-alarm.workspace = true
 mpx-dsp.workspace = true
 mpx-input.workspace = true

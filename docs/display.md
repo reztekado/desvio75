@@ -37,6 +37,10 @@ Type the frequency and press Enter. The decimal point is optional: `1045` is 104
 keys, you change the frequency by 0.1 MHz, and with Page Up and Page Down by 1 MHz. The star stores a
 frequency.
 
+The status bar below the screen shows the source, the time of the measurement and the condition of the receiver. *CPU*
+at its right end is the usage of the program on its computer, as the mean value of the last 3 s. 100% is one CPU core,
+thus the value can be higher than 100%. It does not include the browser.
+
 ## Screens
 
 | Screen | Contents |
