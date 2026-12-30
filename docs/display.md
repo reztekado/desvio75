@@ -83,12 +83,13 @@ the SCA subcarriers stay in kHz.
   *> 75 kHz* are yellow from 73 to 77 kHz: it is not sure that the station has too much deviation. They
   are red only above 77 kHz with good reception. If *Measure deviation up to* is below 100 kHz, its value is below the numbers.
 - **De-mod:** peaks of L and R in the last second, without de-emphasis.
-- **Level bars:** L and R after the de-emphasis. 0 dB is 75 kHz deviation. The colors are green up to −12 dB, yellow
-  from −12 to −8 dB, and red above. They are only a help to read the level, and not a limit of a standard. The
-  scale is linear from −24 to +3 dB. Below, to −60 dB, it is compressed. The bar is the RMS level of the last
-  600 ms, which moves almost as a VU meter. The line is the peak. It rises immediately and falls by 20 dB in 1.7 s,
-  as in IEC 60268-18. The standard VU meter (IEC 60268-17) has a rise time of 300 ms and shows the mean value, not
-  the RMS value.
+- **Level bars:** L and R after the de-emphasis. 0 dB is 75 kHz deviation. The colors are green up to −12 dB,
+  yellow from −12 to −8 dB, and red above. They are only a help to read the level, and not a limit of a
+  standard. The scale is linear from −24 to +3 dB. Below, to −60 dB, it is compressed. The bar is the RMS
+  level of the last 600 ms, which moves almost as a VU meter. The line is the peak. It rises immediately and
+  falls by 20 dB in 1.7 s, as in IEC 60268-18. The page moves the bar and the line smoothly between two
+  results, thus they are 0.1 s later. The standard VU meter (IEC 60268-17) has a rise time of 300 ms and shows
+  the mean value, not the RMS value.
 - **Short-term loudness:** the last 10 minutes, with the time of your computer.
 - **RF spectrum:** the full range of the receiver. Each field of the grid is one FM channel of 200 kHz, and
   the active station is in the center of its field. Click on a station to tune to it. The bright part is
