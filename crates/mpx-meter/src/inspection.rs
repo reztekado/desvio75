@@ -729,8 +729,18 @@ fn station_checks(r: &Results, conditions: &Conditions) -> Vec<Check> {
     checks
 }
 
+/// Meaning of the two values of the highest peak.
+const PEAK_NOTE: &str = "The first value ignores the highest 50 ms interval of each second, because \
+                         a disturbance can cause it. Single peaks include all intervals.";
+
 fn peak_checks(r: &Results, is_anatel: bool, permits_110: bool) -> Vec<Check> {
-    let peaks = |status| (deviation(r.peak), status);
+    let text = if r.highest_peak > r.peak {
+        let single = r.highest_peak / 1e3;
+        format!("{}, single peaks to {single:.2} kHz", deviation(r.peak))
+    } else {
+        deviation(r.peak)
+    };
+    let peaks = |status| (text.clone(), status);
     // A single pulse is not proof against the station, but it also prevents a sure result.
     let highest_is_sure = |limit: &Limit| match limit.status(r.peak) {
         Status::Pass => match limit.status(r.highest_peak) {
@@ -754,7 +764,7 @@ fn peak_checks(r: &Results, is_anatel: bool, permits_110: bool) -> Vec<Check> {
                 Some(peaks(highest)),
                 "max. 75 kHz (100%)",
                 "ITU-R BS.450",
-                "The uncertainty is 2 kHz.",
+                &format!("{PEAK_NOTE} The uncertainty is 2 kHz."),
             ),
             check(
                 "Samples above 77 kHz",
@@ -784,8 +794,10 @@ fn peak_checks(r: &Results, is_anatel: bool, permits_110: bool) -> Vec<Check> {
             Some(peaks(highest)),
             limit,
             "Anexo I, 1.1.8 e)",
-            "The limit is for stereo with a secondary channel, for example RDS. The uncertainty is \
-             2 kHz.",
+            &format!(
+                "{PEAK_NOTE} The limit is for stereo with a secondary channel, for example RDS. The \
+                 uncertainty is 2 kHz."
+            ),
         ),
         check(
             "Peaks above 100%",
@@ -798,7 +810,7 @@ fn peak_checks(r: &Results, is_anatel: bool, permits_110: bool) -> Vec<Check> {
             )),
             "max. 15 per minute",
             "Anexo I, 2.2",
-            "Largest number of 50 ms intervals in one minute with a peak above 75 kHz. With stereo \
+            "Largest number of 50 ms intervals in one minute with a single peak above 75 kHz. With stereo \
              and a secondary channel, item 1.1.8 e) permits peaks to 110%. In this case, a larger \
              number is not a sure violation.",
         ),
@@ -1094,6 +1106,28 @@ mod tests {
                 assert_eq!(assessment.verdict, expected, "case {n}: {assessment:#?}");
             }
         }
+    }
+
+    #[test]
+    fn highest_peak_has_two_values() {
+        let value = |highest_peak| {
+            let results = Results {
+                peak: 74_760.0,
+                highest_peak,
+                ..good()
+            };
+            let checks = assess(&results, &CONDITIONS).station;
+            let mut checks = checks.into_iter();
+            checks
+                .find(|c| c.name == "Highest peak deviation")
+                .unwrap()
+                .value
+        };
+        assert_eq!(value(74_760.0), "74.76 kHz (99.7%)");
+        assert_eq!(
+            value(75_300.0),
+            "74.76 kHz (99.7%), single peaks to 75.30 kHz"
+        );
     }
 
     #[test]
