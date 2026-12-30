@@ -1865,11 +1865,15 @@ function calibration() {
     field("First level (dBm)", inputs.start_dbm),
     field("Lowest level (dBm)", inputs.lowest_dbm),
     field("Highest level (dBm)", inputs.highest_dbm),
-    element("div", { className: "actions" }, element("button", { className: "primary", textContent: "Start the level calibration" })));
+    element("div", { className: "actions" }, element("button", { className: "primary", textContent: "Start the level calibration" }),
+      button("Start with the tinySA", () => startCalibration(true), "The program sets the frequency and the level of a tinySA Basic. Connect its USB cable to the computer of the program")));
+  const startCalibration = (with_tinysa) => {
+    const plan = Object.fromEntries(Object.entries(inputs).filter(([, input]) => input.value !== "").map(([key, input]) => [key, Number(input.value)]));
+    send({ command: "calibrate_level", plan, with_tinysa });
+  };
   planForm.onsubmit = (event) => {
     event.preventDefault();
-    const plan = Object.fromEntries(Object.entries(inputs).filter(([, input]) => input.value !== "").map(([key, input]) => [key, Number(input.value)]));
-    send({ command: "calibrate_level", plan });
+    startCalibration(false);
   };
 
   const instruction = element("p", { className: "big" });
@@ -1880,8 +1884,8 @@ function calibration() {
   measure.className = "primary";
   const progress = element("p", { className: "muted" });
   const readings = element("tbody");
-  const steps = element("div", {}, instruction,
-    field("Level of the generator (dBm)", level, "Change this value if you set a different level."),
+  const levelField = field("Level of the generator (dBm)", level, "Change this value if you set a different level.");
+  const steps = element("div", {}, instruction, levelField,
     element("div", { className: "actions" }, measure, button("Cancel", () => send({ command: "cancel_calibration" }))),
     progress, element("table", { className: "numbers" }, readings));
   const stored = element("div");
@@ -1892,7 +1896,9 @@ function calibration() {
     steps.hidden = !c;
     if (!c) return;
     const isPartOne = c.part === "gains";
-    instruction.textContent = c.is_measuring ? "The program measures. Do not change the generator."
+    levelField.hidden = measure.hidden = c.is_automatic;
+    instruction.textContent = c.is_automatic ? `The program controls the tinySA: ${c.frequency_mhz} MHz and ${number(c.level_dbm, 0)} dBm. Do not touch the devices and the cables.`
+      : c.is_measuring ? "The program measures. Do not change the generator."
       : `Set the generator to ${c.frequency_mhz} MHz and ${number(c.level_dbm, 0)} dBm.`;
     if (document.activeElement !== level || c.is_measuring) level.value = c.level_dbm;
     measure.disabled = level.disabled = c.is_measuring;

@@ -16,7 +16,7 @@ use crate::storage::{Reading, Reference, Storage, StoredReading};
 use crate::uecp::{Uecp, UecpSettings, UecpStatus};
 use mpx_dsp::{FrontEndConfig, Kernels};
 use mpx_input::{
-    AdcMeter, CalibrationProgress, Error, InputStatus, LevelCalibrator, LevelPlan, Profile,
+    AdcMeter, CalibrationProgress, Error, InputStatus, LevelCalibrator, LevelPlan, Profile, TinySa,
     clock_error, sound_card,
 };
 use mpx_meter::{
@@ -80,6 +80,9 @@ pub enum Command {
     /// Starts the calibration of the input level.
     CalibrateLevel {
         plan: LevelPlan,
+        /// The program controls a tinySA Basic. If this is false, the user sets the generator.
+        #[serde(default)]
+        with_tinysa: bool,
     },
     /// Measures. The user has set the generator to this level.
     GeneratorReady {
@@ -558,12 +561,11 @@ impl Engine {
             if self.monitoring.poll() | self.recorder.poll(recorder) {
                 self.send_state();
             }
-            let is_measuring = self
-                .state
+            let is_calibrating = self
                 .calibration
                 .as_ref()
-                .is_some_and(|c| c.is_measuring);
-            let is_busy = self.active.is_some() || self.test.is_some() || is_measuring;
+                .is_some_and(|c| c.calibrator.is_active());
+            let is_busy = self.active.is_some() || self.test.is_some() || is_calibrating;
             let command = if is_busy {
                 match self.commands.try_recv() {
                     Ok(command) => Some(command),
@@ -581,7 +583,7 @@ impl Engine {
                 self.execute(command);
                 continue;
             }
-            if is_measuring {
+            if is_calibrating {
                 self.continue_calibration();
                 continue;
             }
@@ -858,9 +860,15 @@ impl Engine {
             Command::ClockError { ppm } => {
                 self.change_profile(|profile| profile.ppm = ppm);
             }
-            Command::CalibrateLevel { plan } => {
-                if let Err(error) = self.start_calibration(plan) {
-                    self.stop(Some(error.to_string()));
+            Command::CalibrateLevel { plan, with_tinysa } => {
+                // Without the tinySA, the measurements continue.
+                match with_tinysa.then(TinySa::open).transpose() {
+                    Ok(tinysa) => {
+                        if let Err(error) = self.start_calibration(plan, tinysa) {
+                            self.stop(Some(error.to_string()));
+                        }
+                    }
+                    Err(error) => self.reject(&error),
                 }
             }
             Command::GeneratorReady { level_dbm } => {
@@ -1255,7 +1263,7 @@ impl Engine {
     }
 
     /// Stops the measurements, and uses the receiver for the calibration.
-    fn start_calibration(&mut self, plan: LevelPlan) -> Result<(), Error> {
+    fn start_calibration(&mut self, plan: LevelPlan, tinysa: Option<TinySa>) -> Result<(), Error> {
         // Open the receiver again, thus the calibration can also start after a stop.
         self.stop(None);
         let contents = &self.storage.contents;
@@ -1268,7 +1276,10 @@ impl Engine {
             carrier_offset: FrontEndConfig::default().carrier_offset,
             ..contents.settings.front_end()
         };
-        let calibrator = LevelCalibrator::new(plan, front_end, source.gains())?;
+        let mut calibrator = LevelCalibrator::new(plan, front_end, source.gains())?;
+        if let Some(tinysa) = tinysa {
+            calibrator = calibrator.with_generator(Box::new(tinysa));
+        }
         self.state.receiver = Some(source.name.clone());
         self.calibration = Some(Calibration { source, calibrator });
         self.show_calibration();

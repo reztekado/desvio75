@@ -4,11 +4,12 @@ use mpx_dsp::{FrontEndConfig, Kernels, SimdLevel};
 use mpx_input::profile::LevelCalibration;
 use mpx_input::simulator::{FULL_SCALE_DBUV, GAINS};
 use mpx_input::{
-    Error, LevelCalibrator, LevelPlan, LevelStatus, SimulatedTuner, Tuner, clock_error,
+    Error, Generator, LevelCalibrator, LevelPlan, LevelStatus, SimulatedTuner, Tuner, clock_error,
     measure_tone, select_gain,
 };
 use mpx_meter::{Analyzer, AnalyzerConfig};
 use mpx_sim::{MpxConfig, Preset};
+use std::sync::{Arc, Mutex};
 
 const CARRIER: f64 = 300e3;
 
@@ -129,6 +130,57 @@ fn full_calibration_finds_the_real_gains() {
         assert_eq!(level.status, LevelStatus::Calibrated);
         assert!((level.dbuv - input).abs() < 0.2);
     }
+}
+
+/// Stores the values that the program sets.
+struct Recorder(Arc<Mutex<Vec<(f64, f64)>>>);
+
+impl Generator for Recorder {
+    fn set(&mut self, frequency_mhz: f64, level_dbm: f64) -> Result<(), Error> {
+        self.0.lock().unwrap().push((frequency_mhz, level_dbm));
+        Ok(())
+    }
+}
+
+fn automatic(bench: &mut Bench) -> (Result<LevelCalibration, Error>, Vec<(f64, f64)>) {
+    let settings = Arc::default();
+    let front_end = FrontEndConfig::default();
+    let mut calibrator = LevelCalibrator::new(LevelPlan::default(), front_end, &GAINS)
+        .unwrap()
+        .with_generator(Box::new(Recorder(Arc::clone(&settings))));
+    let mut result = Ok(());
+    while calibrator.is_active() && result.is_ok() {
+        result = calibrator.advance(bench, &kernels());
+    }
+    let result = result.map(|()| calibrator.result(String::new()).unwrap());
+    let settings = settings.lock().unwrap().clone();
+    (result, settings)
+}
+
+#[test]
+fn program_controls_the_generator() {
+    let (result, settings) = automatic(&mut Bench::new(&[]));
+    println!("{settings:?}");
+    assert!(result.unwrap().corrections.iter().all(Option::is_some));
+    let part_2 = &settings[settings.len() - 5..];
+    assert_eq!(
+        part_2.iter().map(|s| s.0).collect::<Vec<_>>(),
+        LevelPlan::default().points_mhz
+    );
+    assert!(settings.iter().all(|s| (-76.0..=-6.0).contains(&s.1)));
+}
+
+/// For example without the cable between the generator and the dongle.
+#[test]
+fn automatic_calibration_stops_without_a_signal() {
+    let (result, settings) = automatic(&mut Bench::new(&[-200.0]));
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("Check the connection")
+    );
+    assert_eq!(settings.len(), 3);
 }
 
 #[test]
