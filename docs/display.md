@@ -37,6 +37,10 @@ Type the frequency and press Enter. The decimal point is optional: `1045` is 104
 keys, you change the frequency by 0.1 MHz, and with Page Up and Page Down by 1 MHz. The star stores a
 frequency.
 
+The status bar below the screen shows the source, the time of the measurement and the condition of the receiver. *CPU*
+at its right end is the usage of the program on its computer, as the mean value of the last 3 s. 100% is one CPU core,
+thus the value can be higher than 100%. It does not include the browser.
+
 ## Screens
 
 | Screen | Contents |
@@ -76,7 +80,17 @@ the SCA subcarriers stay in kHz.
   - Red, below 20 dB: do not use the measurements. Only the pilot level stays correct.
   - No color: the program cannot measure the C/N, for example with a sound card.
 
-  The color does not include reflections of the signal and signals from other stations.
+  The color does not include reflections of the signal and signals from other stations. The bar *C/N* has the same
+  colors.
+- **Bar dBµV:** the input level, which needs a calibration. The colors compare the field strength with the minimum
+  values for stereo in [ITU-R BS.412-9](https://www.itu.int/rec/R-REC-BS.412/en), Table 1. Dark blue is too low, light
+  blue is sufficient in rural areas (54 dBµV/m), green in urban areas (66 dBµV/m), and bright green in large cities
+  (74 dBµV/m). The program calculates the field strength from the input level, the frequency and the gain of your
+  antenna. Type the gain in the screen *Condition* and the loss of the cable in *Settings*. The standard uses the
+  median at a height of 10 m, thus the color does not prove the coverage of a station. With an indoor antenna, it is
+  only a rough guide.
+- **Bar I/Q:** the highest peak at the converter of the receiver. Blue is too low, and green is the best range from
+  −12 dBFS. Yellow is less than 3 dB to the overload, and red is the overload. The scale has more space near 0 dBFS.
 - **Numbers:** green is surely in the limits, and yellow is near or outside the limits. See
   *Colors of the results* below.
 - **Deviation:** the measurement uncertainty in ITU-R SM.1268 is 2 kHz. Thus the deviation and the lamp
@@ -96,6 +110,9 @@ the SCA subcarriers stay in kHz.
   the active station.
 - **Spectrum:** select the signal in the title. The MPX spectrum shows 0 to 63 kHz. The screen *Spectrum*
   shows more. The two screens use the same signal.
+- **RF spectrum over time** (screen *Spectrum*): the newest line is at the top. The colors go from blue for the
+  noise through green and yellow to red and white for the highest level. The range changes slowly with the signal,
+  thus a color is not a fixed level.
 - **Audio:** mean energy of the last 10 seconds, after the de-emphasis. Each value is the power in a band
   of 1/12 octave, and 0 dB is a sine wave with 75 kHz deviation. The curve has an additional slope as in
   other audio analyzers: a spectrum with −4.5 dB per octave is a horizontal line, and the level at 1 kHz
@@ -230,6 +247,10 @@ No other program can use this input during the measurement.
   largest difference is 0.02 LU.
   0 LUFS refers to a 1 kHz sine wave with 75 kHz deviation in both channels after the de-emphasis. This is not the
   loudness in the studio, thus the target of −23 LUFS in EBU R 128 is not a limit for these values.
+- **Levels in the screen *Audio*:** the deviation that the left and the right channel cause, before the de-emphasis.
+  The bar is the highest peak of the last second, and the RMS level is for the same second. These are not the levels
+  of the audio that a listener hears. The bars of *De-mod* in the screen *Monitor* show those, after the
+  de-emphasis.
 - **PSR:** the peak to short-term loudness ratio of AES Convention e-Brief 373. This is the sample peak of
   the two channels, with an instant rise and a decay of 0.5 dB/s, minus the short-term loudness (3 s).
   Negative values are 0. The program measures it after the de-emphasis.

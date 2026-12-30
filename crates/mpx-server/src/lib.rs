@@ -4,6 +4,7 @@
 //! sends the results to the display, which operates in a browser.
 
 mod audio;
+mod cpu;
 mod display;
 mod engine;
 mod flac;

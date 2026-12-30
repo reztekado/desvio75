@@ -376,39 +376,34 @@ export class Plot extends Surface {
 export class Waterfall extends Surface {
   constructor() {
     super();
-    this.range = [-100, 0];
     this.node.style.minHeight = "130px";
   }
 
   draw() {
     this.image = null;
-    this.context.fillStyle = color("surface");
-    this.context.fillRect(0, 0, this.width, this.height);
   }
 
-  /** Colors from the background to the lightest or darkest step of one hue. */
-  palette() {
-    const dark = document.documentElement.dataset.theme === "dark";
-    const steps = dark
-      ? ["#050807", "#0a3a19", "#0d6a29", "#12a53a", "#5fd47d", "#d6f7de"]
-      : ["#ffffff", "#cce3fd", "#6aabf1", "#257de0", "#1757ac", "#0e3d7e"];
-    const rgb = steps.map((s) => [1, 3, 5].map((n) => parseInt(s.slice(n, n + 2), 16)));
-    return Array.from({ length: 256 }, (_, n) => {
-      const position = (n / 255) * (rgb.length - 1);
-      const index = Math.min(rgb.length - 2, Math.floor(position));
-      const part = position - index;
-      return rgb[index].map((v, c) => v + part * (rgb[index + 1][c] - v));
-    });
+  /** The colors go from the noise to the highest level. The range changes slowly, thus lines at different
+   * times stay comparable. */
+  adaptRange(values) {
+    const sorted = values.filter(Number.isFinite).sort();
+    if (!sorted.length) return;
+    const noise = sorted[Math.floor(sorted.length / 10)];
+    const target = [noise, Math.max(sorted.at(-1), noise + 30)];
+    this.range = this.range?.map((old, n) => old + 0.05 * (target[n] - old)) ?? target;
   }
 
   add(values) {
     const left = Math.round(MARGIN.left * devicePixelRatio);
     const width = Math.round(this.plotPixels());
     if (!this.width || width <= 0) return;
+    this.adaptRange(values);
+    if (!this.range) return;
     const c = this.context;
     if (!this.image) {
       this.image = c.createImageData(width, 1);
-      this.colors = this.palette();
+      this.pixels = new Uint32Array(this.image.data.buffer);
+      this.colors = phosphorTable("scale");
     }
     const [min, max] = this.range;
     for (let x = 0; x < width; x++) {
@@ -417,11 +412,12 @@ export class Waterfall extends Surface {
       let value = -Infinity;
       // Outside the range of the receiver, there is no value.
       for (let n = start; n < end; n++) if (values[n] > value) value = values[n];
-      const level = Math.max(0, Math.min(255, Math.round(((value - min) / (max - min)) * 255)));
-      this.image.data.set([...this.colors[level], 255], 4 * x);
+      this.pixels[x] = this.colors[Math.max(0, Math.min(255, Math.round(((value - min) / (max - min)) * 255)))];
     }
     c.save();
     c.setTransform(1, 0, 0, 1, 0, 0);
+    // Low levels are transparent, thus the old picture must not stay below the new one.
+    c.globalCompositeOperation = "copy";
     c.drawImage(this.canvas, 0, 1);
     c.putImageData(this.image, left, 0);
     c.restore();
@@ -624,11 +620,14 @@ export class Afterglow extends Surface {
     c.lineWidth = 1;
     for (const { y, name } of [{ y: 0, name: "" }, ...this.limits]) {
       const position = Math.round(this.yOf(y)) + 0.5;
-      c.strokeStyle = color(name ? "muted" : "grid");
+      // The signal shows through the zero line, which is above its brightest part.
+      c.strokeStyle = color(name ? "muted" : "text");
+      c.globalAlpha = name ? 1 : 0.3;
       c.beginPath();
       c.moveTo(0, position);
       c.lineTo(this.width, position);
       c.stroke();
+      c.globalAlpha = 1;
       c.textBaseline = y > 0 ? "bottom" : "top";
       c.fillStyle = color("muted");
       c.fillText(name, this.width - 6, position + (y > 0 ? -2 : 3));

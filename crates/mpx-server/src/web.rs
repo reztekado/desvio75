@@ -249,6 +249,7 @@ impl Server {
                     result.map(|()| Exit::Stop)
                 }
                 () = stop => Ok(Exit::Stop),
+                never = crate::cpu::send_usage(&shared.messages) => match never {},
                 () = shared.restart.notified() => {
                     let previous = shared.previous.lock().await.take();
                     Ok(Exit::Restart { previous })
