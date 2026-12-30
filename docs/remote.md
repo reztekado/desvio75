@@ -53,7 +53,7 @@ The person cannot change the station, a setting or the signals of the diagrams, 
 the program. The program itself refuses these requests, not only the page. It also does not send the email addresses, the
 network addresses and the directories to this person. If there is an error, this person sees only a general text.
 
-`./desvio75 remote --no-view-password` removes the password. After a new start of the program, all persons must log in
+`./desvio75 remote --no-view-password` removes the password, also if the access is off. `--off` does not remove it. After a new start of the program, all persons must log in
 again.
 
 ## Protection
@@ -63,6 +63,7 @@ again.
   second one, then 2 minutes, 4 minutes and so on. The time doubles after each wrong password. The correct first
   password, a new start of the program, or one day without an attempt after the waiting time removes this. After the
   password for looking only, the wrong passwords before it still count.
+- After *Log out*, the other pages of the same session also close, after 5 s or less.
 - One address can have 50 connections or less. The program closes a connection that sends no request for 30 s.
 - The settings file has the key of the certificate and a hash value of the password, but not the password. Do not
   give this file to other persons.

@@ -58,6 +58,8 @@ const app = {
   history: [],
   /** One point for each minute of the last 24 hours. */
   longHistory: [],
+  /** Number of the last request for them. */
+  historyRequest: 0,
   devices: { dongles: [], sound_cards: [], audio_outputs: [] },
   screen: null, // Active screen.
   socket: null,
@@ -122,6 +124,7 @@ function connect() {
   socket.binaryType = "arraybuffer";
   socket.onopen = () => {
     showMessage(null);
+    app.screen?.loadHistory?.();
     subscribe();
     send({ command: "find_devices" });
   };
@@ -175,6 +178,10 @@ function receive(message) {
       if (!message.running && !message.is_finished) app.report = null;
       if (isFirst) startScreen();
       if (old?.frequency_mhz !== message.settings.frequency_mhz) showFrequency();
+      if (old && (old.frequency_mhz !== message.settings.frequency_mhz || old.source !== message.settings.source)) {
+        app.longHistory = [];
+        app.screen?.loadHistory?.();
+      }
       showMessage(message.error ?? (message.settings_error && `The program cannot store the settings. ${message.settings_error}`)
         ?? (isCancelled ? "The inspection stopped, because the measurements started again." : null));
       showHeader();
@@ -187,8 +194,8 @@ function receive(message) {
     case "history":
       timeline.add(() => addHistory(message), timeline.last);
       break;
-    case "long_history":
-      app.longHistory = message.full ? message.points : [...app.longHistory, ...message.points].slice(-24 * 60);
+    case "minute":
+      app.longHistory = [...app.longHistory.filter(({ time }) => time > message.point.time - 24 * 3600), message.point];
       app.screen?.history?.(app.history);
       break;
     case "condition":
@@ -693,6 +700,17 @@ function showHistory(plot, points, seconds, entries) {
   const dx = 1 / 60;
   plot.show(entries.map(([name, tone, key, scale]) => (
     { name, color: tone, xs, dx, x0: xs[0] ?? 0, y: historyColumns(visible, key, scale) })));
+}
+
+/** Gets the last 24 hours of the station. New minutes can come before the answer. */
+async function loadLongHistory() {
+  const request = ++app.historyRequest;
+  const answer = await fetch("/history").catch(() => null);
+  const points = answer?.ok ? await answer.json() : [];
+  if (request !== app.historyRequest || !points.length) return;
+  const last = points.at(-1).time;
+  app.longHistory = [...points, ...app.longHistory.filter(({ time }) => time > last)];
+  app.screen?.history?.(app.history);
 }
 
 /** Curves of the last hours, with the range of the values in each minute. The axis shows the local time. */
@@ -1423,6 +1441,8 @@ function statistics() {
     [loudness, [["Short-term", "series-1", "loudness"]]],
   ];
   const help = element("p", { className: "muted", textContent: "Each complete minute shows its range from the lowest to the highest value. A gap is a time without a signal or a measurement." });
+  const loadHistory = () => { if (seconds > LONGEST_SHORT_HISTORY) loadLongHistory(); };
+  loadHistory();
   const showAll = () => {
     const isLong = seconds > LONGEST_SHORT_HISTORY;
     help.hidden = !isLong;
@@ -1436,7 +1456,7 @@ function statistics() {
     node: element("div", { className: "screen" },
       element("div", { className: "toolbar" }, status, detail,
         control(button("Reset", () => send({ command: "reset" }))),
-        select("Time", historyTimes, seconds, (value) => { seconds = value; store.set("history", value); showAll(); })),
+        select("Time", historyTimes, seconds, (value) => { seconds = value; store.set("history", value); showAll(); loadHistory(); })),
       element("div", { className: "columns" },
         card(["Deviation of all samples ", element("small", { textContent: "ITU-R SM.1268-5" })], exceedance.node),
         card("Peak deviation, distribution", peaks.node)),
@@ -1470,6 +1490,7 @@ function statistics() {
       peaks.show([{ name: "Blocks", color: "series-1", columns: true, x0: 0, dx: inUnit(1e3), y: part, alarm: (x) => x > limit.x - inUnit(500) }]);
     },
     history: showAll,
+    loadHistory,
   };
 }
 

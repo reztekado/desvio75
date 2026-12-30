@@ -79,6 +79,12 @@ impl AlarmKind {
         }
     }
 
+    /// True if the end of the measurement also ends the alarm. For the other alarms, for example a wrong
+    /// station, a missing value is no sign of an improvement.
+    fn ends_without_decision(self) -> bool {
+        matches!(self, Self::Reflections | Self::PilotAm)
+    }
+
     fn default_rule(self) -> Rule {
         let (is_on, limit, seconds) = match self {
             Self::Receiver => (true, None, 0.0),
@@ -338,10 +344,14 @@ impl Watcher {
             if !rule.is_on || (no_signal.0 && kind != AlarmKind::NoSignal) {
                 continue;
             }
+            let key = key(station, kind);
             let Some((is_found, text)) = condition.find(kind, rule.limit.unwrap_or(0.0)) else {
+                if kind.ends_without_decision() && self.is_undecided(key, rule.seconds, seconds) {
+                    let text = "there is no decision now".to_owned();
+                    events.push(self.change(station, kind, false, text));
+                }
                 continue;
             };
-            let key = key(station, kind);
             let status = self.status.entry(key).or_default();
             if is_found == status.is_active {
                 status.changing = 0.0;
@@ -363,6 +373,17 @@ impl Watcher {
             }
         }
         events
+    }
+
+    /// Counts the time of an active alarm without a decision. True if this time is too long.
+    fn is_undecided(&mut self, key: (u64, AlarmKind), rule_seconds: f64, seconds: f64) -> bool {
+        /// After a change of the station, a decision needs some seconds.
+        const LONGEST_TIME: f64 = 60.0;
+        let Some(status) = self.status.get_mut(&key).filter(|status| status.is_active) else {
+            return false;
+        };
+        status.changing += seconds;
+        status.changing + 1e-6 >= rule_seconds.max(LONGEST_TIME)
     }
 
     /// Reports the condition of the receiver. `error` is the reason of a stop.
@@ -579,6 +600,33 @@ mod tests {
         for kind in [Reflections, PilotAm] {
             assert_eq!(found(kind, |r| r.carrier_to_noise = Some(30.0)), None);
         }
+    }
+
+    /// For example, the station changes to mono, or the signal becomes too weak for a decision.
+    #[test]
+    fn alarms_without_a_decision_end() {
+        let mut bad = report();
+        bad.pilot.am_percent = 12.0;
+        let mut mono = bad.clone();
+        mono.pilot.present = false;
+        let mut rules = RuleSet::default();
+        for (&kind, rule) in &mut rules.0 {
+            rule.is_on = kind == AlarmKind::PilotAm;
+        }
+        let mut watcher = Watcher::default();
+        let mut run = |report: &Report, seconds: usize| -> Vec<bool> {
+            (0..seconds)
+                .flat_map(|_| watcher.update(&rules, &station(89.1), &condition(report), 1.0))
+                .map(|event| event.is_start)
+                .collect()
+        };
+        assert_eq!(run(&bad, 40), [true]);
+        // A short time without a decision has no effect, also many times.
+        for _ in 0..5 {
+            assert!(run(&mono, 40).is_empty() && run(&bad, 1).is_empty());
+        }
+        assert_eq!(run(&mono, 100), [false]);
+        assert_eq!(run(&bad, 40), [true]);
     }
 
     #[test]

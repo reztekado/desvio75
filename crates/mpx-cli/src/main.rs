@@ -288,7 +288,7 @@ fn open_storage(path: PathBuf) -> Result<Storage, Error> {
 fn set_view_password(is_on: bool, path: PathBuf) -> Result<(), Error> {
     let mut storage = open_storage(path)?;
     let remote = &mut storage.contents.remote;
-    if !remote.settings.enabled {
+    if is_on && !remote.settings.enabled {
         return Err("the remote access is off. Switch it on first: desvio75 remote".into());
     }
     let password = is_on.then(read_password).transpose()?;
@@ -314,12 +314,19 @@ fn set_remote_access(enabled: bool, port: Option<u16>, path: PathBuf) -> Result<
     settings.port = port.unwrap_or(settings.port);
     let port = settings.port;
     remote.change(settings)?;
+    let has_view_password = remote.has_view_password();
     storage.save()?;
     storage.close()?;
     if enabled {
         println!("The remote access is on, with port {port}. Start the program: desvio75");
     } else {
         println!("The remote access is off.");
+    }
+    if has_view_password {
+        println!(
+            "The password for persons who can only look stays stored. To remove it: desvio75 remote \
+             --no-view-password"
+        );
     }
     Ok(())
 }

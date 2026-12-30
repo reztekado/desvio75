@@ -53,6 +53,9 @@ const LOGIN_PAGE: &str = include_str!("../assets/login.html");
 /// Files for a browser without a session.
 const PUBLIC_FILES: [&str; 4] = ["/style.css", "/login.js", "/icon.svg", "/login"];
 
+/// Time between two checks of the session of an open page.
+const SESSION_CHECK: Duration = Duration::from_secs(5);
+
 /// Longest time for a request without a session. It includes the check of the password.
 const PUBLIC_TIME: Duration = Duration::from_secs(30);
 
@@ -311,6 +314,7 @@ fn router(site: Site) -> Router {
         .route("/reports/{name}", get(report))
         .route("/guide/{name}", get(guide_page))
         .route("/logs/{name}", get(log))
+        .route("/history", get(history))
         .route("/recordings/{name}", get(recording))
         .route("/update/permit", post(permit_update))
         .route("/update", put(update));
@@ -428,6 +432,24 @@ async fn report(State(site): State<Site>, UrlPath(name): UrlPath<String>) -> Res
     match site.shared.reports.file(&name) {
         Some((content_type, data)) => attachment(&name, content_type, data),
         None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// The minutes of the last 24 hours. Only a page that shows them requests them.
+async fn history(State(site): State<Site>) -> Response {
+    const LONGEST_TIME: Duration = Duration::from_secs(10);
+    let (answer, mut text) = tokio::sync::mpsc::channel(1);
+    if site
+        .shared
+        .commands
+        .send(Command::LongHistory { answer })
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    match tokio::time::timeout(LONGEST_TIME, text.recv()).await {
+        Ok(Some(text)) => file("application/json", text),
+        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 
@@ -682,12 +704,16 @@ fn public_text(text: &str) -> String {
 async fn connect(
     State(site): State<Site>,
     Extension(role): Extension<Role>,
+    headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     const MAX_REQUEST: usize = 65_536;
+    // The page on this computer has no session.
+    let token = session(&headers).filter(|_| site.hosts.is_none());
+    let token = token.map(str::to_owned);
     upgrade
         .max_message_size(MAX_REQUEST)
-        .on_upgrade(move |socket| serve_display(socket, site.shared, role))
+        .on_upgrade(move |socket| serve_display(socket, site.shared, role, token))
 }
 
 /// Removes the display from the lists when the connection ends.
@@ -753,7 +779,15 @@ impl FrameFilter {
     }
 }
 
-async fn serve_display(mut socket: WebSocket, shared: Arc<Shared>, role: Role) {
+/// Operates until the page closes, or until the end of its session. `token` is the session, or `None` for
+/// the page on this computer.
+async fn serve_display(
+    mut socket: WebSocket,
+    shared: Arc<Shared>,
+    role: Role,
+    token: Option<String>,
+) {
+    let mut session_check = tokio::time::interval(SESSION_CHECK);
     let mut messages = shared.messages.subscribe();
     let client = Client::new(shared);
     let mut needs = Needs::default();
@@ -771,8 +805,18 @@ async fn serve_display(mut socket: WebSocket, shared: Arc<Shared>, role: Role) {
     let _ = socket
         .send(ws::Message::Text(text.to_string().into()))
         .await;
+    let has_session = |client: &Client| {
+        let access = &client.shared.access;
+        let token = token.as_deref();
+        token.is_none_or(|token| access.role(token) == Some(role))
+    };
     loop {
         tokio::select! {
+            _ = session_check.tick() => {
+                if !has_session(&client) {
+                    return;
+                }
+            }
             message = messages.recv() => {
                 let message = match message {
                     Ok(Message::Text(text)) if role == Role::View => {
@@ -802,6 +846,9 @@ async fn serve_display(mut socket: WebSocket, shared: Arc<Shared>, role: Role) {
                     Some(Ok(ws::Message::Close(_)) | Err(_)) | None => return,
                     Some(Ok(_)) => continue,
                 };
+                if !has_session(&client) {
+                    return;
+                }
                 if let Ok(request) = serde_json::from_str::<Subscribe>(&text) {
                     needs.clone_from(&request.subscribe);
                     filter = FrameFilter::new(request.curves_per_second);
