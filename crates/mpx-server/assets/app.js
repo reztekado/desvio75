@@ -938,7 +938,7 @@ function monitor() {
   };
   const levels = ["left", "right"].map((key) => ({ key, bar: levelBar(key === "left" ? "L" : "R") }));
   const loudness = tile("LUFS-S", "", "", "Short-term loudness of EBU R 128: 3 s, without a gate");
-  const psr = tile("PSR", "dB", "", "Peak to short-term loudness ratio");
+  const psr = tile("PSR", "", "", "Peak to short-term loudness ratio in dB");
 
   const margin = { left: 4, right: 32, top: 20, bottom: 4 };
   const decibels = () => ({ min: -90, max: 0, ticks: steps(-84, 0, 12), opposite: true });
