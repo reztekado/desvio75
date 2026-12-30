@@ -365,6 +365,9 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .loudness .levels { flex: 4; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .loudness .color-bar { flex: 1; min-height: 0; flex-direction: row-reverse; }
 .loudness .color-bar > span { width: 10px; }
+/* The browser draws the levels between two results, which come each 109 ms. */
+.loudness .amount { transition: clip-path 109ms linear; }
+.loudness .mark { transition: left 109ms linear; }
 .loudness .reading .value { font-size: clamp(14px, min(15cqh, 4.6cqw), 44px); }
 .bar-scale { position: relative; height: 24px; margin: 0 1px 0 17px; }
 .bar-scale span { position: absolute; transform: translateX(-50%); }
