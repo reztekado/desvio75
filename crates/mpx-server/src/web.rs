@@ -10,14 +10,14 @@ use crate::inspection::ReportFiles;
 use crate::log::LogDirectory;
 use crate::monitoring::Monitoring;
 use crate::recorder::{Recorder, RecordingDirectory};
-use crate::remote::{Access, Certificate, Peer, Refusal, Remote, TlsListener, bind};
+use crate::remote::{Access, Certificate, Peer, Refusal, Remote, Role, TlsListener, bind};
 use crate::storage::Storage;
 use crate::update::Program;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{self, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::extract::{ConnectInfo, Extension, Path as UrlPath, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -178,7 +178,7 @@ impl Server {
             address: listener.local_addr()?,
             listener,
             remote: remote_server,
-            access: Access::new(remote.password().cloned()),
+            access: remote.access(),
         })
     }
 
@@ -343,7 +343,8 @@ fn file(content_type: &'static str, content: impl IntoResponse) -> Response {
 /// A web page from the internet must not control the receiver. The browser sends the names of the
 /// page and of the server. On the port for this computer, the names must be those of this computer.
 /// On the other port, the two names must agree, and the browser needs a session.
-async fn check_access(State(site): State<Site>, request: Request, next: Next) -> Response {
+/// A session can permit only to look.
+async fn check_access(State(site): State<Site>, mut request: Request, next: Next) -> Response {
     let headers = request.headers();
     let path = request.uri().path();
     let is_permitted = match &site.hosts {
@@ -353,13 +354,22 @@ async fn check_access(State(site): State<Site>, request: Request, next: Next) ->
     if !is_permitted {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let is_open = site.hosts.is_some() || PUBLIC_FILES.contains(&path);
-    if is_open || session(headers).is_some_and(|token| site.shared.access.has_session(token)) {
-        next.run(request).await
-    } else if path == "/" {
-        file("text/html", LOGIN_PAGE)
+    let role = if site.hosts.is_some() {
+        Some(Role::Full)
     } else {
-        StatusCode::UNAUTHORIZED.into_response()
+        session(headers).and_then(|token| site.shared.access.role(token))
+    };
+    let is_public = PUBLIC_FILES.contains(&path);
+    let changes = request.method() != Method::GET && path != "/logout";
+    match role {
+        Some(Role::View) if changes && !is_public => StatusCode::FORBIDDEN.into_response(),
+        Some(role) => {
+            request.extensions_mut().insert(role);
+            next.run(request).await
+        }
+        None if is_public => next.run(request).await,
+        None if path == "/" => file("text/html", LOGIN_PAGE),
+        None => StatusCode::UNAUTHORIZED.into_response(),
     }
 }
 
@@ -496,6 +506,9 @@ fn refuse(refusal: Refusal) -> Response {
             let text = format!("After a wrong password, you must wait. Try again in {text}.");
             delayed(StatusCode::TOO_MANY_REQUESTS, wait, text)
         }
+        Refusal::OnlyView => {
+            (StatusCode::FORBIDDEN, "This password permits only to look.").into_response()
+        }
         Refusal::NoToken => (
             StatusCode::INTERNAL_SERVER_ERROR,
             "The system supplies no random numbers.",
@@ -620,11 +633,44 @@ async fn receive_file(body: Body, path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-async fn connect(State(site): State<Site>, upgrade: WebSocketUpgrade) -> Response {
+/// Parts of the condition that a person who can only look does not get: addresses, the names of the
+/// receivers of messages, and the directories of the computer.
+const PRIVATE_PARTS: [&str; 9] = [
+    "/settings_file",
+    "/settings_error",
+    "/settings/file",
+    "/reports_directory",
+    "/monitoring/directory",
+    "/monitoring/settings/notify",
+    "/recorder/directory",
+    "/remote",
+    "/uecp",
+];
+
+/// The text for a person who can only look.
+fn public_text(text: &str) -> String {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return String::new();
+    };
+    if value["type"] == "state" {
+        for part in PRIVATE_PARTS {
+            if let Some(part) = value.pointer_mut(part) {
+                part.take();
+            }
+        }
+    }
+    value.to_string()
+}
+
+async fn connect(
+    State(site): State<Site>,
+    Extension(role): Extension<Role>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
     const MAX_REQUEST: usize = 65_536;
     upgrade
         .max_message_size(MAX_REQUEST)
-        .on_upgrade(|socket| serve_display(socket, site.shared))
+        .on_upgrade(move |socket| serve_display(socket, site.shared, role))
 }
 
 /// Removes the display from the lists when the connection ends.
@@ -690,7 +736,7 @@ impl FrameFilter {
     }
 }
 
-async fn serve_display(mut socket: WebSocket, shared: Arc<Shared>) {
+async fn serve_display(mut socket: WebSocket, shared: Arc<Shared>, role: Role) {
     let mut messages = shared.messages.subscribe();
     let client = Client::new(shared);
     let mut needs = Needs::default();
@@ -704,10 +750,17 @@ async fn serve_display(mut socket: WebSocket, shared: Arc<Shared>) {
             .send(ws::Message::Text(text.to_string().into()))
             .await;
     }
+    let text = serde_json::json!({"type": "access", "can_change": role == Role::Full});
+    let _ = socket
+        .send(ws::Message::Text(text.to_string().into()))
+        .await;
     loop {
         tokio::select! {
             message = messages.recv() => {
                 let message = match message {
+                    Ok(Message::Text(text)) if role == Role::View => {
+                        ws::Message::Text(public_text(&text).into())
+                    }
                     Ok(Message::Text(text)) => ws::Message::Text((&*text).into()),
                     Ok(Message::Frame(frame))
                         if needs.streams.contains(&frame.stream)
@@ -736,6 +789,8 @@ async fn serve_display(mut socket: WebSocket, shared: Arc<Shared>) {
                     needs.clone_from(&request.subscribe);
                     filter = FrameFilter::new(request.curves_per_second);
                     client.subscribe(request.subscribe);
+                } else if role == Role::View {
+                    // The page does not send commands with this role.
                 } else if let Ok(command) = serde_json::from_str::<Command>(&text) {
                     if client.shared.commands.send(command).is_err() {
                         return;

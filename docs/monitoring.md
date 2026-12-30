@@ -41,6 +41,15 @@ During the alarm *No signal*, the program does not check the other rules of the 
 
 All events are in the file `desvio75-logs/alarms.csv`.
 
+Two alarms are off until you switch them on, because their values depend on your antenna and on the station:
+
+- **Reflections (multipath):** the location is not suitable as in ITU-R SM.1268, and the AM depth is above the limit.
+  Look at the usual value of your location in the screen *Receiver*, and select a higher limit.
+- **Pilot AM is high:** see [Measurements](measurements.md). Look at the usual value of the station in the screen
+  *Overview*, and select a higher limit.
+
+With a C/N below 35 dB, the program does not check these two alarms, because noise has the same effect.
+
 ### Email
 
 The program collects alarms for 5 s, and sends one email in a minute or less. After an error, it tries
@@ -71,6 +80,6 @@ Net-SNMP tree for private tests. The program does not answer SNMP requests.
 | `1.3.6.1.4.1.8072.9999.9999.75.1.4.0` | Text |
 
 Numbers of the alarms: 1 receiver, 2 no signal, 3 input level, 4 peak deviation, 5 MPX power, 6 pilot,
-7 RDS, 8 wrong station, 9 silence, 10 one audio channel.
+7 RDS, 8 wrong station, 9 silence, 10 one audio channel, 11 reflections, 12 pilot AM.
 
 SNMP 2c and syslog have no encryption. Use them only in your own network or through a VPN.

@@ -56,6 +56,8 @@ impl Default for RemoteSettings {
 pub struct Remote {
     pub settings: RemoteSettings,
     password: Option<PasswordHash>,
+    /// Password for persons who can only look.
+    view_password: Option<PasswordHash>,
     /// Certificate that the program made.
     identity: Option<Identity>,
 }
@@ -79,6 +81,7 @@ pub struct PasswordHash {
 pub struct RemoteStatus<'a> {
     settings: &'a RemoteSettings,
     has_password: bool,
+    has_view_password: bool,
 }
 
 /// The certificate, ready to use.
@@ -155,19 +158,40 @@ impl Remote {
         RemoteStatus {
             settings: &self.settings,
             has_password: self.password.is_some(),
+            has_view_password: self.view_password.is_some(),
         }
     }
 
-    pub fn password(&self) -> Option<&PasswordHash> {
-        self.password.as_ref()
+    pub fn access(&self) -> Access {
+        Access::new(self.password.clone(), self.view_password.clone())
+    }
+
+    /// Makes the stored value of a new password. `other` is the password for the other role.
+    fn new_password(
+        password: &str,
+        other: Option<&PasswordHash>,
+    ) -> Result<Option<PasswordHash>, Error> {
+        if password.is_empty() {
+            return Err("the password is empty".into());
+        }
+        if other.is_some_and(|other| other.matches(password)) {
+            return Err("the two passwords for the access must be different".into());
+        }
+        PasswordHash::new(password).map(Some)
+    }
+
+    /// Stores the password for persons who can only look. `None` removes it.
+    pub fn set_view_password(&mut self, password: Option<&str>) -> Result<(), Error> {
+        self.view_password = match password {
+            Some(password) => Self::new_password(password, self.password.as_ref())?,
+            None => None,
+        };
+        Ok(())
     }
 
     /// Stores the password, and makes a certificate if there is none.
     pub fn set_password(&mut self, password: &str) -> Result<(), Error> {
-        if password.is_empty() {
-            return Err("the password is empty".into());
-        }
-        self.password = Some(PasswordHash::new(password)?);
+        self.password = Self::new_password(password, self.view_password.as_ref())?;
         if self.identity.is_none() {
             let names = ["localhost".to_owned()];
             let made = rcgen::generate_simple_self_signed(names)?;
@@ -290,6 +314,8 @@ pub enum Refusal {
     WrongPassword(Duration),
     /// The address must still wait for this time.
     Wait(Duration),
+    /// The password permits only to look.
+    OnlyView,
     /// The system cannot make a secret number.
     NoToken,
 }
@@ -344,10 +370,21 @@ impl Attempts {
     }
 }
 
+/// Rights of a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Can use all functions.
+    Full,
+    /// Can only look.
+    View,
+}
+
 /// Decides who has access.
 pub struct Access {
     password: Option<PasswordHash>,
+    view_password: Option<PasswordHash>,
     sessions: Tokens,
+    view_sessions: Tokens,
     /// Each one permits one update.
     updates: Tokens,
     attempts: Mutex<Attempts>,
@@ -359,10 +396,12 @@ impl Access {
     pub const SESSION: Duration = Duration::from_secs(7 * 86_400);
     const UPDATE: Duration = Duration::from_secs(300);
 
-    pub fn new(password: Option<PasswordHash>) -> Self {
+    fn new(password: Option<PasswordHash>, view_password: Option<PasswordHash>) -> Self {
         Self {
             password,
+            view_password,
             sessions: Tokens::new(Self::SESSION),
+            view_sessions: Tokens::new(Self::SESSION),
             updates: Tokens::new(Self::UPDATE),
             attempts: Mutex::default(),
             checking: Semaphore::new(1),
@@ -373,33 +412,49 @@ impl Access {
         self.attempts.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    async fn check(&self, address: IpAddr, password: String) -> Result<(), Refusal> {
-        let hash = self.password.clone().ok_or(Refusal::NoPassword)?;
+    async fn check(&self, address: IpAddr, password: String) -> Result<Role, Refusal> {
+        let full = self.password.clone().ok_or(Refusal::NoPassword)?;
+        let view = self.view_password.clone();
         let wait = self
             .attempts()
             .register(address, Instant::now())
             .map_err(Refusal::Wait)?;
         let _permit = self.checking.acquire().await;
-        let is_correct = tokio::task::spawn_blocking(move || hash.matches(&password)).await;
-        if !is_correct.unwrap_or(false) {
-            return Err(Refusal::WrongPassword(wait));
-        }
+        let role = tokio::task::spawn_blocking(move || {
+            if full.matches(&password) {
+                Some(Role::Full)
+            } else {
+                let is_correct = view.is_some_and(|view| view.matches(&password));
+                is_correct.then_some(Role::View)
+            }
+        });
+        let role = role.await.ok().flatten();
+        let role = role.ok_or(Refusal::WrongPassword(wait))?;
         self.attempts().forget(address);
-        Ok(())
+        Ok(role)
     }
 
     /// Gives the secret number of a new session.
     pub async fn log_in(&self, address: IpAddr, password: String) -> Result<String, Refusal> {
-        self.check(address, password).await?;
-        self.sessions.create().map_err(|_| Refusal::NoToken)
+        let sessions = match self.check(address, password).await? {
+            Role::Full => &self.sessions,
+            Role::View => &self.view_sessions,
+        };
+        sessions.create().map_err(|_| Refusal::NoToken)
     }
 
-    pub fn has_session(&self, token: &str) -> bool {
-        self.sessions.is_valid(token)
+    /// Rights of a session. `None` if it is not valid.
+    pub fn role(&self, token: &str) -> Option<Role> {
+        if self.sessions.is_valid(token) {
+            Some(Role::Full)
+        } else {
+            self.view_sessions.is_valid(token).then_some(Role::View)
+        }
     }
 
     pub fn log_out(&self, token: &str) {
         self.sessions.take(token);
+        self.view_sessions.take(token);
     }
 
     /// Gives a secret number that permits one update.
@@ -408,8 +463,10 @@ impl Access {
         address: IpAddr,
         password: String,
     ) -> Result<String, Refusal> {
-        self.check(address, password).await?;
-        self.updates.create().map_err(|_| Refusal::NoToken)
+        match self.check(address, password).await? {
+            Role::Full => self.updates.create().map_err(|_| Refusal::NoToken),
+            Role::View => Err(Refusal::OnlyView),
+        }
     }
 
     pub fn take_update_permit(&self, token: &str) -> bool {
@@ -628,15 +685,15 @@ mod tests {
 
     #[tokio::test]
     async fn sessions_need_the_correct_password() {
-        let access = Access::new(remote().password);
+        let access = remote().access();
         let [good, bad]: [IpAddr; 2] = ["192.0.2.1", "192.0.2.2"].map(|a| a.parse().unwrap());
         let token = access.log_in(good, PASSWORD.to_owned()).await.unwrap();
-        assert!(access.has_session(&token));
+        assert_eq!(access.role(&token), Some(Role::Full));
         // A session is no permission for an update.
         assert!(!access.take_update_permit(&token));
-        assert!(!access.has_session("0"));
+        assert_eq!(access.role("0"), None);
         access.log_out(&token);
-        assert!(!access.has_session(&token));
+        assert_eq!(access.role(&token), None);
 
         let result = access.log_in(bad, "wrong".to_owned()).await;
         assert_eq!(result, Err(Refusal::WrongPassword(Attempts::FIRST_WAIT)));
@@ -647,6 +704,29 @@ mod tests {
         let permit = permit.unwrap();
         assert!(access.take_update_permit(&permit));
         assert!(!access.take_update_permit(&permit), "it is valid one time");
+    }
+
+    #[tokio::test]
+    async fn view_password_has_fewer_rights() {
+        const VIEW: &str = "only look";
+        let mut remote = remote();
+        assert!(remote.set_view_password(Some(PASSWORD)).is_err());
+        assert!(remote.set_view_password(Some("")).is_err());
+        remote.set_view_password(Some(VIEW)).unwrap();
+        assert!(remote.set_password(VIEW).is_err());
+        let access = remote.access();
+        let address: IpAddr = "192.0.2.1".parse().unwrap();
+        let view = access.log_in(address, VIEW.to_owned()).await.unwrap();
+        let full = access.log_in(address, PASSWORD.to_owned()).await.unwrap();
+        assert_eq!(access.role(&view), Some(Role::View));
+        assert_eq!(access.role(&full), Some(Role::Full));
+        let permit = access.permit_update(address, VIEW.to_owned()).await;
+        assert_eq!(permit, Err(Refusal::OnlyView));
+        access.log_out(&view);
+        assert_eq!(access.role(&view), None);
+        remote.set_view_password(None).unwrap();
+        let result = remote.access().log_in(address, VIEW.to_owned()).await;
+        assert!(matches!(result, Err(Refusal::WrongPassword(_))));
     }
 
     #[test]

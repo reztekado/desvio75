@@ -356,6 +356,48 @@ fn connect_tls(port: u16, remote: &Remote) -> StreamOwned<ClientConnection, TcpS
     StreamOwned::new(client, stream)
 }
 
+/// Sends one request to the port for other computers, and gives the answer.
+fn request(port: u16, remote: &Remote, line: &str, headers: &str, body: &str) -> String {
+    let mut stream = connect_tls(port, remote);
+    let length = body.len();
+    write!(
+        stream,
+        "{line} HTTP/1.1\r\nHost: localhost:{port}\r\n{headers}Content-Length: {length}\r\n\
+         Connection: close\r\n\r\n{body}"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    // Some servers close the connection without the last message of the encryption.
+    let _ = stream.read_to_string(&mut answer);
+    answer
+}
+
+fn assert_status(answer: &str, status: u16) {
+    assert!(
+        answer.starts_with(&format!("HTTP/1.1 {status} ")),
+        "{answer}"
+    );
+}
+
+/// Connects the page of a session with the program.
+fn open_remote(
+    port: u16,
+    remote: &Remote,
+    cookie: &str,
+) -> WebSocket<StreamOwned<ClientConnection, TcpStream>> {
+    let mut upgrade = format!("wss://localhost:{port}/ws")
+        .into_client_request()
+        .unwrap();
+    let origin = format!("https://localhost:{port}");
+    let headers = upgrade.headers_mut();
+    headers.insert("Origin", origin.parse().unwrap());
+    headers.insert("Cookie", cookie.parse().unwrap());
+    tungstenite::client(upgrade, connect_tls(port, remote))
+        .ok()
+        .unwrap()
+        .0
+}
+
 /// The password protects the access from other computers, and the audio has the time of the readings.
 #[test]
 fn other_computers_need_the_password() {
@@ -369,26 +411,9 @@ fn other_computers_need_the_password() {
     });
     let port = server.remote_port.unwrap();
     let origin = format!("https://localhost:{port}");
-    let request = |line: &str, headers: &str, body: &str| {
-        let mut stream = connect_tls(port, &remote);
-        let length = body.len();
-        write!(
-            stream,
-            "{line} HTTP/1.1\r\nHost: localhost:{port}\r\n{headers}Content-Length: {length}\r\n\
-             Connection: close\r\n\r\n{body}"
-        )
-        .unwrap();
-        let mut answer = String::new();
-        // Some servers close the connection without the last message of the encryption.
-        let _ = stream.read_to_string(&mut answer);
-        answer
-    };
-    let has_status = |answer: &str, status: u16| {
-        assert!(
-            answer.starts_with(&format!("HTTP/1.1 {status} ")),
-            "{answer}"
-        );
-    };
+    let request =
+        |line: &str, headers: &str, body: &str| request(port, &remote, line, headers, body);
+    let has_status = assert_status;
 
     assert!(request("GET /", "", "").contains("/login.js"));
     for path in ["/app.js", "/instance", "/ws"] {
@@ -410,18 +435,7 @@ fn other_computers_need_the_password() {
     let headers = format!("Cookie: {cookie}\r\n");
     assert!(request("GET /", &headers, "").contains("/app.js"));
 
-    let mut upgrade = format!("wss://localhost:{port}/ws")
-        .into_client_request()
-        .unwrap();
-    upgrade
-        .headers_mut()
-        .insert("Origin", origin.parse().unwrap());
-    upgrade
-        .headers_mut()
-        .insert("Cookie", cookie.parse().unwrap());
-    let (mut socket, _) = tungstenite::client(upgrade, connect_tls(port, &remote))
-        .ok()
-        .unwrap();
+    let mut socket = open_remote(port, &remote, cookie);
     let state = wait(&mut socket, |m| json(m, "state"));
     assert_eq!(state["remote"]["has_password"], true);
     assert!(!state.to_string().contains("PRIVATE"));
@@ -451,6 +465,63 @@ fn other_computers_need_the_password() {
     has_status(&answer, 401);
     assert!(answer.contains("retry-after: 30\r\n"), "{answer}");
     has_status(&login(PASSWORD, ""), 429);
+}
+
+/// The second password permits only to look. The server refuses all changes.
+#[test]
+fn view_password_permits_no_changes() {
+    let mut remote = Remote::default();
+    remote.set_password("all functions").unwrap();
+    remote.set_view_password(Some("only look")).unwrap();
+    remote.settings.enabled = true;
+    remote.settings.port = 0;
+    let server = TestServer::start_with("view", |storage| {
+        storage.contents.remote = remote.clone();
+        let notify = &mut storage.contents.monitoring.settings.notify;
+        notify.email.to = "private@example.com".to_owned();
+    });
+    let port = server.remote_port.unwrap();
+    let log_in = |password: &str| {
+        let body = serde_json::json!({ "password": password }).to_string();
+        let answer = request(port, &remote, "POST /login", "", &body);
+        let (_, cookie) = answer.split_once("set-cookie: ").unwrap();
+        cookie.split(';').next().unwrap().to_owned()
+    };
+    let (full, view) = (log_in("all functions"), log_in("only look"));
+    let headers = format!("Cookie: {view}\r\n");
+    for (line, status) in [
+        ("GET /", 200),
+        ("GET /reports/no.pdf", 404),
+        ("POST /restart", 403),
+        ("POST /update/permit", 403),
+        ("PUT /update", 403),
+    ] {
+        assert_status(&request(port, &remote, line, &headers, "{}"), status);
+    }
+
+    let mut viewer = open_remote(port, &remote, &view);
+    let access = wait(&mut viewer, |m| json(m, "access"));
+    assert_eq!(access["can_change"], false);
+    let state = wait(&mut viewer, |m| json(m, "state"));
+    assert_eq!(state["running"], false);
+    assert!(!state.to_string().contains("private@example.com"));
+    assert!(state["remote"].is_null() && state["settings_file"].is_null());
+
+    let mut user = open_remote(port, &remote, &full);
+    let access = wait(&mut user, |m| json(m, "access"));
+    assert_eq!(access["can_change"], true);
+    let state = wait(&mut user, |m| json(m, "state"));
+    assert!(state.to_string().contains("private@example.com"));
+
+    // The command of the viewer has no effect, and that of the user has one. The viewer sees it.
+    viewer.send(Message::text(START)).unwrap();
+    thread::sleep(Duration::from_millis(500));
+    user.send(Message::text(r#"{"command": "refresh"}"#))
+        .unwrap();
+    let state = wait(&mut user, |m| json(m, "state"));
+    assert_eq!(state["running"], false);
+    user.send(Message::text(START)).unwrap();
+    wait(&mut viewer, |m| json(m, "report"));
 }
 
 /// A file comes to its end, and the last results stay.

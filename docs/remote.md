@@ -34,6 +34,28 @@ start the program again.
 `./desvio75 remote --port 443` uses a different port, `./desvio75 remote` changes the password, and
 `./desvio75 remote --off` switches off the access.
 
+## Password for looking only
+
+A second password lets other persons see the measurements and listen, but not change something. Stop the program, and
+type:
+
+```bash
+./desvio75 remote --view-password
+```
+
+The login page is the same: the password selects the rights. A person with this password can:
+
+- see the measurements, graphs, alarms and reports, and download reports, logs and recordings
+- listen in the browser, with an own volume
+- select the screen, the theme and the unit. These selections stay in that browser
+
+The person cannot change the station, a setting or the signals of the diagrams, and cannot start, stop, restart or update
+the program. The program itself refuses these requests, not only the page. It also does not send the email addresses, the
+network addresses and the directories to this person.
+
+`./desvio75 remote --no-view-password` removes the password. After a new start of the program, all persons must log in
+again.
+
 ## Protection
 
 - The connection uses TLS 1.3. All data go through one port.
@@ -42,7 +64,7 @@ start the program again.
   new start of the program, or one day without an attempt after the waiting time removes this.
 - The settings file has the key of the certificate and a hash value of the password, but not the password. Do not
   give this file to other persons.
-- A person with the password can use all functions, and can also replace the program. The password can have
+- A person with the first password can use all functions, and can also replace the program. The password can have
   any length, but a short one is easy to guess. Use a long password if the port is open to the internet, and use it
   nowhere else.
 - The page on the same computer (port 8073) needs no password, but an update always needs it.

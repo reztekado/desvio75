@@ -42,7 +42,10 @@
   --critical-text: #ff6b62;
 }
 * { box-sizing: border-box; margin: 0; }
-[hidden] { display: none !important; }
+[hidden], .not-permitted { display: none !important; }
+/* The password permits only to look. */
+[data-access="view"] :is(#run, #favorite, #favorites, #audio-channels, #audio-low-pass, label:has(> #audio-full-scale)) { display: none; }
+:root:not([data-access="view"]) #log-out { display: none; }
 body {
   background: var(--page);
   color: var(--text);

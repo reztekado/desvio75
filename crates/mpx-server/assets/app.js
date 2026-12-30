@@ -23,10 +23,12 @@ const PROGRAM_TYPES = [
 const RT_PLUS = { 1: "Title", 2: "Album", 4: "Artist", 9: "Band", 31: "Station (short)", 32: "Station" };
 
 const byId = (id) => document.getElementById(id);
-/** Data of this page. The program keeps them in its settings file. */
+/** Data of this page. The program keeps them in its settings file. With the password for looking only, a change stays
+ *  in this browser. */
 const store = {
-  get: (key, value) => app.state?.preferences[key] ?? value,
+  get: (key, value) => (app.canChange ? null : local.get(`view-${key}`, null)) ?? app.state?.preferences[key] ?? value,
   set: (key, value) => {
+    if (!app.canChange) { local.set(`view-${key}`, value); return; }
     if (app.state) app.state.preferences[key] = value;
     send({ command: "prefer", key, value });
   },
@@ -49,6 +51,8 @@ const app = {
   /** Number of the running program. */
   instance: null,
   fingerprint: null,
+  /** False if the password permits only to look. */
+  canChange: true,
   state: null, // Condition of the program.
   report: null, // Last results.
   history: [],
@@ -93,7 +97,14 @@ const duration = (seconds) => {
 
 // ---------- Connection ----------
 
+/** Hides a control that changes the program, if the password permits only to look. */
+function control(node) {
+  node.classList.toggle("not-permitted", !app.canChange);
+  return node;
+}
+
 function send(request) {
+  if (request.command && !app.canChange) return;
   if (app.socket?.readyState === WebSocket.OPEN) app.socket.send(JSON.stringify(request));
 }
 
@@ -136,6 +147,11 @@ async function checkProgram() {
 
 function receive(message) {
   if (message.type === "certificate") app.fingerprint = message.fingerprint;
+  if (message.type === "access") {
+    app.canChange = message.can_change;
+    document.documentElement.dataset.access = message.can_change ? "full" : "view";
+    byId("frequency").readOnly = !message.can_change;
+  }
   // The state has the settings that all other messages need.
   if (!app.state && message.type !== "state") return;
   switch (message.type) {
@@ -153,7 +169,7 @@ function receive(message) {
       }
       app.state = message;
       app.requested = null;
-      player.setVolume(message.settings.audio.volume);
+      player.setVolume(volume());
       if (!message.running && !message.is_finished) app.report = null;
       if (isFirst) startScreen();
       if (old?.frequency_mhz !== message.settings.frequency_mhz) showFrequency();
@@ -224,7 +240,7 @@ function curves(values) {
 }
 
 function changeSettings(changes) {
-  if (!app.state) return;
+  if (!app.state || !app.canChange) return;
   // A second change can come before the answer to the first one. It must include the first one.
   app.requested = { ...(app.requested ?? app.state.settings), ...changes };
   send({ command: "settings", settings: app.requested });
@@ -271,7 +287,7 @@ function showScopeOptions() {
     row("Colors", choice("scope-colors", Object.entries(PHOSPHOR_COLORS), options.colors, (colors) => change({ colors })), "The color scale shows rare values in blue and frequent ones in red."),
     row("Brightness", slider("scope-brightness", [0.25, 0.35, 0.5, 0.7, 1, 1.4, 2, 3, 4, 6], options.brightness, (value) => `× ${value}`, (brightness) => change({ brightness })), "A higher value makes fast parts of the signal visible."),
     row("Glow", slider("scope-glow", [0, 0.25, 0.5, 0.75, 1], options.glow, (value) => (value ? `${100 * value}%` : "Off"), (glow) => change({ glow })), "Light around the beam, as on a glass screen. Off gives the sharpest picture."),
-    row("Points", choice("scope-resolution", [["coarse", "320 × 112"], ["normal", "640 × 224"], ["fine", "960 × 336"]], view.scope_resolution, (scope_resolution) => changeView({ scope_resolution })), "For all browsers. With 10 pictures in a second, each oscilloscope needs 0.4, 1.4 or 3.2 MB/s."));
+    control(row("Points", choice("scope-resolution", [["coarse", "320 × 112"], ["normal", "640 × 224"], ["fine", "960 × 336"]], view.scope_resolution, (scope_resolution) => changeView({ scope_resolution })), "For all browsers. With 10 pictures in a second, each oscilloscope needs 0.4, 1.4 or 3.2 MB/s.")));
   const update = () => { phosphorOnly.hidden = scopeOptions().style !== "phosphor"; };
   const dialog = element("dialog", { className: "card options" },
     element("h2", { textContent: "Oscilloscope display" }),
@@ -292,7 +308,7 @@ const curvesKey = ({ session, running, view }) => JSON.stringify([session, runni
 
 /** Time of all oscilloscopes. */
 const scopeTime = (view, label) => {
-  const node = select(label, [0.2, 0.5, 1, 2, 5, 10, 20, 50, 100].map((ms) => [ms, `${ms} ms`]), view.scope_ms, (scope_ms) => changeView({ scope_ms }));
+  const node = viewSelect(label, [0.2, 0.5, 1, 2, 5, 10, 20, 50, 100].map((ms) => [ms, `${ms} ms`]), view.scope_ms, (scope_ms) => changeView({ scope_ms }));
   node.title = "Time of all oscilloscopes";
   return node;
 };
@@ -335,9 +351,10 @@ function showHeader() {
     byId("audio-low-pass").value = String(state.settings.audio.low_pass_khz);
     const scale = byId("audio-full-scale");
     if (document.activeElement !== scale || scale.value === "") scale.value = state.settings.audio.full_scale_khz;
-    if (!byId("volume").matches(":active")) byId("volume").value = state.settings.audio.volume;
+    if (!byId("volume").matches(":active")) byId("volume").value = volume();
   }
   byId("status").textContent = !state ? "" : [
+    !app.canChange && "View only",
     isStopped && "Stopped",
     player.isOn && bufferText(),
     { rtl_sdr: "RTL-SDR", simulator: "Simulator", sound_card: "Sound card", file: "File" }[state.settings.source],
@@ -362,6 +379,11 @@ const audioOutput = () => {
   return AUDIO_OUTPUTS.some(([value]) => value === stored) ? stored : "opus_128";
 };
 const bufferText = () => (player.status?.isPlaying ? `Buffer ${number(player.status.waiting)} s` : `Buffer ${number(player.status?.waiting ?? 0)} of ${number(player.target)} s`);
+
+async function logOut() {
+  await fetch("/logout", { method: "POST" });
+  location.reload();
+}
 
 /** Starts or stops the audio in this browser. */
 async function playHere(format) {
@@ -396,6 +418,9 @@ function startAudioOutput() {
 
 const AUDIO_CHANNELS = [["stereo", "L | R"], ["swapped", "R | L"], ["sum", "M | M"], ["difference", "S | S"], ["phase_test", "T | T"], ["left", "L | L"], ["right", "R | R"]];
 const AUDIO_LOW_PASS = [...[15, 16, 17, 17.5, 18, 20].map((khz) => [khz, `${khz} kHz`]), [null, "Off"]];
+
+/** With the password for looking only, each browser has its own volume. */
+const volume = () => (app.canChange ? null : store.get("volume")) ?? app.state.settings.audio.volume;
 
 function changeAudio(changes) {
   if (!app.state) return;
@@ -470,7 +495,13 @@ function startHeader() {
     if (target.value) changeAudio({ full_scale_khz: Number(target.value) });
     else showHeader();
   };
-  byId("volume").oninput = ({ target }) => changeAudio({ volume: Number(target.value) });
+  byId("volume").oninput = ({ target }) => {
+    const value = Number(target.value);
+    if (app.canChange) { changeAudio({ volume: value }); return; }
+    store.set("volume", value);
+    player.setVolume(value);
+  };
+  byId("log-out").onclick = logOut;
   byId("unit").onchange = ({ target }) => {
     store.set("unit", target.value);
     openScreen(app.screenName);
@@ -496,6 +527,13 @@ function select(label, options, value, onchange) {
     element("option", { value: String(id), textContent: name, selected: id === value })));
   node.onchange = () => onchange(options[node.selectedIndex][0]);
   return element("label", {}, label, node);
+}
+
+/** Selection of a signal or a time, which is the same in all browsers. */
+function viewSelect(label, options, value, onchange) {
+  const node = select(label, options, value, onchange);
+  node.lastChild.disabled = !app.canChange;
+  return node;
 }
 
 const legend = (...entries) => element("div", { className: "legend" }, ...entries.map(([name, tone]) => {
@@ -634,6 +672,8 @@ const [GOOD_NOISE, USABLE_NOISE] = [40, 20];
 const noiseState = (db) => (db === null ? "" : db >= GOOD_NOISE ? "good" : db >= USABLE_NOISE ? "warning" : "critical");
 /** Peak at the converter in dBFS. Above it, the samples are at the limit. */
 const OVERLOAD = -0.1;
+/** Highest normal AM of the pilot in percent, as in the screen Condition. */
+const HIGH_PILOT_AM = 3;
 const within = (ok, good, bad) => (ok ? ["good", good] : ["warning", bad]);
 const historyColumns = (points, key, scale = 1) =>
   points.map((point) => (point[key] === null ? NaN : point[key] * scale));
@@ -668,6 +708,7 @@ function overview() {
     power: new Meter({ name: "MPX power (60 s)", unit: "dBr", min: -12, max: 12, limit: 0, decimals: 2 }),
     pilot: subcarrierMeter("Pilot level", 6e3, 7.5e3),
     rds: subcarrierMeter("RDS level", 1e3, 7.5e3),
+    pilotAm: new Meter({ name: "Pilot AM", unit: "%", min: 0, max: 20, zones: [[0, HIGH_PILOT_AM]], decimals: 2, scale: `Below ${HIGH_PILOT_AM}% is normal. Clipping of the MPX signal and reflections increase it` }),
     subcarrier: new Meter({ name: "38 kHz phase", unit: "°", min: -15, max: 15, zones: [[-3, 3]], needle: true, decimals: 1, scale: "Correct: 0° ± 3°" }),
     phase: new Meter({ name: "RDS phase", unit: "°", min: -45, max: 135, zones: [[-10, 10], [80, 100]], needle: true, decimals: 1, scale: "Correct: 0° or 90°, ± 10°" }),
     level: new Meter({ name: "Input level", unit: "dBFS", min: -60, max: 0, decimals: 1, scale: "0 dBFS is the converter limit" }),
@@ -706,7 +747,6 @@ function overview() {
     ])],
     ["Subcarriers", new Values([
       ["Pilot frequency", (r) => r.pilot.present && `${number(r.pilot.frequency, 3)} Hz`],
-      ["Pilot AM", (r) => r.pilot.present && `${number(r.pilot.am_percent, 2)}%`],
       ["RDS S/N", (r) => `${number(r.rds.snr_db)} dB`],
       ["RDS phase", rdsPhaseText],
       ["RDS lock to the pilot", (r) => yesNo(r.rds.locked)],
@@ -724,10 +764,10 @@ function overview() {
   return {
     node: element("div", { className: "screen" },
       element("div", { className: "toolbar" }, toggle,
-        button("Reset", () => send({ command: "reset" }), "Starts the maximum values and statistics again"), summary),
+        control(button("Reset", () => send({ command: "reset" }), "Starts the maximum values and statistics again")), summary),
       element("div", { className: "columns" },
         card("Modulation", meters.deviation.node, meters.power.node),
-        card("Subcarriers", meters.pilot.node, meters.rds.node),
+        card("Subcarriers", meters.pilot.node, meters.pilotAm.node, meters.rds.node),
         card("Phase and level", meters.subcarrier.node, meters.phase.node, meters.level.node, meters.dbuv.node)),
       details,
       element("div", { className: "columns" },
@@ -748,6 +788,10 @@ function overview() {
       meters.power.show(p.sixty_seconds, p.window_seconds < 60 ? ["", `Only ${p.window_seconds} s available`]
         : powerState === "inside" ? ["good", "Below the limit"] : powerState === "outside" ? ["warning", "Above the limit"] : LIMIT_STATES[powerState]);
       meters.pilot.show(pilot.present ? inUnit(pilot.deviation) : null, LIMIT_STATES[limitState(r, pilot.deviation, 6e3, 7.5e3, LEVEL_UNCERTAINTY)]);
+      // The filters need the first second. Noise and reflections also increase the value.
+      const isNoisy = r.carrier_to_noise !== null && r.carrier_to_noise < 35;
+      meters.pilotAm.show(known && pilot.present ? pilot.am_percent : null, within(pilot.am_percent <= HIGH_PILOT_AM, "Normal",
+        isNoisy ? "High, there is noise" : reflection?.suitable === false ? "High, there are reflections" : "High, clipping is probable"));
       meters.rds.show(rds.status === "none" ? null : inUnit(rds.deviation),
         rds.status === "weak" ? ["warning", "Weak, not accurate"] : LIMIT_STATES[limitState(r, rds.deviation, 1e3, 7.5e3, LEVEL_UNCERTAINTY)]);
       meters.subcarrier.show(stereo.subcarrier_phase, within(Math.abs(stereo.subcarrier_phase) <= 3, "Correct", "Out of range"));
@@ -1031,11 +1075,11 @@ function monitor() {
       shown = { session, key: curvesKey(state) };
       if (isSame) return;
       multiplex.isMpx = view.spectrum_signal === "mpx";
-      names.spectrum.replaceChildren(select("Spectrum", SIGNALS, view.spectrum_signal, (spectrum_signal) => { traces.multiplex.reset(); changeView({ spectrum_signal }); }));
-      names.scope.replaceChildren(select("Oscilloscope", SIGNALS, view.scope_signal, (scope_signal) => changeView({ scope_signal })), scopeTime(view, ""), button("⚙", showScopeOptions, "Options of the oscilloscope display"));
-      names.quadrature.replaceChildren(select("Oscilloscope 2", SIGNALS, view.second_scope_signal, (second_scope_signal) => changeView({ second_scope_signal })));
+      names.spectrum.replaceChildren(viewSelect("Spectrum", SIGNALS, view.spectrum_signal, (spectrum_signal) => { traces.multiplex.reset(); changeView({ spectrum_signal }); }));
+      names.scope.replaceChildren(viewSelect("Oscilloscope", SIGNALS, view.scope_signal, (scope_signal) => changeView({ scope_signal })), scopeTime(view, ""), button("⚙", showScopeOptions, "Options of the oscilloscope display"));
+      names.quadrature.replaceChildren(viewSelect("Oscilloscope 2", SIGNALS, view.second_scope_signal, (second_scope_signal) => changeView({ second_scope_signal })));
       audioCurves = AUDIO_CURVES[view.audio_channels];
-      names.audio.replaceChildren(select("Audio", AUDIO_CHANNELS, view.audio_channels, (audio_channels) => changeView({ audio_channels })),
+      names.audio.replaceChildren(viewSelect("Audio", AUDIO_CHANNELS, view.audio_channels, (audio_channels) => changeView({ audio_channels })),
         legend(...audioCurves.map((name) => [name, curveColor(name)])));
       multiplex.x.ticks = multiplex.isMpx ? [3.5, 10, 16, 18, 20, 22, 38, 54, 57, 60] : undefined;
       for (const [stream, signal] of [["scope", view.scope_signal], ["quadrature", view.second_scope_signal]]) {
@@ -1178,7 +1222,7 @@ function spectrum() {
       element("div", { className: "toolbar" }, signalSelect),
       card(["Spectrum of the signal ", element("small", { textContent: "0 dB is a sine wave with 75 kHz deviation" })], mpx.node)),
     state({ view }) {
-      signalSelect.replaceChildren(select("Signal", SIGNALS, view.spectrum_signal, (spectrum_signal) => {
+      signalSelect.replaceChildren(viewSelect("Signal", SIGNALS, view.spectrum_signal, (spectrum_signal) => {
         reference.mpx = null;
         traces.mpx.reset();
         changeView({ spectrum_signal });
@@ -1246,9 +1290,9 @@ function scope() {
       beam.clear();
       plot.lines = view.scope_signal === "mpx" ? deviationLimits() : [];
       tools.replaceChildren(
-        select("Signal", SIGNALS, view.scope_signal, (scope_signal) => changeView({ scope_signal })),
+        viewSelect("Signal", SIGNALS, view.scope_signal, (scope_signal) => changeView({ scope_signal })),
         scopeTime(view, "Time"),
-        select("Trigger", [[null, "Off"], ...[0, 10, 30, 60].map((khz) => [khz, `${limitText(khz * 1e3)}, up`])], view.scope_trigger, (scope_trigger) => changeView({ scope_trigger })),
+        viewSelect("Trigger", [[null, "Off"], ...[0, 10, 30, 60].map((khz) => [khz, `${limitText(khz * 1e3)}, up`])], view.scope_trigger, (scope_trigger) => changeView({ scope_trigger })),
         freeze, hold, button("Display options", showScopeOptions), readout);
     },
     frame(stream, values) {
@@ -1287,7 +1331,7 @@ function mask() {
     streams: ["mask"],
     node: element("div", { className: "screen fill" },
       element("div", { className: "toolbar" }, status, detail,
-        button("Reset", () => send({ command: "reset_mask" }))),
+        control(button("Reset", () => send({ command: "reset_mask" })))),
       card(["Spectrum mask of ITU-R SM.1268-5, Annex 1 ", element("small", { textContent: "resolution bandwidth 10 kHz" })],
         legend(["Highest", "series-2"], ["Mean", "series-1"], ["Mask", "muted"]), plot.node)),
     report({ mask: m, carrier_to_noise: noise, reflection }) {
@@ -1341,7 +1385,7 @@ function statistics() {
   return {
     node: element("div", { className: "screen" },
       element("div", { className: "toolbar" }, status, detail,
-        button("Reset", () => send({ command: "reset" })),
+        control(button("Reset", () => send({ command: "reset" }))),
         select("Time", historyTimes, seconds, (value) => { seconds = value; store.set("history", value); showAll(); })),
       element("div", { className: "columns" },
         card(["Deviation of all samples ", element("small", { textContent: "ITU-R SM.1268-5" })], exceedance.node),
@@ -1438,7 +1482,8 @@ function uecpForm() {
 }
 
 function rds() {
-  const uecp = uecpForm();
+  // The form has the address of the encoder, which only persons with all rights get.
+  const uecp = app.canChange ? uecpForm() : null;
   const ps = element("p", { className: "big" });
   const text = element("p", { className: "big" });
   const flags = (r) => {
@@ -1484,11 +1529,11 @@ function rds() {
         card("Signal", signal.node), card("Data", values.node), card("Group types", element("table", {}, groups))),
       element("div", { className: "columns" },
         card("Last RadioTexts", history), card("Last groups", raw)),
-      uecp.node),
-    state: uecp.state,
+      ...(uecp ? [uecp.node] : [])),
+    state: uecp?.state,
     report(r) {
       const d = r.rds.data;
-      uecp.report(r);
+      uecp?.report(r);
       status.className = `status ${r.rds.synchronized ? "good" : "warning"}`;
       status.textContent = r.rds.synchronized ? "Synchronized" : "Not synchronized";
       ps.textContent = d.ps ?? "–";
@@ -1532,7 +1577,7 @@ function audio() {
     streams: ["vector"],
     node: element("div", { className: "screen" },
       element("div", { className: "toolbar" },
-        button("Reset", () => send({ command: "reset" }), "Starts LUFS-L, LUFS-I, the punch, the held peak of the PSR and all statistics again"),
+        control(button("Reset", () => send({ command: "reset" }), "Starts LUFS-L, LUFS-I, the punch, the held peak of the PSR and all statistics again")),
         select("Vector gain", [[1, "× 1"], [2, "× 2"], [5, "× 5"], [10, "× 10"]], 1, (gain) => { vector.gain = gain; }),
         element("span", { className: "muted", textContent: "0 LUFS refers to 75 kHz deviation after the de-emphasis" })),
       element("div", { className: "columns" },
@@ -1547,7 +1592,7 @@ function audio() {
             element("p", { className: "muted", textContent: "Deviation that each channel causes: highest peak and RMS of the last second. This is not the level of the audio that a listener hears. For that level, see De-mod in the screen Monitor." }),
             ...meters.map(({ meter }) => meter.node), correlation.node),
           card("Audio output", output.node, element("div", { className: "actions" },
-            button("Set 0 dB to the highest deviation", () => app.report && fit(), "Uses the highest deviation since the last reset")))),
+            control(button("Set 0 dB to the highest deviation", () => app.report && fit(), "Uses the highest deviation since the last reset"))))),
         card("Stereo image", vector.node)),
       card("Short-term loudness", plot.node)),
     report({ loudness, stereo, punch: scores }) {
@@ -2091,14 +2136,14 @@ function remote() {
   const status = element("p", { className: "muted path" });
   const access = element("form", { className: "settings" },
     card("Access from other computers", status,
-      field("Permit the access", enabled, "Other computers can then open this page with HTTPS and the password. To set or change the password, stop the program and type in its terminal: desvio75 remote"),
+      field("Permit the access", enabled, "Other computers can then open this page with HTTPS and the password. To set or change the password, stop the program and type in its terminal: desvio75 remote. For a second password that permits only to look: desvio75 remote --view-password"),
       field("Port", port, "For access from the internet, forward this TCP port in your router to the computer with the program."),
       field("Certificate file", certificate, "Optional. PEM file with your certificate for a domain name. Empty: the program uses its own certificate, and the browser shows a warning at the first visit."),
       field("Key file", key, "Optional. PEM file with the key of the certificate."),
       element("div", { className: "actions" },
         element("button", { className: "primary", textContent: "Save" }),
         button("Start the program again", () => restart(), "The new settings operate after a new start"),
-        ...(IS_REMOTE ? [button("Log out", async () => { await fetch("/logout", { method: "POST" }); location.reload(); })] : []))));
+        ...(IS_REMOTE ? [button("Log out", logOut)] : []))));
   access.onsubmit = (event) => {
     event.preventDefault();
     showMessage(null);
@@ -2521,6 +2566,8 @@ const ALARMS = {
   wrong_station: ["Wrong station", "The PI is different from that in the list of the screen Logger."],
   silence: ["Silence", "Both audio channels are below the limit, relative to 75 kHz.", "dB"],
   one_channel: ["One audio channel is missing", "The difference between left and right is larger than the limit.", "dB"],
+  reflections: ["Reflections (multipath)", "The location is not suitable as in ITU-R SM.1268, and the AM depth is above the limit. A change shows a problem of your antenna or of the propagation.", "%"],
+  pilot_am: ["Pilot AM is high", "A clipper for the full MPX signal or the link to the transmitter changes the pilot. Reflections also increase the value.", "%"],
 };
 
 /** Rules, active alarms and messages. */
@@ -2584,12 +2631,12 @@ function alarms() {
 
   let shownSettings = "";
   return {
-    node: element("div", { className: "screen" }, card("Active alarms", none, active), ruleForm, notifyForm,
+    node: element("div", { className: "screen" }, card("Active alarms", none, active), control(ruleForm), control(notifyForm),
       card(["Last events ", element("small", { textContent: "since the start of the program" })], element("table", { className: "limits files" }, events),
         element("p", {}, element("a", { href: "/logs/alarms.csv", textContent: "Download all events" })))),
     state({ monitoring: m }) {
       const text = JSON.stringify(m.settings);
-      if (text !== shownSettings) {
+      if (app.canChange && text !== shownSettings) {
         shownSettings = text;
         const { email, ...n } = m.settings.notify;
         master.checked = m.settings.has_alarms;
@@ -2876,8 +2923,9 @@ function condition() {
   const references = element("select", { id: "reading", ariaLabel: "Stored results" });
   references.onchange = () => show();
   const name = element("input", { id: "reading-name", placeholder: "Name, for example Antenna 1", maxLength: 100 });
-  const store_ = button("Store the values of now", () => { showMessage(null); send({ command: "store_reading", name: name.value.trim() || "Without a name" }); name.value = ""; });
-  const remove = button("Delete", () => { if (confirm("Delete these stored results?")) send({ command: "delete_reading", index: Number(references.value) }); });
+  const store_ = control(button("Store the values of now", () => { showMessage(null); send({ command: "store_reading", name: name.value.trim() || "Without a name" }); name.value = ""; }));
+  control(name);
+  const remove = control(button("Delete", () => { if (confirm("Delete these stored results?")) send({ command: "delete_reading", index: Number(references.value) }); }));
   const info = element("p", { className: "muted" });
   let now = null;
 
@@ -2996,7 +3044,7 @@ function inspection() {
   const end = button("End now", () => send({ command: "end_inspection" }), "Makes the report with the results until now. It needs one minute or more.");
   const active = card("The inspection operates", time, bar,
     element("p", { className: "muted", textContent: "You can use the other screens. The report comes at the end." }),
-    element("div", { className: "actions" }, end, button("Cancel", () => send({ command: "cancel_inspection" }))));
+    control(element("div", { className: "actions" }, end, button("Cancel", () => send({ command: "cancel_inspection" })))));
   active.hidden = true;
 
   const list = element("tbody");
@@ -3040,6 +3088,7 @@ function inspection() {
     send({ command: "delete_report", id });
   }
 
+  control(form);
   return {
     node: element("div", { className: "screen" }, active, form, detail,
       card("Reports", element("table", { className: "limits files" },
@@ -3049,7 +3098,7 @@ function inspection() {
       if (!form.contains(document.activeElement)) {
         Object.entries({ standard, minutes, station, place, operator, notes }).forEach(([name, input]) => { input.value = plan[name]; });
       }
-      directory.textContent = `${reports.length ? "" : "There are no reports. "}Directory: ${path}`;
+      directory.textContent = `${reports.length ? "" : "There are no reports. "}${path ? `Directory: ${path}` : ""}`;
       list.replaceChildren(...reports.map((entry) => element("tr", {},
         element("td", { className: "text", textContent: entry.started }),
         element("td", { className: "text", textContent: `${entry.frequency_mhz} MHz` }),
@@ -3057,7 +3106,7 @@ function inspection() {
         element("td", { className: "text", textContent: entry.standard }),
         checkResult(entry.verdict),
         element("td", { className: "text links" }, download(entry.id, "pdf"), download(entry.id, "json")),
-        element("td", { className: "text links" }, button("Show", () => show(entry.id)), button("Delete", () => remove(entry))))));
+        element("td", { className: "text links" }, button("Show", () => show(entry.id)), control(button("Delete", () => remove(entry)))))));
       // Show a report that comes while this screen is open.
       const id = reports[0]?.id ?? "";
       if (newest !== undefined && id > newest) show(id);
@@ -3076,12 +3125,16 @@ function inspection() {
 
 const SCREENS = { Monitor: monitor, Overview: overview, Spectrum: spectrum, Scope: scope, Mask: mask, Statistics: statistics, Report: inspection, Scan: scan, Logger: logger, Alarms: alarms, Adjustment: adjustment, Recorder: recorder, Condition: condition, RDS: rds, Audio: audio, Receiver: receiver, Dongle: dongle, Calibration: calibration, Remote: remote, Settings: settings };
 
+/** Screens that have no use for a person who can only look. */
+const CHANGING_SCREENS = ["Scan", "Logger", "Recorder", "Dongle", "Calibration", "Remote", "Settings"];
+const screenNames = () => Object.keys(SCREENS).filter((name) => app.canChange || !CHANGING_SCREENS.includes(name));
+
 function openScreen(name) {
-  app.screenName = SCREENS[name] ? name : "Monitor";
+  app.screenName = screenNames().includes(name) ? name : "Monitor";
   document.querySelector("dialog")?.remove();
   if (store.get("screen") !== app.screenName) store.set("screen", app.screenName);
   app.screen = SCREENS[app.screenName]();
-  byId("tabs").replaceChildren(...Object.keys(SCREENS).map((title) => {
+  byId("tabs").replaceChildren(...screenNames().map((title) => {
     const tab = button(title, () => openScreen(title));
     tab.role = "tab";
     tab.ariaSelected = String(title === app.screenName);
@@ -3103,7 +3156,7 @@ byId("tabs").addEventListener("keydown", (event) => {
   const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
   if (!step) return;
   event.preventDefault();
-  const names = Object.keys(SCREENS);
+  const names = screenNames();
   openScreen(names.at((names.indexOf(app.screenName) + step) % names.length));
   byId("tabs").querySelector('[aria-selected="true"]').focus();
 });

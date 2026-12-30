@@ -22,10 +22,14 @@ pub enum AlarmKind {
     Silence,
     /// One of the two audio channels has no signal.
     OneChannel,
+    /// The signal comes on more than one way.
+    Reflections,
+    /// Amplitude modulation of the pilot, for example from clipping of the composite signal.
+    PilotAm,
 }
 
 impl AlarmKind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::Receiver,
         Self::NoSignal,
         Self::Level,
@@ -36,6 +40,8 @@ impl AlarmKind {
         Self::WrongStation,
         Self::Silence,
         Self::OneChannel,
+        Self::Reflections,
+        Self::PilotAm,
     ];
 
     /// Number in the SNMP messages. It must not change.
@@ -51,6 +57,8 @@ impl AlarmKind {
             Self::WrongStation => 8,
             Self::Silence => 9,
             Self::OneChannel => 10,
+            Self::Reflections => 11,
+            Self::PilotAm => 12,
         }
     }
 
@@ -66,6 +74,8 @@ impl AlarmKind {
             Self::WrongStation => "Wrong station",
             Self::Silence => "Silence",
             Self::OneChannel => "One audio channel",
+            Self::Reflections => "Reflections",
+            Self::PilotAm => "Pilot AM",
         }
     }
 
@@ -82,6 +92,8 @@ impl AlarmKind {
             Self::WrongStation => (true, None, 10.0),
             Self::Silence => (true, Some(-40.0), 20.0),
             Self::OneChannel => (false, Some(20.0), 60.0),
+            Self::Reflections => (false, Some(10.0), 30.0),
+            Self::PilotAm => (false, Some(5.0), 30.0),
         };
         Rule {
             is_on,
@@ -197,6 +209,14 @@ impl Condition<'_> {
         (is_missing, text)
     }
 
+    /// True if noise can have the same effect as reflections or clipping.
+    fn is_noisy(&self) -> bool {
+        /// With this C/N in dB, the noise causes an AM depth of 7% and a pilot AM of 1%.
+        const MIN_NOISE_RATIO: f64 = 35.0;
+        let ratio = self.report.carrier_to_noise;
+        ratio.is_some_and(|ratio| ratio < MIN_NOISE_RATIO)
+    }
+
     /// `None` if a decision is not possible now.
     fn find(&self, kind: AlarmKind, limit: f64) -> Option<Finding> {
         let report = self.report;
@@ -205,6 +225,7 @@ impl Condition<'_> {
         Some(match kind {
             // The program itself knows this.
             AlarmKind::Receiver => return None,
+            AlarmKind::Reflections | AlarmKind::PilotAm if self.is_noisy() => return None,
             AlarmKind::NoSignal => self.has_signal(limit),
             AlarmKind::Level => {
                 let level = self.input_dbuv?;
@@ -253,6 +274,19 @@ impl Condition<'_> {
                 let difference = (left - right).abs();
                 let text = format!("the difference of L and R is {difference:.0} dB");
                 (difference > limit, text)
+            }
+            AlarmKind::Reflections => {
+                let reflection = report.reflection.as_ref()?;
+                let depth = reflection.am_depth;
+                // A high AM depth without a slope in the channel has a different cause.
+                let is_found = !reflection.suitable? && depth > limit;
+                let text = format!("AM depth {depth:.1}%, limit {limit:.1}%");
+                (is_found, text)
+            }
+            AlarmKind::PilotAm => {
+                // Without a pilot, there is a different alarm.
+                let am = report.pilot.present.then_some(report.pilot.am_percent)?;
+                (am > limit, format!("{am:.1}%, limit {limit:.1}%"))
             }
         })
     }
@@ -500,6 +534,34 @@ mod tests {
         assert_eq!(visit(89.1, 0x8FFF), []);
         assert_eq!(visit(94.5, 0x1234), []);
         assert_eq!(visit(94.5, 0x8FFF), [(AlarmKind::WrongStation, false)]);
+    }
+
+    #[test]
+    fn reflections_and_pilot_am_have_limits() {
+        let found = |kind, change: fn(&mut Report)| {
+            let mut report = report();
+            report.reflection = Some(mpx_meter::ReflectionReport {
+                am_depth: 15.0,
+                suitable: Some(false),
+                ..Default::default()
+            });
+            change(&mut report);
+            let finding = condition(&report).find(kind, 10.0);
+            finding.map(|(is_found, _)| is_found)
+        };
+        use AlarmKind::{PilotAm, Reflections};
+        assert_eq!(found(Reflections, |_| {}), Some(true));
+        let change = |r: &mut Report| r.reflection.as_mut().unwrap().am_depth = 8.0;
+        assert_eq!(found(Reflections, change), Some(false));
+        let change = |r: &mut Report| r.reflection.as_mut().unwrap().suitable = Some(true);
+        assert_eq!(found(Reflections, change), Some(false));
+        assert_eq!(found(Reflections, |r| r.reflection = None), None);
+        assert_eq!(found(PilotAm, |_| {}), Some(false));
+        assert_eq!(found(PilotAm, |r| r.pilot.am_percent = 12.0), Some(true));
+        assert_eq!(found(PilotAm, |r| r.pilot.present = false), None);
+        for kind in [Reflections, PilotAm] {
+            assert_eq!(found(kind, |r| r.carrier_to_noise = Some(30.0)), None);
+        }
     }
 
     #[test]

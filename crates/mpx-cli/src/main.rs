@@ -53,6 +53,12 @@ enum Command {
         /// Switch off the access
         #[arg(long)]
         off: bool,
+        /// Set the second password, for persons who can only look
+        #[arg(long, conflicts_with_all = ["off", "no_view_password", "port"])]
+        view_password: bool,
+        /// Remove the second password
+        #[arg(long, conflicts_with_all = ["off", "port"])]
+        no_view_password: bool,
         /// Port for other computers
         #[arg(long)]
         port: Option<u16>,
@@ -139,10 +145,17 @@ fn run(cli: Cli) -> Result<ExitCode, Error> {
     match command {
         Command::Remote {
             off,
+            view_password,
+            no_view_password,
             port,
             settings,
         } => {
-            set_remote_access(!off, port, settings_path(settings)?)?;
+            let path = settings_path(settings)?;
+            if view_password || no_view_password {
+                set_view_password(view_password, path)?;
+            } else {
+                set_remote_access(!off, port, path)?;
+            }
             Ok(ExitCode::SUCCESS)
         }
         Command::CheckUpdate { settings } => {
@@ -262,13 +275,36 @@ fn serve(arguments: ServerArguments, kernels: Kernels) -> Result<ExitCode, Error
     }
 }
 
-/// Changes the settings file. The program must not operate at the same time, because it would write
-/// its own settings into the file.
-fn set_remote_access(enabled: bool, port: Option<u16>, path: PathBuf) -> Result<(), Error> {
+/// Opens the settings file for a change. The program must not operate at the same time, because it
+/// would write its own settings into the file.
+fn open_storage(path: PathBuf) -> Result<Storage, Error> {
     if TcpStream::connect((Ipv4Addr::LOCALHOST, DEFAULT_PORT)).is_ok() {
         return Err("the program operates now. Stop it, and use this command again".into());
     }
-    let mut storage = Storage::open(path)?;
+    Storage::open(path)
+}
+
+/// Sets or removes the password for persons who can only look.
+fn set_view_password(is_on: bool, path: PathBuf) -> Result<(), Error> {
+    let mut storage = open_storage(path)?;
+    let remote = &mut storage.contents.remote;
+    if !remote.settings.enabled {
+        return Err("the remote access is off. Switch it on first: desvio75 remote".into());
+    }
+    let password = is_on.then(read_password).transpose()?;
+    remote.set_view_password(password.as_deref())?;
+    storage.save()?;
+    storage.close()?;
+    if is_on {
+        println!("Persons with this password can look, but not change something.");
+    } else {
+        println!("There is no password for persons who can only look.");
+    }
+    Ok(())
+}
+
+fn set_remote_access(enabled: bool, port: Option<u16>, path: PathBuf) -> Result<(), Error> {
+    let mut storage = open_storage(path)?;
     let remote = &mut storage.contents.remote;
     if enabled {
         remote.set_password(&read_password()?)?;
