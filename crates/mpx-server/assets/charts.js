@@ -312,7 +312,8 @@ export class Plot extends Surface {
     const text = (x) => {
       const value = (series) => {
         const y = this.read(series, x);
-        const shown = !Number.isFinite(y) ? "–" : this.formatValue(y);
+        const low = series.isRange ? this.read({ ...series, high: series.low }, x) : y;
+        const shown = !Number.isFinite(y) ? "–" : low === y ? this.formatValue(y) : `${this.formatValue(low)} to ${this.formatValue(y)}`;
         return `${series.name}: ${shown} ${this.unit}`;
       };
       return [`${this.formatX(x)} ${this.xUnit}`, ...readings.map(value)];
@@ -362,6 +363,7 @@ export class Plot extends Surface {
   }
 
   formatX(value) {
+    if (this.x.read) return this.x.read(value);
     const decimals = Math.max(0, 3 - Math.floor(Math.log10(this.x.max - this.x.min)));
     return value.toFixed(Math.min(decimals, 4));
   }

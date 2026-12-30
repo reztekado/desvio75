@@ -50,7 +50,7 @@ thus the value can be higher than 100%. It does not include the browser.
 | Spectrum | RF spectrum, its changes over time, and the spectrum of the MPX or audio signals |
 | Scope | Oscilloscope with trigger, for the MPX, audio and RDS signals |
 | Mask | Spectrum mask of ITU-R SM.1268-5, Annex 1 |
-| Statistics | Deviation statistics of ITU-R SM.1268-5, Annex 2, and graphs of up to one hour |
+| Statistics | Deviation statistics of ITU-R SM.1268-5, Annex 2, and graphs of up to 24 hours |
 | RDS | All RDS data, group types and raw groups |
 | Audio | Loudness (EBU R 128), PSR, punch, levels, correlation and stereo image |
 | Receiver | Load of the converter, quality of the measurement location, and processor |
@@ -272,6 +272,11 @@ No other program can use this input during the measurement.
   thus the values are not stable immediately after a reset. The audio after the de-emphasis ends at 15 kHz. The
   values were not compared with those of the original program. Use them only to compare stations or settings of a
   processor in this program.
+- **Graphs of 6 and 24 hours (screen *Statistics*):** the program stores the lowest and the highest value of each
+  minute. A short error thus stays visible. A gap is a time without a signal or a measurement. Each station has its own
+  graphs, also with a change between the stations. A change of the settings, a stop and the button *Reset* do not
+  delete these graphs, but the end of the program does. For permanent values, use the
+  [log](monitoring.md).
 - **MPX power:** the limit of 0 dBr is a part of ITU-R BS.412. Not all countries use it. You can change
   the limit in *Settings*. This has no effect on the measured value.
 
