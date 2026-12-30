@@ -1511,6 +1511,8 @@ dependencies = [
  "cpu-time",
  "futures-util",
  "hound",
+ "hyper",
+ "hyper-util",
  "jiff",
  "libflac-sys",
  "mpx-alarm",

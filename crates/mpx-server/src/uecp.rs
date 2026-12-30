@@ -376,10 +376,7 @@ impl Link {
             Connection::Udp => builder.spawn(move || worker.send_udp(&address))?,
             Connection::TcpServer => {
                 let port = settings.port;
-                let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
-                    .map_err(|error| format!("port {port}: {error}"))?;
-                listener.set_nonblocking(true)?;
-                builder.spawn(move || worker.serve(&listener))?
+                builder.spawn(move || worker.serve(port))?
             }
         };
         Ok(Self { frames, shared })
@@ -462,10 +459,33 @@ impl Worker {
         }
     }
 
-    fn serve(&self, listener: &TcpListener) {
+    /// Opens the port. After a change of the settings, the thread before this one can still use it, thus
+    /// more attempts are necessary. `None` at the end of the transmission.
+    fn listen(&self, port: u16) -> Option<TcpListener> {
+        loop {
+            let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
+                .and_then(|listener| listener.set_nonblocking(true).map(|()| listener));
+            match listener {
+                Ok(listener) => return Some(listener),
+                Err(error) => self.shared.change(|status| {
+                    status.error = Some(format!("port {port}: {error}"));
+                }),
+            }
+            // A frame that comes now has no receiver.
+            self.next()?;
+        }
+    }
+
+    fn serve(&self, port: u16) {
         const MAX_CONNECTIONS: usize = 10;
         let mut streams: Vec<TcpStream> = Vec::new();
-        self.shared.change(|status| status.connections = Some(0));
+        let Some(listener) = self.listen(port) else {
+            return;
+        };
+        self.shared.change(|status| {
+            status.connections = Some(0);
+            status.error = None;
+        });
         while let Some(frame) = self.next() {
             while let Ok((stream, _)) = listener.accept() {
                 // On Windows, the connection has the mode of the listener.
@@ -707,6 +727,29 @@ mod tests {
         assert!(!check(|s| s.address = "192.168.1.5".to_owned()));
         assert!(!check(|s| s.site = 1024) && !check(|s| s.encoder = 64));
         assert!(!check(|s| s.repeat = f64::NAN));
+    }
+
+    #[test]
+    fn server_continues_after_a_change_of_the_settings() {
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let mut uecp = Uecp::default();
+        for repeat in [10.0, 20.0, 30.0] {
+            uecp.start(&UecpSettings {
+                is_on: true,
+                connection: Connection::TcpServer,
+                port,
+                repeat,
+                ..Default::default()
+            });
+            let start = Instant::now();
+            while uecp.status().connections != Some(0) {
+                assert!(start.elapsed() < Duration::from_secs(10), "{repeat}");
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(uecp.status().error, None);
+        }
     }
 
     #[test]

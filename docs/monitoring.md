@@ -13,7 +13,8 @@ older than the selected number of days.
 With *Change between the stations of the list*, the receiver goes from one station to the next one, with
 50 stations or less. The interval is then the time at each station. The first 2 s at each station are not
 in the log, because the measurements must settle. The manual selection of a different station has an
-effect only until the next change. An inspection (*Report*) stops the changes until its end.
+effect only until the next change. An inspection (*Report*) stops the changes until its end. After the end of the
+changes, the receiver goes back to the station that was active before them.
 
 | Column | Contents |
 |---|---|
@@ -35,7 +36,8 @@ Without a carrier, only the level and the C/N have a value.
 
 An alarm starts when its condition is present for the selected time, and ends when the condition is
 absent for the same time, but for 10 s or more. With a change between stations, each station has its own
-alarms. If the time of a rule is longer than 80% of the time at a station, the program uses these 80%.
+alarms. If the receiver goes to a different station that is not in the list, the alarms of the last station end. If the
+time of a rule is longer than 80% of the time at a station, the program uses these 80%.
 
 During the alarm *No signal*, the program does not check the other rules of the station.
 

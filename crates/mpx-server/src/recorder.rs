@@ -167,14 +167,29 @@ impl Recording {
         total.is_some_and(|total| seconds >= total - TOLERANCE)
     }
 
+    /// Ends the signal. The thread then writes the data that still wait.
+    fn finish(self) -> Finishing {
+        Finishing {
+            name: self.progress.name,
+            thread: self.thread,
+        }
+    }
+}
+
+/// A recording that is complete, but a part of its data can still wait for the drive.
+struct Finishing {
+    name: String,
+    thread: JoinHandle<Result<(), Error>>,
+}
+
+impl Finishing {
     /// Waits until all data are in the file.
-    fn finish(self) -> Result<(), Error> {
-        drop(self.data);
+    fn result(self) -> Result<(), Error> {
         let result = self
             .thread
             .join()
             .map_err(|_| "the recording stopped with an error")?;
-        result.map_err(|error| format!("{}: {error}", self.progress.name).into())
+        result.map_err(|error| format!("{}: {error}", self.name).into())
     }
 }
 
@@ -257,8 +272,6 @@ struct AudioRecorder {
     converter: AudioConverter,
     waiting: Vec<[f32; 2]>,
     recording: Recording,
-    /// Number of the interval, which gives the end of the file.
-    slot: i64,
 }
 
 /// All recordings.
@@ -268,6 +281,10 @@ pub struct Recorder {
     station: Option<Station>,
     signals: Vec<(Signal, Recording)>,
     audio: Option<AudioRecorder>,
+    /// Number of the interval of the last audio file. `None` if the audio recording is off. After an error,
+    /// there is an interval without a recording, and the next one makes a new attempt.
+    slot: Option<i64>,
+    finishing: Vec<Finishing>,
     /// Errors since the last call of [`Self::poll`].
     errors: Vec<String>,
     is_changed: bool,
@@ -298,6 +315,8 @@ impl Recorder {
             station: None,
             signals: Vec::new(),
             audio: None,
+            slot: None,
+            finishing: Vec::new(),
             errors: Vec::new(),
             is_changed: false,
             error: None,
@@ -327,10 +346,8 @@ impl Recorder {
         self.stop();
         self.station = Some(station);
         self.error = None;
-        if settings.audio
-            && let Err(error) = self.start_audio(settings)
-        {
-            self.report(&error);
+        if settings.audio {
+            self.start_audio(settings);
         }
     }
 
@@ -341,6 +358,7 @@ impl Recorder {
             self.stop_signal(signal);
         }
         self.stop_audio();
+        self.slot = None;
     }
 
     fn report(&mut self, error: &Error) {
@@ -352,9 +370,21 @@ impl Recorder {
         fs::create_dir_all(&self.directory.0)?;
         let time = ZonedDateTime::now().strftime("%Y-%m-%d_%H%M%S").to_string();
         let frequency = station.frequency_mhz;
-        let name = format!("{time}_{frequency}MHz{kind}.{extension}");
+        // Two recordings can start in the same second.
+        let number = |n: u32| {
+            if n == 1 {
+                String::new()
+            } else {
+                format!("_{n}")
+            }
+        };
+        let path = (1..)
+            .map(|n| format!("{time}_{frequency}MHz{kind}{}.{extension}", number(n)))
+            .map(|name| self.directory.0.join(name))
+            .find(|path| !path.exists())
+            .ok_or("there is no free file name")?;
         self.is_changed = true;
-        Ok((self.directory.0.join(name), station))
+        Ok((path, station))
     }
 
     /// Records a signal for some seconds.
@@ -396,13 +426,33 @@ impl Recorder {
     }
 
     fn finish(&mut self, recording: Recording) {
-        self.is_changed = true;
-        if let Err(error) = recording.finish() {
-            self.report(&error);
+        // A slow drive must not stop the measurements, thus `poll` gets the result.
+        self.finishing.push(recording.finish());
+    }
+
+    /// Gets the results of the recordings that are fully in their files.
+    fn collect(&mut self) {
+        let complete: Vec<Finishing> = self
+            .finishing
+            .extract_if(.., |recording| recording.thread.is_finished())
+            .collect();
+        for recording in complete {
+            self.is_changed = true;
+            if let Err(error) = recording.result() {
+                self.report(&error);
+            }
         }
     }
 
-    fn start_audio(&mut self, settings: &RecorderSettings) -> Result<(), Error> {
+    fn start_audio(&mut self, settings: &RecorderSettings) {
+        self.slot = Some(slot(settings.minutes));
+        match self.audio_recorder(settings) {
+            Ok(audio) => self.audio = Some(audio),
+            Err(error) => self.report(&error),
+        }
+    }
+
+    fn audio_recorder(&mut self, settings: &RecorderSettings) -> Result<AudioRecorder, Error> {
         /// The recording has no pilot.
         const LOW_PASS: f64 = 15e3;
         let extension = match settings.format {
@@ -412,7 +462,7 @@ impl Recorder {
         let (path, station) = self.create("", extension)?;
         self.directory.delete_old_audio(settings.keep_days);
         let encoder = FileEncoder::create(&path, settings.format)?;
-        self.audio = Some(AudioRecorder {
+        Ok(AudioRecorder {
             monitor: Monitor::new(
                 self.kernels,
                 MonitorConfig {
@@ -424,9 +474,7 @@ impl Recorder {
             converter: AudioConverter::new(STREAM_RATE, station.full_scale),
             waiting: Vec::new(),
             recording: Recording::start(&path, Writer::Audio(Box::new(encoder)), None)?,
-            slot: slot(settings.minutes),
-        });
-        Ok(())
+        })
     }
 
     fn stop_audio(&mut self) {
@@ -482,13 +530,12 @@ impl Recorder {
 
     /// Starts the next audio file at the end of its interval. Gives true if the status is different.
     pub fn poll(&mut self, settings: &RecorderSettings) -> bool {
-        let is_over = |audio: &AudioRecorder| audio.slot != slot(settings.minutes);
-        if self.audio.as_ref().is_some_and(is_over) {
+        if self.slot.is_some_and(|last| last != slot(settings.minutes)) {
             self.stop_audio();
-            if let Err(error) = self.start_audio(settings) {
-                self.report(&error);
-            }
+            self.error = None;
+            self.start_audio(settings);
         }
+        self.collect();
         if let Some(error) = self.errors.drain(..).next_back() {
             self.error = Some(error);
             self.is_changed = true;
@@ -501,7 +548,8 @@ impl Recorder {
     }
 
     pub fn delete(&mut self, name: &str) -> Result<(), Error> {
-        let is_active = self.progress().iter().any(|active| active.name == name);
+        let is_active = self.progress().iter().any(|active| active.name == name)
+            || self.finishing.iter().any(|active| active.name == name);
         if is_active {
             return Err("First, stop this recording.".into());
         }
@@ -521,6 +569,9 @@ impl Drop for Recorder {
     /// Waits until all data are in the files.
     fn drop(&mut self) {
         self.stop();
+        for recording in self.finishing.drain(..) {
+            let _ = recording.result();
+        }
     }
 }
 
@@ -579,7 +630,7 @@ mod tests {
             }
             assert_eq!(recorder.progress().len(), 1, "only the audio continues");
             recorder.stop();
-            recorder.poll(&settings);
+            wait(&mut recorder, &settings);
             assert_eq!(recorder.error, None);
             let find = |end: &str| {
                 let file = recorder.files.iter().find(|file| file.name.ends_with(end));
@@ -626,6 +677,44 @@ mod tests {
             }
             fs::remove_dir_all(&directory).unwrap();
         }
+    }
+
+    /// Waits until all recordings are in their files.
+    fn wait(recorder: &mut Recorder, settings: &RecorderSettings) {
+        while !recorder.finishing.is_empty() {
+            thread::sleep(std::time::Duration::from_millis(5));
+            recorder.poll(settings);
+        }
+    }
+
+    #[test]
+    fn audio_recording_continues_after_fast_starts_and_errors() {
+        let directory = std::env::temp_dir().join(format!("desvio75-fast-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        let files = RecordingDirectory::new(&directory.join("settings.json"));
+        let kernels = Kernels::for_level(SimdLevel::highest()).unwrap();
+        let mut recorder = Recorder::new(kernels, files);
+        let settings = RecorderSettings {
+            audio: true,
+            ..Default::default()
+        };
+        // These starts are in the same second or in two of them.
+        for _ in 0..4 {
+            recorder.start(STATION, &settings);
+            assert!(recorder.audio.is_some());
+        }
+        // After an error, the next interval has a recording again.
+        recorder.stop_audio();
+        recorder.poll(&settings);
+        assert!(recorder.is_missing(&settings));
+        recorder.slot = Some(-1);
+        recorder.poll(&settings);
+        assert!(!recorder.is_missing(&settings));
+        recorder.stop();
+        wait(&mut recorder, &settings);
+        assert!(recorder.is_missing(&settings));
+        assert_eq!((recorder.files.len(), &recorder.error), (5, &None));
+        fs::remove_dir_all(directory).unwrap();
     }
 
     fn decode_opus(path: &Path) -> Vec<[f32; 2]> {

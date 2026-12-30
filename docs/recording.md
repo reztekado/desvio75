@@ -23,8 +23,8 @@ with a change of the station. The program never deletes them. *Measure* uses a f
 and *Back to the receiver* ends this. The MPX signal has no carrier offset, thus only a recording of the
 receiver samples keeps the frequency error, the reflections and the adjacent stations.
 
-If the drive is too slow or full, the recording ends and the page shows an error. A recording never has
-hidden gaps. Drives with the format FAT32 permit only 4 GB in one file, which is 15 minutes of receiver
+If the drive is too slow or full, the recording ends and the page shows an error. The permanent audio recording
+makes a new attempt at the start of the next file. A recording never has hidden gaps. Drives with the format FAT32 permit only 4 GB in one file, which is 15 minutes of receiver
 samples.
 
 ## Condition of the signal

@@ -389,6 +389,23 @@ impl Watcher {
         }
     }
 
+    /// Ends the alarms of all stations that the receiver does not measure any more. The alarm of the
+    /// receiver itself stays. `is_measured` gets a frequency in MHz.
+    pub fn end_others(&mut self, is_measured: impl Fn(f64) -> bool) -> Vec<Event> {
+        let old = |event: &&Event| {
+            event.kind != AlarmKind::Receiver && !is_measured(event.station.frequency_mhz)
+        };
+        let old: Vec<Event> = self.active.values().filter(old).cloned().collect();
+        let text = "the program does not measure this station now";
+        let events = old
+            .iter()
+            .map(|event| self.change(&event.station, event.kind, false, text.to_owned()))
+            .collect();
+        self.status
+            .retain(|&(khz, kind), _| kind == AlarmKind::Receiver || is_measured(khz as f64 / 1e3));
+        events
+    }
+
     fn change(
         &mut self,
         station: &Station,
@@ -562,6 +579,28 @@ mod tests {
         for kind in [Reflections, PilotAm] {
             assert_eq!(found(kind, |r| r.carrier_to_noise = Some(30.0)), None);
         }
+    }
+
+    #[test]
+    fn alarms_end_with_a_different_station() {
+        let good = report();
+        let mut watcher = Watcher::default();
+        let rules = RuleSet::default();
+        for frequency in [89.1, 94.5] {
+            let condition = Condition {
+                expected_pi: Some(0x1234),
+                ..condition(&good)
+            };
+            let events = watcher.update(&rules, &station(frequency), &condition, 60.0);
+            assert_eq!(events.len(), 1);
+        }
+        watcher.set_receiver(&rules, &station(89.1), Some("lost"));
+        let events = watcher.end_others(|mhz| mhz == 94.5);
+        assert_eq!(events.len(), 1);
+        assert!(!events[0].is_start && events[0].station.frequency_mhz == 89.1);
+        let active: Vec<AlarmKind> = watcher.active().map(|event| event.kind).collect();
+        assert_eq!(active, [AlarmKind::Receiver, AlarmKind::WrongStation]);
+        assert!(watcher.end_others(|mhz| mhz == 94.5).is_empty());
     }
 
     #[test]

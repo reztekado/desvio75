@@ -51,7 +51,7 @@ The login page is the same: the password selects the rights. A person with this 
 
 The person cannot change the station, a setting or the signals of the diagrams, and cannot start, stop, restart or update
 the program. The program itself refuses these requests, not only the page. It also does not send the email addresses, the
-network addresses and the directories to this person.
+network addresses and the directories to this person. If there is an error, this person sees only a general text.
 
 `./desvio75 remote --no-view-password` removes the password. After a new start of the program, all persons must log in
 again.
@@ -60,8 +60,10 @@ again.
 
 - The connection uses TLS 1.3. All data go through one port.
 - After a wrong password, the address must wait before the next attempt: 30 s after the first one, 1 minute after the
-  second one, then 2 minutes, 4 minutes and so on. The time doubles after each wrong password. A correct password, a
-  new start of the program, or one day without an attempt after the waiting time removes this.
+  second one, then 2 minutes, 4 minutes and so on. The time doubles after each wrong password. The correct first
+  password, a new start of the program, or one day without an attempt after the waiting time removes this. After the
+  password for looking only, the wrong passwords before it still count.
+- One address can have 50 connections or less. The program closes a connection that sends no request for 30 s.
 - The settings file has the key of the certificate and a hash value of the password, but not the password. Do not
   give this file to other persons.
 - A person with the first password can use all functions, and can also replace the program. The password can have

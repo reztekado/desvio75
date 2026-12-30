@@ -417,11 +417,8 @@ fn peaks_are_sure(r: &Results, conditions: &Conditions) -> bool {
     let is_quiet = r
         .carrier_to_noise
         .is_some_and(|range| range.minimum >= MIN_NOISE_RATIO);
-    !has_receiver
-        || (is_quiet
-            && r.suitable == Some(true)
-            && r.clipped_percent == 0.0
-            && r.lost_seconds == 0.0)
+    r.lost_seconds == 0.0
+        && (!has_receiver || (is_quiet && r.suitable == Some(true) && r.clipped_percent == 0.0))
 }
 
 fn check(
@@ -505,6 +502,16 @@ fn reception_checks(r: &Results, conditions: &Conditions) -> Vec<Check> {
         "Program",
         "A narrow filter or a slow peak detector shows peaks that are too low.",
     ));
+    checks.push(check(
+        "Lost samples",
+        Some((
+            format!("{:.2} s", r.lost_seconds),
+            pass_or(r.lost_seconds == 0.0, Status::Fail),
+        )),
+        "none",
+        "Program",
+        "Each lost sample causes a wrong peak.",
+    ));
     if conditions.clock_uncertainty_ppm.is_none() {
         return checks;
     }
@@ -534,16 +541,6 @@ fn reception_checks(r: &Results, conditions: &Conditions) -> Vec<Check> {
             "Suitable",
             SM1268,
             "Reflections change the peak deviation. Use a directional antenna or a different place.",
-        ),
-        check(
-            "Lost samples",
-            Some((
-                format!("{:.2} s", r.lost_seconds),
-                pass_or(r.lost_seconds == 0.0, Status::Fail),
-            )),
-            "none",
-            "Program",
-            "Each lost sample causes a wrong peak.",
         ),
         check(
             "Converter overload",

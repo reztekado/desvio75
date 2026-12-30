@@ -2,8 +2,12 @@
 
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use aws_lc_rs::{digest, pbkdf2};
-use axum::extract::connect_info::Connected;
-use axum::serve::{IncomingStream, Listener};
+use axum::extract::connect_info::{ConnectInfo, Connected};
+use axum::serve::IncomingStream;
+use axum::{Extension, Router};
+use hyper::server::conn::http1;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
 use mpx_input::Error;
 use rustls::ServerConfig;
 use rustls::pki_types::pem::PemObject;
@@ -11,6 +15,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, Socket, Type};
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::fmt::Write;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -364,9 +369,18 @@ impl Attempts {
         Ok(wait)
     }
 
-    /// The password was correct.
+    /// The full password was correct.
     fn forget(&mut self, address: IpAddr) {
         self.0.remove(&network(address));
+    }
+
+    /// The attempt was the password for looking only. The wrong passwords before it still count, because
+    /// a person with this password must not get more attempts for the full password.
+    fn withdraw(&mut self, address: IpAddr, now: Instant) {
+        if let Some(attempt) = self.0.get_mut(&network(address)) {
+            attempt.count = attempt.count.saturating_sub(1);
+            attempt.next = now;
+        }
     }
 }
 
@@ -430,7 +444,10 @@ impl Access {
         });
         let role = role.await.ok().flatten();
         let role = role.ok_or(Refusal::WrongPassword(wait))?;
-        self.attempts().forget(address);
+        match role {
+            Role::Full => self.attempts().forget(address),
+            Role::View => self.attempts().withdraw(address, Instant::now()),
+        }
         Ok(role)
     }
 
@@ -492,16 +509,52 @@ impl Connected<IncomingStream<'_, TcpListener>> for Peer {
     }
 }
 
-impl Connected<IncomingStream<'_, TlsListener>> for Peer {
-    fn connect_info(stream: IncomingStream<'_, TlsListener>) -> Self {
-        Self(stream.remote_addr().ip())
+/// Number of the open connections of each address.
+#[derive(Clone, Default)]
+struct Connections(Arc<Mutex<HashMap<IpAddr, usize>>>);
+
+impl Connections {
+    /// One address must not use all connections. A page needs up to 7.
+    const MAX: usize = 50;
+
+    /// `None` if the address has too many connections.
+    fn open(&self, address: IpAddr) -> Option<Place> {
+        let address = network(address);
+        let mut counts = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let count = counts.entry(address).or_default();
+        (*count < Self::MAX).then(|| {
+            *count += 1;
+            Place {
+                connections: self.clone(),
+                address,
+            }
+        })
     }
 }
 
-/// An encrypted connection. The permit limits the number of connections.
-pub struct Connection {
+/// Counts a connection until its end.
+struct Place {
+    connections: Connections,
+    address: IpAddr,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut counts = self.connections.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = counts.get_mut(&self.address) {
+            *count -= 1;
+            if *count == 0 {
+                counts.remove(&self.address);
+            }
+        }
+    }
+}
+
+/// An encrypted connection. The two last values limit the number of connections.
+struct Connection {
     stream: TlsStream<TcpStream>,
     _permit: OwnedSemaphorePermit,
+    _place: Place,
 }
 
 impl AsyncRead for Connection {
@@ -557,7 +610,6 @@ pub fn bind(port: u16) -> Result<Vec<std::net::TcpListener>, Error> {
 
 /// Accepts encrypted connections. A slow browser does not stop the others.
 pub struct TlsListener {
-    address: SocketAddr,
     connections: mpsc::Receiver<(Connection, SocketAddr)>,
 }
 
@@ -567,11 +619,8 @@ impl TlsListener {
         config: Arc<ServerConfig>,
     ) -> io::Result<Self> {
         const MAX_CONNECTIONS: usize = 200;
-        let address = listeners
-            .first()
-            .ok_or(io::ErrorKind::InvalidInput)?
-            .local_addr()?;
         let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        let places = Connections::default();
         let (sender, connections) = mpsc::channel(1);
         for listener in listeners {
             let listener = TcpListener::from_std(listener)?;
@@ -580,13 +629,30 @@ impl TlsListener {
                 listener,
                 acceptor,
                 Arc::clone(&permits),
+                places.clone(),
                 sender.clone(),
             ));
         }
-        Ok(Self {
-            address,
-            connections,
-        })
+        Ok(Self { connections })
+    }
+
+    /// Answers the requests of all connections. A connection ends if it sends no complete request header
+    /// for some time. This has no effect on a WebSocket.
+    pub async fn serve(mut self, router: Router) -> Infallible {
+        const IDLE: Duration = Duration::from_secs(30);
+        while let Some((connection, address)) = self.connections.recv().await {
+            let router = router
+                .clone()
+                .layer(Extension(ConnectInfo(Peer(address.ip()))));
+            tokio::spawn(
+                http1::Builder::new()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(IDLE)
+                    .serve_connection(TokioIo::new(connection), TowerToHyperService::new(router))
+                    .with_upgrades(),
+            );
+        }
+        std::future::pending().await
     }
 }
 
@@ -594,6 +660,7 @@ async fn accept_all(
     listener: TcpListener,
     acceptor: TlsAcceptor,
     permits: Arc<Semaphore>,
+    places: Connections,
     sender: mpsc::Sender<(Connection, SocketAddr)>,
 ) {
     const HANDSHAKE: Duration = Duration::from_secs(10);
@@ -606,6 +673,9 @@ async fn accept_all(
                 continue;
             }
         };
+        let Some(place) = places.open(address.ip()) else {
+            continue;
+        };
         // Each audio packet must go immediately.
         let _ = stream.set_nodelay(true);
         let (acceptor, sender) = (acceptor.clone(), sender.clone());
@@ -615,26 +685,11 @@ async fn accept_all(
                 let connection = Connection {
                     stream,
                     _permit: permit,
+                    _place: place,
                 };
                 let _ = sender.send((connection, address)).await;
             }
         });
-    }
-}
-
-impl Listener for TlsListener {
-    type Io = Connection;
-    type Addr = SocketAddr;
-
-    async fn accept(&mut self) -> (Connection, SocketAddr) {
-        match self.connections.recv().await {
-            Some(connection) => connection,
-            None => std::future::pending().await,
-        }
-    }
-
-    fn local_addr(&self) -> io::Result<SocketAddr> {
-        Ok(self.address)
     }
 }
 
@@ -753,6 +808,38 @@ mod tests {
         for _ in 0..40 {
             now += attempts.register(a, now).unwrap();
         }
+    }
+
+    #[test]
+    fn view_password_does_not_remove_the_waiting_time() {
+        let mut attempts = Attempts::default();
+        let address: IpAddr = "192.0.2.1".parse().unwrap();
+        let mut now = Instant::now();
+        for seconds in [30, 60, 120] {
+            let wait = Duration::from_secs(seconds);
+            assert_eq!(attempts.register(address, now), Ok(wait));
+            now += wait;
+            // Each login with the view password is possible immediately, but the count stays.
+            for _ in 0..2 {
+                assert!(attempts.register(address, now).is_ok());
+                attempts.withdraw(address, now);
+            }
+        }
+    }
+
+    #[test]
+    fn one_address_cannot_use_all_connections() {
+        let connections = Connections::default();
+        let [a, b]: [IpAddr; 2] = ["192.0.2.1", "192.0.2.2"].map(|a| a.parse().unwrap());
+        let mut places: Vec<Place> = (0..Connections::MAX)
+            .map(|_| connections.open(a).unwrap())
+            .collect();
+        assert!(connections.open(a).is_none());
+        assert!(connections.open(b).is_some());
+        places.pop();
+        assert!(connections.open(a).is_some());
+        drop(places);
+        assert!(connections.0.lock().unwrap().is_empty());
     }
 
     #[test]
