@@ -154,6 +154,11 @@ pub enum Command {
     Unknown {
         reason: String,
     },
+    /// Gives the last 24 hours of the active station as JSON.
+    #[serde(skip)]
+    LongHistory {
+        answer: tokio::sync::mpsc::Sender<String>,
+    },
 }
 
 /// Message for the display.
@@ -252,11 +257,9 @@ enum Text<'a> {
         full: bool,
         points: Vec<HistoryPoint>,
     },
-    /// The last 24 hours of the active station.
-    LongHistory {
-        /// True if the points replace all points before them.
-        full: bool,
-        points: Vec<Minute>,
+    /// A new minute for the graphs of the last 24 hours. A page requests the minutes before it.
+    Minute {
+        point: &'a Minute,
     },
     /// Mean values of the last seconds.
     Reading {
@@ -322,8 +325,6 @@ pub struct Engine {
     streamer: Option<AudioStreamer>,
     history: VecDeque<HistoryPoint>,
     long_history: LongHistory,
-    /// The station of the last full `long_history` that the pages have.
-    sent_origin: Option<Origin>,
     /// Signal time since the start of the program.
     clock: f64,
 }
@@ -558,7 +559,6 @@ impl Engine {
             streamer: None,
             history: VecDeque::with_capacity(HISTORY_LEN),
             long_history: LongHistory::default(),
-            sent_origin: None,
             clock: 0.0,
         }
     }
@@ -798,10 +798,6 @@ impl Engine {
         // The page must remove the problems of the last station.
         self.send_findings();
         self.send_history();
-        // Most changes of the settings do not change the station.
-        if self.sent_origin != Some(self.origin()) {
-            self.send_long_history();
-        }
     }
 
     fn origin(&self) -> Origin {
@@ -844,15 +840,6 @@ impl Engine {
         });
     }
 
-    fn send_long_history(&mut self) {
-        let origin = self.origin();
-        self.send(&Text::LongHistory {
-            full: true,
-            points: self.long_history.of(&origin),
-        });
-        self.sent_origin = Some(origin);
-    }
-
     fn execute(&mut self, command: Command) {
         match command {
             Command::Settings { settings } => self.change_settings(*settings),
@@ -887,7 +874,6 @@ impl Engine {
             Command::Refresh => {
                 self.send_state();
                 self.send_history();
-                self.send_long_history();
                 self.send_findings();
                 if let Some(reading) = &self.reading {
                     self.send(&Text::Reading { reading });
@@ -1047,6 +1033,13 @@ impl Engine {
             }
             Command::FindDevices => self.send_devices(),
             Command::Unknown { reason } => self.reject(&reason.into()),
+            Command::LongHistory { answer } => {
+                let minutes = self.long_history.of(&self.origin());
+                if let Ok(text) = serde_json::to_string(&minutes) {
+                    // The page can be closed now.
+                    let _ = answer.try_send(text);
+                }
+            }
         }
     }
 
@@ -1627,10 +1620,7 @@ impl Engine {
             let now = jiff::Timestamp::now().as_second();
             let origin = self.origin();
             if let Some(minute) = self.long_history.add(now, &origin, point.values) {
-                self.send(&Text::LongHistory {
-                    full: false,
-                    points: vec![minute],
-                });
+                self.send(&Text::Minute { point: &minute });
             }
         }
         if let Some(frequency) = outcome.next {

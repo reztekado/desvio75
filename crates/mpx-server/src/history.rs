@@ -87,7 +87,8 @@ pub struct LongHistory {
 }
 
 impl LongHistory {
-    /// Adds values. `time` is in seconds since 1970. Gives the last minute if it is complete.
+    /// Adds values. `time` is in seconds since 1970. Gives the last minute if it is complete. After a
+    /// change between stations, the station can come back in the same minute, which then continues.
     pub fn add(&mut self, time: i64, origin: &Origin, values: Values) -> Option<Minute> {
         let time = time.div_euclid(MINUTE) * MINUTE;
         let values = values.rounded();
@@ -98,11 +99,20 @@ impl LongHistory {
             minute.high = minute.high.combine(values, f64::max);
             return None;
         }
+        let is_same = |m: &Minute| (m.time, &m.origin) == (time, origin);
+        let earlier = self.minutes.iter().rposition(is_same);
+        let earlier = earlier.and_then(|index| self.minutes.remove(index));
+        let (low, high) = earlier.map_or((values, values), |minute| {
+            (
+                minute.low.combine(values, f64::min),
+                minute.high.combine(values, f64::max),
+            )
+        });
         let complete = self.active.replace(Minute {
             origin: origin.clone(),
             time,
-            low: values,
-            high: values,
+            low,
+            high,
         })?;
         self.minutes.push_back(complete.clone());
         while self
@@ -174,6 +184,25 @@ mod tests {
         };
         assert_eq!(times(0), [0, 60, 180, 240, 360, 420]);
         assert_eq!(times(1), [60, 120, 240, 300, 420, 480]);
+    }
+
+    #[test]
+    fn a_minute_has_all_visits() {
+        let mut history = LongHistory::default();
+        let stations = [origin(100.0), origin(104.5)];
+        for second in 0..180 {
+            // Each visit has a different value.
+            let visit = second / 10;
+            let value = values(1e3 * f64::from(visit), None);
+            history.add(second.into(), &stations[visit as usize % 2], value);
+        }
+        let minutes = history.of(&stations[0]);
+        let ranges: Vec<_> = minutes
+            .iter()
+            .map(|m| (m.time, m.low.positive, m.high.positive))
+            .collect();
+        let expected = [(0, 0.0, 4e3), (60, 6e3, 10e3), (120, 12e3, 16e3)];
+        assert_eq!(ranges, expected);
     }
 
     #[test]

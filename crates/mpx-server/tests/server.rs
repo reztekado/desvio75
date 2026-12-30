@@ -522,6 +522,22 @@ fn view_password_permits_no_changes() {
     assert_eq!(state["running"], false);
     user.send(Message::text(START)).unwrap();
     wait(&mut viewer, |m| json(m, "report"));
+
+    // Both persons can get the graphs. After a logout, an open page of the session has no rights.
+    let answer = request(port, &remote, "GET /history", &headers, "");
+    assert_status(&answer, 200);
+    assert!(answer.contains("application/json"), "{answer}");
+    let headers = format!("Cookie: {full}\r\n");
+    let answer = request(port, &remote, "POST /logout", &headers, "");
+    assert_status(&answer, 200);
+    // The server can close the connection before this command.
+    let _ = user.send(Message::text(r#"{"command": "stop"}"#));
+    let start = Instant::now();
+    while user.read().is_ok() {
+        assert!(start.elapsed() < LIMIT, "the page is still open");
+    }
+    // The command had no effect, and the other session is still open.
+    wait(&mut viewer, |m| json(m, "report"));
 }
 
 /// A file comes to its end, and the last results stay.

@@ -163,8 +163,12 @@ impl Remote {
         RemoteStatus {
             settings: &self.settings,
             has_password: self.password.is_some(),
-            has_view_password: self.view_password.is_some(),
+            has_view_password: self.has_view_password(),
         }
+    }
+
+    pub fn has_view_password(&self) -> bool {
+        self.view_password.is_some()
     }
 
     pub fn access(&self) -> Access {

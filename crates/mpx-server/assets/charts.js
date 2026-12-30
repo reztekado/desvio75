@@ -263,7 +263,12 @@ export class Plot extends Surface {
       if (min > max) { open = false; continue; }
       const position = series.xs ? series.xs[n] : series.x0 + n * series.dx;
       const x = this.xOf(position);
-      if (open) c.lineTo(x, this.yOf(max)); else c.moveTo(x, this.yOf(max));
+      if (open) c.lineTo(x, this.yOf(max));
+      else {
+        // A single value between two gaps needs a width.
+        c.moveTo(series.isRange ? x - 1 : x, this.yOf(max));
+        if (series.isRange) c.lineTo(x + 1, this.yOf(max));
+      }
       if (max - min > 0) c.lineTo(x, this.yOf(min));
       open = true;
       first ??= x;
