@@ -198,6 +198,15 @@ impl Source {
         Ok(samples)
     }
 
+    /// Duration of the lost samples in seconds.
+    pub fn lost_seconds(&self) -> f64 {
+        match self {
+            Self::Tuner(tuner) => tuner.lost_seconds(),
+            Self::SoundCard(card) => card.lost_seconds(),
+            Self::MpxFile(..) | Self::SampleFile { .. } => 0.0,
+        }
+    }
+
     /// Frequency of the station relative to the center of the receiver signal.
     pub fn carrier_offset(&self) -> f64 {
         match self {

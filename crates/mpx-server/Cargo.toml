@@ -10,6 +10,8 @@ repository.workspace = true
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 cpal.workspace = true
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
 cpu-time = "1"
 mpx-alarm.workspace = true
 mpx-dsp.workspace = true

@@ -53,6 +53,9 @@ const LOGIN_PAGE: &str = include_str!("../assets/login.html");
 /// Files for a browser without a session.
 const PUBLIC_FILES: [&str; 4] = ["/style.css", "/login.js", "/icon.svg", "/login"];
 
+/// Longest time for a request without a session. It includes the check of the password.
+const PUBLIC_TIME: Duration = Duration::from_secs(30);
+
 /// Files of the display. They are a part of the program.
 const FILES: [(&str, &str, &str); 8] = [
     ("/", "text/html", include_str!("../assets/index.html")),
@@ -292,15 +295,10 @@ async fn serve(
         shared: Arc::clone(shared),
         hosts: None,
     };
-    let remote = axum::serve(
-        listener,
-        router(site).into_make_service_with_connect_info::<Peer>(),
-    );
     tokio::select! {
-        result = local => result?,
-        result = remote => result?,
+        result = local => Ok(result?),
+        never = listener.serve(router(site)) => match never {},
     }
-    Ok(())
 }
 
 fn router(site: Site) -> Router {
@@ -367,7 +365,11 @@ async fn check_access(State(site): State<Site>, mut request: Request, next: Next
             request.extensions_mut().insert(role);
             next.run(request).await
         }
-        None if is_public => next.run(request).await,
+        // A connection without a login must not stay open with a request that is not complete.
+        None if is_public => match tokio::time::timeout(PUBLIC_TIME, next.run(request)).await {
+            Ok(response) => response,
+            Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+        },
         None if path == "/" => file("text/html", LOGIN_PAGE),
         None => StatusCode::UNAUTHORIZED.into_response(),
     }
@@ -634,30 +636,45 @@ async fn receive_file(body: Body, path: &Path) -> Result<(), Error> {
 }
 
 /// Parts of the condition that a person who can only look does not get: addresses, the names of the
-/// receivers of messages, and the directories of the computer.
-const PRIVATE_PARTS: [&str; 9] = [
+/// receivers of messages, and the directories of the computer. The errors can also contain them.
+const PRIVATE_PARTS: [&str; 12] = [
     "/settings_file",
     "/settings_error",
     "/settings/file",
     "/reports_directory",
     "/monitoring/directory",
+    "/monitoring/error",
+    "/monitoring/results",
     "/monitoring/settings/notify",
     "/recorder/directory",
+    "/recorder/error",
     "/remote",
     "/uecp",
 ];
+
+/// Text for each error, for a person who can only look.
+const PUBLIC_ERROR: &str =
+    "The program has a problem. The person who operates it can see the reason.";
 
 /// The text for a person who can only look.
 fn public_text(text: &str) -> String {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) else {
         return String::new();
     };
-    if value["type"] == "state" {
-        for part in PRIVATE_PARTS {
-            if let Some(part) = value.pointer_mut(part) {
-                part.take();
+    let error = match value["type"].as_str() {
+        Some("state") => {
+            for part in PRIVATE_PARTS {
+                if let Some(part) = value.pointer_mut(part) {
+                    part.take();
+                }
             }
+            "error"
         }
+        Some("error") => "message",
+        _ => return value.to_string(),
+    };
+    if value[error].is_string() {
+        value[error] = PUBLIC_ERROR.into();
     }
     value.to_string()
 }
@@ -791,12 +808,13 @@ async fn serve_display(mut socket: WebSocket, shared: Arc<Shared>, role: Role) {
                     client.subscribe(request.subscribe);
                 } else if role == Role::View {
                     // The page does not send commands with this role.
-                } else if let Ok(command) = serde_json::from_str::<Command>(&text) {
+                } else {
+                    let command = serde_json::from_str(&text).unwrap_or_else(|error| Command::Unknown {
+                        reason: format!("The program cannot use this request: {error}"),
+                    });
                     if client.shared.commands.send(command).is_err() {
                         return;
                     }
-                } else {
-                    eprintln!("The display sent a request that is not known: {text}");
                 }
             }
         }
@@ -852,6 +870,27 @@ mod tests {
         ));
         assert!(!check("fm.example.com:8074", Some("https://example.com")));
         assert!(!is_same_site(&HeaderMap::new()));
+    }
+
+    #[test]
+    fn viewers_get_no_directories_in_errors() {
+        let state = serde_json::json!({
+            "type": "state", "error": "/private/a", "running": false,
+            "monitoring": {"error": "/private/b", "active": [], "results": {"email": {"Err": "x@private"}}},
+            "recorder": {"error": "/private/c"},
+        });
+        let text = public_text(&state.to_string());
+        assert!(
+            !text.contains("private") && text.contains(PUBLIC_ERROR),
+            "{text}"
+        );
+        let text = public_text(r#"{"type": "error", "message": "/private/d"}"#);
+        assert!(
+            !text.contains("private") && text.contains(PUBLIC_ERROR),
+            "{text}"
+        );
+        let text = public_text(r#"{"type": "state", "error": null}"#);
+        assert!(!text.contains(PUBLIC_ERROR));
     }
 
     #[test]

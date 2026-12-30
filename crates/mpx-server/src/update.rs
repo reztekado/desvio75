@@ -152,7 +152,7 @@ impl Program {
 
     /// Puts a different file in the place of the program. Gives the location of the old one.
     pub fn replace(&self, candidate: &Path) -> Result<PathBuf, Error> {
-        let old = self.free_name();
+        let old = self.free_name(candidate);
         fs::rename(&self.path, &old)?;
         if let Err(error) = fs::rename(candidate, &self.path) {
             fs::rename(&old, &self.path)?;
@@ -161,14 +161,16 @@ impl Program {
         Ok(old)
     }
 
-    /// Windows cannot remove an old version that still waits for the end of this one.
-    fn free_name(&self) -> PathBuf {
+    /// Windows cannot remove an old version that still waits for the end of this one. After an update
+    /// that failed, `candidate` is the old version, thus it must stay.
+    fn free_name(&self, candidate: &Path) -> PathBuf {
         let names = (0u32..).map(|n| match n {
             0 => self.sibling("old"),
             n => self.sibling(&format!("old-{n}")),
         });
         names
             .into_iter()
+            .filter(|path| path != candidate)
             .find(|path| match fs::remove_file(path) {
                 Ok(()) => true,
                 Err(error) => error.kind() == ErrorKind::NotFound,
@@ -259,8 +261,13 @@ mod tests {
         }
         let old = directory.join("desvio75-old.exe");
         assert_eq!(fs::read_to_string(&old).unwrap(), "2");
+        // The new version does not start, thus the old one comes back.
+        let failed = program.replace(&old).unwrap();
+        assert_eq!(read(), "2");
+        assert_eq!(fs::read_to_string(failed).unwrap(), "3");
+        assert!(!old.exists());
         // Without a new file, the program stays.
         assert!(program.replace(&directory.join("missing")).is_err());
-        assert_eq!(read(), "3");
+        assert_eq!(read(), "2");
     }
 }

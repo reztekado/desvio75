@@ -61,7 +61,9 @@ pub struct SoundCard {
     /// The input stops when this value is dropped.
     _stream: Stream,
     blocks: Receiver<Vec<f32>>,
-    lost_blocks: Arc<AtomicU64>,
+    /// Number of samples that the program did not get.
+    lost_samples: Arc<AtomicU64>,
+    sample_rate: u32,
     resampler: Resampler,
     bandwidth: f64,
     /// Changes the sample values to Hz.
@@ -106,10 +108,10 @@ impl SoundCard {
         };
 
         let (sender, blocks) = sync_channel(QUEUE_BLOCKS);
-        let lost_blocks = Arc::new(AtomicU64::new(0));
+        let lost_samples = Arc::new(AtomicU64::new(0));
         let queue = Queue {
             sender,
-            lost_blocks: Arc::clone(&lost_blocks),
+            lost_samples: Arc::clone(&lost_samples),
             channel,
         };
         let stream = match supported.sample_format() {
@@ -122,7 +124,8 @@ impl SoundCard {
         Ok(Self {
             _stream: stream,
             blocks,
-            lost_blocks,
+            lost_samples,
+            sample_rate,
             resampler,
             bandwidth,
             scale: full_scale as f32,
@@ -134,9 +137,10 @@ impl SoundCard {
         self.bandwidth
     }
 
-    /// Number of interruptions of the input signal.
-    pub fn lost_blocks(&self) -> u64 {
-        self.lost_blocks.load(Ordering::Relaxed)
+    /// Duration of the lost samples in seconds. After an interruption in the sound system, this is only
+    /// an estimate.
+    pub fn lost_seconds(&self) -> f64 {
+        self.lost_samples.load(Ordering::Relaxed) as f64 / f64::from(self.sample_rate)
     }
 
     /// Waits for the next samples in Hz at the MPX sample rate.
@@ -156,7 +160,7 @@ impl SoundCard {
 /// Sends the samples from the thread of the sound card.
 struct Queue {
     sender: SyncSender<Vec<f32>>,
-    lost_blocks: Arc<AtomicU64>,
+    lost_samples: Arc<AtomicU64>,
     channel: usize,
 }
 
@@ -167,19 +171,25 @@ impl Queue {
         f32: FromSample<T>,
     {
         let channels = usize::from(config.channels);
-        let interruptions = Arc::clone(&self.lost_blocks);
+        let interruptions = Arc::clone(&self.lost_samples);
+        // The sound system does not tell the length of an interruption: 10 ms.
+        let interruption = u64::from(config.sample_rate / 100);
         device.build_input_stream(
             config,
             move |data: &[T], _| {
                 let samples = data.iter().skip(self.channel).step_by(channels);
-                let block = samples.map(|&x| f32::from_sample(x)).collect();
+                let block: Vec<f32> = samples.map(|&x| f32::from_sample(x)).collect();
+                let count = block.len() as u64;
                 // This function must not wait, because the sound card would lose samples.
                 if self.sender.try_send(block).is_err() {
-                    self.lost_blocks.fetch_add(1, Ordering::Relaxed);
+                    self.lost_samples.fetch_add(count, Ordering::Relaxed);
                 }
             },
-            move |_| {
-                interruptions.fetch_add(1, Ordering::Relaxed);
+            move |error| {
+                // After a permanent error, no more samples come, and `read` gives an error.
+                if error.kind() == cpal::ErrorKind::Xrun {
+                    interruptions.fetch_add(interruption, Ordering::Relaxed);
+                }
             },
             None,
         )

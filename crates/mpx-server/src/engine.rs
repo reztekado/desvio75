@@ -149,6 +149,11 @@ pub enum Command {
     TestAlarm,
     /// Looks for dongles and sound cards.
     FindDevices,
+    /// The web server cannot read a request. The page then gets the error and the active settings.
+    #[serde(skip)]
+    Unknown {
+        reason: String,
+    },
 }
 
 /// Message for the display.
@@ -304,7 +309,7 @@ pub struct Engine {
     findings: Vec<Finding>,
     /// Time of the next attempt to start after an error.
     retry: Option<Instant>,
-    /// Frequency before the program changed between the stations of the list.
+    /// Station of the user, while the receiver is at one of the list. The settings have the active one.
     home_mhz: Option<f64>,
     state: State,
     active: Option<Active>,
@@ -458,11 +463,11 @@ impl Active {
         let mut status = InputStatus {
             converter_peak_dbfs: adc.peak_dbfs(),
             clipped_percent: adc.clipped_fraction() * 100.0,
+            lost_seconds: self.source.lost_seconds(),
             ..Default::default()
         };
         if let Source::Tuner(tuner) = &self.source {
             status.gain = Some(tuner.gain);
-            status.lost_seconds = tuner.lost_seconds();
             status.level = report.reflection.as_ref().and_then(|reflection| {
                 tuner.profile.level.as_ref()?.input_level(
                     reflection.level_dbfs,
@@ -563,6 +568,7 @@ impl Engine {
         self.uecp.start(&self.storage.contents.uecp);
         loop {
             self.check_storage();
+            self.return_home();
             let recorder = &self.storage.contents.recorder;
             if self.monitoring.poll() | self.recorder.poll(recorder) {
                 self.send_state();
@@ -739,8 +745,13 @@ impl Engine {
         }
     }
 
-    fn save(&self) {
-        if let Err(error) = self.storage.save() {
+    /// Writes the settings file. It gets the station of the user, and not the one of the list.
+    fn save(&mut self) {
+        let active = self.storage.contents.settings.frequency_mhz;
+        self.storage.contents.settings.frequency_mhz = self.home_mhz.unwrap_or(active);
+        let result = self.storage.save();
+        self.storage.contents.settings.frequency_mhz = active;
+        if let Err(error) = result {
             self.reject(&error);
         }
     }
@@ -784,6 +795,8 @@ impl Engine {
         ));
         self.history.clear();
         self.send_state();
+        // The page must remove the problems of the last station.
+        self.send_findings();
         self.send_history();
         // Most changes of the settings do not change the station.
         if self.sent_origin != Some(self.origin()) {
@@ -822,6 +835,12 @@ impl Engine {
         self.send(&Text::History {
             full: true,
             points: self.history.iter().copied().collect(),
+        });
+    }
+
+    fn send_findings(&self) {
+        self.send(&Text::Condition {
+            findings: &self.findings,
         });
     }
 
@@ -869,9 +888,7 @@ impl Engine {
                 self.send_state();
                 self.send_history();
                 self.send_long_history();
-                self.send(&Text::Condition {
-                    findings: &self.findings,
-                });
+                self.send_findings();
                 if let Some(reading) = &self.reading {
                     self.send(&Text::Reading { reading });
                 }
@@ -1029,6 +1046,7 @@ impl Engine {
                     .send_test(&contents.monitoring.settings, frequency);
             }
             Command::FindDevices => self.send_devices(),
+            Command::Unknown { reason } => self.reject(&reason.into()),
         }
     }
 
@@ -1037,7 +1055,7 @@ impl Engine {
     fn recorder_settings(&self) -> RecorderSettings {
         let contents = &self.storage.contents;
         let monitoring = &contents.monitoring.settings;
-        let is_moving = monitoring.rotates && monitoring.is_on();
+        let is_moving = monitoring.is_rotating();
         let is_file = contents.settings.source == SourceKind::File;
         RecorderSettings {
             audio: contents.recorder.audio && !is_moving && !is_file && self.state.running,
@@ -1128,9 +1146,7 @@ impl Engine {
         }
         if let Some(findings) = findings.filter(|findings| *findings != self.findings) {
             self.findings = findings;
-            self.send(&Text::Condition {
-                findings: &self.findings,
-            });
+            self.send_findings();
         }
     }
 
@@ -1138,12 +1154,11 @@ impl Engine {
         let contents = &self.storage.contents;
         self.monitoring.change(&contents.monitoring);
         self.save();
+        if self.return_home() {
+            return;
+        }
         let settings = &self.storage.contents.monitoring.settings;
-        let next = if settings.rotates && settings.is_on() {
-            settings.next_frequency(self.storage.contents.settings.frequency_mhz)
-        } else {
-            self.home_mhz.take()
-        };
+        let next = settings.next_frequency(self.storage.contents.settings.frequency_mhz);
         match next {
             Some(frequency) if self.can_rotate() => self.rotate(frequency),
             _ => {
@@ -1162,13 +1177,41 @@ impl Engine {
         })
     }
 
-    /// Changes to a station of the list, or back. This does not change the file with the settings.
-    fn rotate(&mut self, frequency_mhz: f64) {
-        let settings = &mut self.storage.contents.settings;
-        let before = std::mem::replace(&mut settings.frequency_mhz, frequency_mhz);
-        if self.storage.contents.monitoring.settings.rotates {
-            self.home_mhz.get_or_insert(before);
+    /// Goes back to the station of the user after the end of the changes between stations, as soon as this
+    /// is possible. Gives true if the station is different now.
+    fn return_home(&mut self) -> bool {
+        let contents = &mut self.storage.contents;
+        if self.home_mhz.is_none() || contents.monitoring.settings.is_rotating() {
+            return false;
         }
+        if self.can_rotate() {
+            if let Some(home) = self.home_mhz.take() {
+                self.change_station(home);
+            }
+            return true;
+        }
+        // During an inspection, a test or a calibration, the receiver must stay.
+        let is_free = self.active.is_none() && self.test.is_none() && self.calibration.is_none();
+        let settings = &mut self.storage.contents.settings;
+        if !is_free || !matches!(settings.source, SourceKind::RtlSdr | SourceKind::Simulator) {
+            return false;
+        }
+        if let Some(home) = self.home_mhz.take() {
+            settings.frequency_mhz = home;
+        }
+        self.send_state();
+        true
+    }
+
+    /// Changes to a station of the list. This does not change the file with the settings.
+    fn rotate(&mut self, frequency_mhz: f64) {
+        let now = self.storage.contents.settings.frequency_mhz;
+        self.home_mhz.get_or_insert(now);
+        self.change_station(frequency_mhz);
+    }
+
+    fn change_station(&mut self, frequency_mhz: f64) {
+        self.storage.contents.settings.frequency_mhz = frequency_mhz;
         if let Some(Source::Tuner(tuner)) = self.active.take().map(|active| active.source) {
             self.tune(tuner);
         }
@@ -1245,6 +1288,13 @@ impl Engine {
         }
         let new_output = settings.audio.output.clone();
         let old = std::mem::replace(&mut self.storage.contents.settings, settings);
+        let contents = &self.storage.contents;
+        // A new selection of the user replaces the station before the changes between stations.
+        if !contents.monitoring.settings.is_rotating()
+            && old.frequency_mhz != contents.settings.frequency_mhz
+        {
+            self.home_mhz = None;
+        }
         self.save();
         self.apply_settings(&old);
         // The messages of errors come last.

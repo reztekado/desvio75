@@ -129,7 +129,7 @@ fn web_page_replaces_the_program() {
 #[test]
 fn old_version_comes_back_if_the_new_one_does_not_start() {
     let program = install("rollback");
-    let old = program.with_file_name("previous.exe");
+    let old = program.with_file_name(format!("desvio75-old{}", std::env::consts::EXE_SUFFIX));
     let mut bytes = fs::read(&program).unwrap();
     bytes.push(0);
     fs::write(&old, &bytes).unwrap();

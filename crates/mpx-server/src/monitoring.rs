@@ -91,6 +91,11 @@ impl MonitoringSettings {
         self.logs || self.has_alarms
     }
 
+    /// True if the receiver must change between the stations of the list.
+    pub fn is_rotating(&self) -> bool {
+        self.rotates && self.is_on()
+    }
+
     fn channel(&self, frequency_mhz: f64) -> Option<&Channel> {
         let mut channels = self.channels.iter();
         channels.find(|channel| is_same(channel.frequency_mhz, frequency_mhz))
@@ -98,7 +103,7 @@ impl MonitoringSettings {
 
     /// Frequency of the next station. `None` if the receiver must stay.
     pub fn next_frequency(&self, now: f64) -> Option<f64> {
-        if !self.rotates || !self.is_on() {
+        if !self.is_rotating() {
             return None;
         }
         let frequencies = self.channels.iter().map(|channel| channel.frequency_mhz);
@@ -234,6 +239,11 @@ impl Monitoring {
     pub fn start(&mut self, settings: &MonitoringSettings, frequency_mhz: f64) {
         self.interval = IntervalMeter::default();
         self.time = 0.0;
+        // With a change between stations, the alarms of the others wait for the next visit.
+        let events = self.watcher.end_others(|mhz| {
+            is_same(mhz, frequency_mhz) || settings.is_rotating() && settings.channel(mhz).is_some()
+        });
+        self.add_events(events);
         self.set_receiver(settings, frequency_mhz, None);
     }
 

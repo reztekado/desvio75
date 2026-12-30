@@ -2067,8 +2067,9 @@ function settings() {
   const choice = (key, options, value) => add(key,
     element("select", {}, ...options.map(([id, name]) => element("option", { textContent: name, selected: id === value }))),
     (input) => options[input.selectedIndex][0]);
-  const numeric = (key, value, step = "any") => add(key,
-    element("input", { type: "number", step, value: value ?? "" }), (input) => (input.value === "" ? null : Number(input.value)));
+  /** Only a value that is optional can be empty. */
+  const numeric = (key, value, properties = {}) => add(key,
+    element("input", { type: "number", step: "any", required: true, value: value ?? "", ...properties }), (input) => (input.value === "" ? null : Number(input.value)));
   const check = (key, value) => add(key, element("input", { type: "checkbox", checked: value }), (input) => input.checked);
   /** Slider. The label shows its value as the text `describe(value)`. */
   const slider = (key, name, { min, max, step }, value, describe, help) => {
@@ -2125,9 +2126,9 @@ function settings() {
           "For the screen Mask. Swept looks at one frequency at a time, as the analyzer in ITU-R SM.1268. Real-time looks at all frequencies at the same time. It sees all short peaks and is stricter than the standard."),
         field("Measure RDS2", check("rds2", s.rds2),
           "Measures the additional RDS subcarriers at 66.5, 71.25 and 76 kHz. Few stations use them."),
-        field("SCA 1 (kHz)", numeric("sca_1", s.sca_khz[0]),
+        field("SCA 1 (kHz)", numeric("sca_1", s.sca_khz[0], { required: false }),
           "Frequency of an additional FM subcarrier from 41 to 92 kHz, for example 67 kHz. The program measures its level and its modulation. Empty: no measurement."),
-        field("SCA 2 (kHz)", numeric("sca_2", s.sca_khz[1]), "Frequency of a second subcarrier, for example 92 kHz. Empty: no measurement.")),
+        field("SCA 2 (kHz)", numeric("sca_2", s.sca_khz[1], { required: false }), "Frequency of a second subcarrier, for example 92 kHz. Empty: no measurement.")),
       card("Audio output",
         field("Output", choice("audio_output", deviceOptions(app.devices.audio_outputs, s.audio.output, "Standard output"), s.audio.output),
           "Loudspeaker or headphones for Listen. Standard output uses the selection of your system. This has no effect on the measurements.")),
@@ -2137,7 +2138,7 @@ function settings() {
       card("Sound card or WAV file with an MPX signal",
         field("Input", choice("sound_card", deviceOptions(app.devices.sound_cards, s.sound_card, "First input"), s.sound_card),
           "Sound card input for the source Sound card (MPX). Connect the MPX output of a receiver, an encoder or an audio processor."),
-        field("Sample rate (Hz)", numeric("sound_card_rate", s.sound_card_rate, 1),
+        field("Sample rate (Hz)", numeric("sound_card_rate", s.sound_card_rate, { step: 1, min: 1 }),
           "Use 192000 Hz. The sound card must support this value. Lower usual values, such as 96000 Hz, cannot include RDS. A WAV file has its own sample rate."),
         field("Deviation for full range (kHz)", numeric("mpx_full_scale_khz", s.mpx_full_scale_khz),
           "Deviation that gives the highest value (0 dBFS) of the sound card or WAV file. All deviations depend on it. Measure a signal with a known deviation, for example a pilot of 6.75 kHz, and change this value until the reading is correct."),
@@ -2701,7 +2702,7 @@ function alarms() {
       }
       password.placeholder = m.has_email_password ? "The password is stored" : "";
       for (const [kind, node] of Object.entries(outcome)) {
-        const value = m.results[kind];
+        const value = m.results?.[kind];
         node.hidden = !value;
         if (!value) continue;
         const error = value.Err;
@@ -2751,7 +2752,12 @@ function recorder() {
   const active = element("ul", { className: "changes" });
   const list = element("tbody");
   const status = element("p", { className: "muted path" });
-  const back = button("Back to the receiver", () => changeSettings({ source: store.get("source-before", "rtl_sdr") }));
+  /** Settings that a recording replaces. */
+  const REPLACED = ["source", "frequency_mhz", "offset_khz", "mpx_full_scale_khz", "mpx_channel"];
+  const back = button("Back to the receiver", () => {
+    changeSettings(store.get("settings-before", null) ?? { source: "rtl_sdr" });
+    store.set("settings-before", null);
+  });
 
   /** Uses a recording as the signal source. */
   function measure(name) {
@@ -2759,7 +2765,7 @@ function recorder() {
     const file = directory + (directory.includes("\\") ? "\\" : "/") + name;
     const [, mhz] = name.match(/_([\d.]+)MHz/) ?? [];
     const [, offset] = name.match(/_iq_(-?[\d.]+)kHz/) ?? [];
-    if (settings.source !== "file") store.set("source-before", settings.source);
+    if (settings.source !== "file") store.set("settings-before", Object.fromEntries(REPLACED.map((key) => [key, settings[key]])));
     changeSettings({ source: "file", file, ...(mhz && { frequency_mhz: Number(mhz) }), ...(offset ? { offset_khz: Number(offset) } : { mpx_full_scale_khz: 150, mpx_channel: 0 }) });
   }
 

@@ -641,6 +641,77 @@ fn stations_are_monitored() {
     assert_eq!(files, 2, "one file with values and one with alarms");
 }
 
+/// The receiver goes back to the station of the user one time, also after a stop. The settings file always
+/// has this station.
+#[test]
+fn station_of_the_user_comes_back() {
+    let server = TestServer::start("home");
+    let mut socket = connect(&server.url, server.url.trim_end_matches('/')).unwrap();
+    let state = wait(&mut socket, |m| {
+        json(m, "state").filter(|s| s["running"] == true)
+    });
+    let mut settings = state["monitoring"]["settings"].clone();
+    settings["rotates"] = true.into();
+    settings["channels"] = serde_json::json!([{"frequency_mhz": 91.3}, {"frequency_mhz": 97.3}]);
+    let mut change = |socket: &mut WebSocket<TcpStream>, logs: bool, keep_days: u32| {
+        settings["logs"] = logs.into();
+        settings["keep_days"] = keep_days.into();
+        let request = serde_json::json!({"command": "monitoring", "settings": settings});
+        socket.send(Message::text(request.to_string())).unwrap();
+        wait(socket, |m| {
+            let is_new = |s: &serde_json::Value| {
+                let new = &s["monitoring"]["settings"];
+                new["keep_days"] == keep_days && (s["settings"]["frequency_mhz"] == 104.5) != logs
+            };
+            json(m, "state").filter(is_new)
+        })
+    };
+    change(&mut socket, true, 1);
+    socket
+        .send(Message::text(
+            r#"{"command": "prefer", "key": "screen", "value": "Monitor"}"#,
+        ))
+        .unwrap();
+    // The program writes the file a short time after the last change.
+    thread::sleep(Duration::from_secs(1));
+    let text = std::fs::read_to_string(settings_file("home")).unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(stored["settings"]["frequency_mhz"], 104.5);
+    // The rotation is still selected, but it has no function without the log.
+    change(&mut socket, false, 2);
+    change(&mut socket, false, 3);
+    // Now the receiver is stopped before the end of the changes.
+    change(&mut socket, true, 4);
+    socket
+        .send(Message::text(r#"{"command": "stop"}"#))
+        .unwrap();
+    wait(&mut socket, |m| {
+        json(m, "state").filter(|s| s["running"] == false)
+    });
+    change(&mut socket, false, 5);
+}
+
+/// The page gets an error and the active settings, thus its next change does not contain the wrong value.
+#[test]
+fn unknown_requests_give_an_error() {
+    let server = TestServer::start("unknown");
+    let mut socket = connect(&server.url, server.url.trim_end_matches('/')).unwrap();
+    let state = wait(&mut socket, |m| {
+        json(m, "state").filter(|s| s["running"] == true)
+    });
+    let mut settings = state["settings"].clone();
+    settings["loss_db"] = serde_json::Value::Null;
+    let request = serde_json::json!({"command": "settings", "settings": settings});
+    socket.send(Message::text(request.to_string())).unwrap();
+    let state = wait(&mut socket, |m| json(m, "state"));
+    assert_eq!(state["settings"]["loss_db"], 0.0);
+    wait(&mut socket, |m| json(m, "error"));
+    // A new start removes the problems of the last station from the page.
+    socket.send(Message::text(START)).unwrap();
+    let condition = wait(&mut socket, |m| json(m, "condition"));
+    assert_eq!(condition["findings"], serde_json::json!([]));
+}
+
 /// An MPX recording becomes the signal source, and the values can be stored for a comparison.
 #[test]
 fn recordings_can_be_measured() {
