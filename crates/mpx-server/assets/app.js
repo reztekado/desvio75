@@ -830,8 +830,12 @@ class ColorBar {
     this.node = element("div", { className: `color-bar ${vertical ? "vertical" : ""}` },
       ...(vertical ? [this.value] : []),
       element("div", { className: "track" }, this.amount, this.mark), this.name);
+    this.setColors(colors);
+  }
+
+  setColors(colors) {
     const stops = colors.map(([value, name]) => `${name.startsWith("#") ? name : `var(--${name})`} ${this.position(value)}%`);
-    this.node.style.setProperty("--colors", `linear-gradient(to ${vertical ? "top" : "right"}, ${stops.join(", ")})`);
+    this.node.style.setProperty("--colors", `linear-gradient(to ${this.vertical ? "top" : "right"}, ${stops.join(", ")})`);
   }
 
   show(value, mark = null, text = "") {
@@ -849,10 +853,12 @@ const NOISE_BAR = {
   name: "C/N", vertical: true, scale: [[0, 0], [60, 100]],
   colors: [[0, "critical"], [USABLE_NOISE - 4, "critical"], [USABLE_NOISE, "warning"], [GOOD_NOISE - 4, "warning"], [GOOD_NOISE, "good"]],
 };
-const LEVEL_BAR = {
-  name: "dBµV", vertical: true, scale: [[0, 0], [110, 100]],
-  colors: [[0, "#1020c0"], [38, "#2080c0"], [66, "#20c040"], [110, "#d0e020"]],
-};
+const LEVEL_BAR = { name: "dBµV", vertical: true, scale: [[0, 0], [110, 100]], colors: [] };
+/** Minimum field strength in dBµV/m for stereo in ITU-R BS.412-9, Table 1, with the color from this value. */
+const FIELD_LIMITS = [["rural", 54, "#30a0e8"], ["urban", 66, "#20b040"], ["large cities", 74, "#80ff80"]];
+/** The colors for the input level, which depend on the difference between the field strength and this level. */
+const levelColors = (difference) => FIELD_LIMITS.reduce(
+  (colors, [, limit, color]) => [...colors, [limit - difference - 2, colors.at(-1)[1]], [limit - difference, color]], [[0, "#1020c0"]]);
 /** The last part of the scale is only for the overload, because the peak cannot be higher than 0 dBFS. */
 const CONVERTER_BAR = {
   name: "I/Q", vertical: true, scale: [[-48, 0], [-12, 50], [-3, 78], [OVERLOAD, 90], [0, 100]],
@@ -914,7 +920,6 @@ function monitor() {
     converter: new ColorBar(CONVERTER_BAR),
   };
   bars.noise.node.title = "Carrier to noise ratio in 200 kHz (estimate) in dB. The colors are those of the frequency";
-  bars.level.node.title = "Input level";
   bars.converter.node.title = "Peak at the converter in dBFS. Blue: too low. Green: from −12 dB. Yellow: less than 3 dB to the overload. Red: overload";
 
   const tile = (name, unit, className, title) => {
@@ -1059,7 +1064,13 @@ function monitor() {
       bars.noise.show(r.carrier_to_noise, null, number(r.carrier_to_noise, 0));
       const level = input.level;
       bars.level.node.hidden = !level;
-      if (level) bars.level.show(level.dbuv, null, number(level.dbuv, 0));
+      if (level) {
+        const difference = fieldStrength(0, app.state.settings.frequency_mhz, erpSettings().gain);
+        bars.level.setColors(levelColors(difference));
+        bars.level.show(level.dbuv, null, number(level.dbuv, 0));
+        bars.level.node.title = `Input level in dBµV. The field strength is approximately ${number(level.dbuv + difference, 0)} dBµV/m with the antenna gain in the screen Condition. `
+          + `Minimum for stereo in ITU-R BS.412: ${FIELD_LIMITS.map(([area, limit]) => `${limit} (${area})`).join(", ")}`;
+      }
       bars.converter.node.hidden = !r.reflection;
       bars.converter.show(input.converter_peak_dbfs, null, number(input.converter_peak_dbfs, 0));
 
@@ -2823,6 +2834,8 @@ function adjustment() {
 
 /** Free-space calculation of the field strength and the ERP. The antenna factor is for 50 Ω. */
 const fieldStrength = (dbuv, mhz, gainDbi) => dbuv + 20 * Math.log10(mhz) - gainDbi - 29.78;
+/** Distance in km, gain of the antenna in dBi and additional loss in dB. */
+const erpSettings = () => store.get("erp", { km: "", gain: 2.15, loss: 0 });
 /** 1 kW ERP from a half-wave dipole gives 106.92 dBµV/m at 1 km. */
 const erpFromField = (dbuvPerMetre, km, lossDb) => 10 ** ((dbuvPerMetre - 106.92 + 20 * Math.log10(km) + lossDb) / 10);
 const powerText = (kw) => (kw >= 1 ? `${number(kw, 2)} kW` : `${number(kw * 1e3, kw < 0.01 ? 2 : 0)} W`);
@@ -2876,7 +2889,7 @@ function condition() {
     showErp();
   }
 
-  const saved = store.get("erp", { km: "", gain: 2.15, loss: 0 });
+  const saved = erpSettings();
   const inputs = Object.fromEntries([["km", 0.01], ["gain", -40], ["loss", -40]].map(([key, min]) =>
     [key, element("input", { id: `erp-${key}`, type: "number", step: "any", min, value: saved[key], oninput: () => { store.set("erp", values()); showErp(); } })]));
   const known = element("input", { id: "erp-known", type: "number", step: "any", min: 0, placeholder: "kW" });
@@ -2914,7 +2927,7 @@ function condition() {
       element("form", { className: "settings", onsubmit: (event) => event.preventDefault() },
         card(["Transmitter power (ERP) ", element("small", { textContent: "estimate from the received level" })], erpText, erpHelp,
           field("Distance (km)", inputs.km, "Between the transmitting antenna and your antenna."),
-          field("Gain of your antenna (dBi)", inputs.gain, "A half-wave dipole has 2.15 dBi. The loss of the cable is in Settings."),
+          field("Gain of your antenna (dBi)", inputs.gain, "A half-wave dipole has 2.15 dBi. The loss of the cable is in Settings. The colors of the bar dBµV in the screen Monitor also use this gain."),
           field("Additional path loss (dB)", inputs.loss, "0 dB is free space, with a direct view between the antennas. Usually, the loss is higher."),
           field("Known ERP (kW)", element("div", { className: "toolbar" }, known, useKnown), "If you know the correct ERP, the program can calculate the path loss. After that, the estimate shows changes of the power.")))),
     condition(findings) {

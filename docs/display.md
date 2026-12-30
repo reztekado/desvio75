@@ -82,6 +82,13 @@ the SCA subcarriers stay in kHz.
 
   The color does not include reflections of the signal and signals from other stations. The bar *C/N* has the same
   colors.
+- **Bar dBµV:** the input level, which needs a calibration. The colors compare the field strength with the minimum
+  values for stereo in [ITU-R BS.412-9](https://www.itu.int/rec/R-REC-BS.412/en), Table 1. Dark blue is too low, light
+  blue is sufficient in rural areas (54 dBµV/m), green in urban areas (66 dBµV/m), and bright green in large cities
+  (74 dBµV/m). The program calculates the field strength from the input level, the frequency and the gain of your
+  antenna. Type the gain in the screen *Condition* and the loss of the cable in *Settings*. The standard uses the
+  median at a height of 10 m, thus the color does not prove the coverage of a station. With an indoor antenna, it is
+  only a rough guide.
 - **Bar I/Q:** the highest peak at the converter of the receiver. Blue is too low, and green is the best range from
   −12 dBFS. Yellow is less than 3 dB to the overload, and red is the overload. The scale has more space near 0 dBFS.
 - **Numbers:** green is surely in the limits, and yellow is near or outside the limits. See
