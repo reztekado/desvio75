@@ -32,8 +32,22 @@ program shows the mean value of the available time.
 
 ## Pilot
 
-Level, frequency and amplitude modulation. AM on the pilot shows multipath reception, or clipping
-in the audio processor. Below 0.5 kHz, the program shows that there is no pilot.
+Level, frequency and amplitude modulation. Below 0.5 kHz, the program shows that there is no pilot.
+
+**Pilot AM** shows clipping of the full MPX signal after the stereo generator (composite clipper), or multipath reception.
+In a simulation with noise and tones as the program, a clipper at 75 kHz gives these values:
+
+| Peak of the signal before the clipper | Pilot AM | Pilot level |
+|---|---|---|
+| No clipping | 0.01% | 6.75 kHz |
+| Approximately 90 kHz | 0.3% | 6.75 kHz |
+| 107 kHz | 1.7% | 6.74 kHz |
+| 133 kHz | 6.7% | 6.64 kHz |
+| 175 kHz | 21% | 6.21 kHz |
+
+A clipper that protects the pilot does not change it, thus a low value is no proof that there is no clipping. Noise also
+increases the value: 0.5% with a C/N of 40 dB and 1.7% with 30 dB. An echo of 5 µs gives 1.7% with an amplitude of 10%,
+and 3.2% with 20%.
 
 ## Stereo
 

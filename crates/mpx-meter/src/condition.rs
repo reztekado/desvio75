@@ -173,6 +173,19 @@ pub fn find_problems(report: &Report, around: &Surroundings) -> Vec<Finding> {
                 "The other levels are normal. Correct the pilot level of the stereo generator.",
             );
         }
+        /// A signal without clipping has less than 0.1%, and the noise adds less than 1%.
+        const HIGH_PILOT_AM: f64 = 3.0;
+        let is_suitable = report.reflection.as_ref().map(|r| r.suitable) == Some(Some(true));
+        let has_noise = report.carrier_to_noise.is_none_or(|ratio| ratio < 35.0);
+        if pilot.am_percent > HIGH_PILOT_AM && is_suitable && !has_noise {
+            add(
+                Station,
+                Warning,
+                format!("The pilot has {:.1}% AM", pilot.am_percent),
+                "A clipper for the full MPX signal (composite clipper) or the link to the transmitter \
+                 changes the pilot. Decrease the clipping, or use a clipper that protects the pilot.",
+            );
+        }
         if (pilot.frequency - 19e3).abs() > 2.0 {
             add(
                 Station,
