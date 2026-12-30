@@ -26,6 +26,10 @@ uncertainties:
 | Emissions and spectrum mask | 2 dB |
 | RDS phase | 1° |
 
+**Highest peak deviation** has two values. The first one ignores the highest 50 ms interval of each second, because a
+disturbance of the reception can cause it. *Single peaks* include all intervals. *Peaks above 100%* counts these, thus
+it can be more than zero if the first value is below 75 kHz.
+
 **Many good stations have a peak deviation of exactly 75 kHz. Their result is always *Not sure*,** because no
 receiver can measure this more accurately than the uncertainty in the standard.
 
