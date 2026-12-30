@@ -210,6 +210,14 @@ fn calibration_is_possible_on_the_web_page() {
     let estimate = wait(&mut socket, |m| json(m, "report")?["clock_error"].as_f64());
     assert!(estimate.abs() < 0.02, "{estimate}");
 
+    // Without a tinySA, the measurements continue.
+    let request =
+        serde_json::json!({"command": "calibrate_level", "plan": {}, "with_tinysa": true});
+    send(&mut socket, request);
+    let error = wait(&mut socket, |m| json(m, "error"));
+    assert!(error["message"].as_str().unwrap().contains("tinySA"));
+    wait(&mut socket, |m| json(m, "report"));
+
     let plan = serde_json::json!({"points_mhz": [98.0, 104.5]});
     send(
         &mut socket,

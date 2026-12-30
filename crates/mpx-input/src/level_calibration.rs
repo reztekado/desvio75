@@ -1,6 +1,6 @@
 //! Guided calibration of the input level with a signal generator.
 //!
-//! The user sets the generator, and the program measures. Part 1 measures all gains at one
+//! The user or the program sets the generator, and the program measures. Part 1 measures all gains at one
 //! frequency with some levels. Part 2 measures the frequency response with one level.
 
 use crate::calibration::GainTableBuilder;
@@ -10,6 +10,12 @@ use crate::tuner::Tuner;
 use crate::{DBUV_MINUS_DBM, Error};
 use mpx_dsp::{FrontEndConfig, Kernels};
 use serde::{Deserialize, Serialize};
+
+/// A signal generator that the program controls.
+pub trait Generator: Send {
+    /// Gives a sine wave. The output is stable at the end of this function.
+    fn set(&mut self, frequency_mhz: f64, level_dbm: f64) -> Result<(), Error>;
+}
 
 /// Frequencies, and data of the generator and its connection.
 #[derive(Clone, Debug, Deserialize)]
@@ -101,12 +107,14 @@ pub struct ReadingEntry {
     pub problem: Option<&'static str>,
 }
 
-/// Condition of the calibration. While `is_measuring` is false, the user must set the generator
-/// to the frequency and the level.
+/// Condition of the calibration. While `is_measuring` is false, the generator needs the frequency and
+/// the level.
 #[derive(Clone, Debug, Serialize)]
 pub struct CalibrationProgress {
     pub part: CalibrationPart,
     pub is_measuring: bool,
+    /// The program sets the generator. If this is false, the user must do this.
+    pub is_automatic: bool,
     pub frequency_mhz: f64,
     pub level_dbm: f64,
     /// Readings of the last measurement in part 1, and all readings in part 2.
@@ -120,6 +128,9 @@ pub struct CalibrationProgress {
 pub struct LevelCalibrator {
     plan: LevelPlan,
     front_end: FrontEndConfig,
+    generator: Option<Box<dyn Generator>>,
+    /// Last frequency and level of `generator`, and the number of attempts with them.
+    attempts: Option<(CalibrationPart, f64, f64, usize)>,
     gains: Vec<f64>,
     builder: GainTableBuilder,
     /// Readings of the active sweep in dBFS.
@@ -143,6 +154,7 @@ impl LevelCalibrator {
             progress: CalibrationProgress {
                 part: CalibrationPart::Gains,
                 is_measuring: false,
+                is_automatic: false,
                 frequency_mhz: plan.frequency_mhz,
                 level_dbm: plan.start_dbm,
                 readings: Vec::new(),
@@ -152,6 +164,8 @@ impl LevelCalibrator {
             },
             plan,
             front_end,
+            generator: None,
+            attempts: None,
             gains: gains.to_vec(),
             builder: GainTableBuilder::new(gains),
             sweep: Vec::new(),
@@ -159,6 +173,49 @@ impl LevelCalibrator {
             failures: 0,
             points: Vec::new(),
         })
+    }
+
+    /// Uses this generator, thus the user has nothing to do.
+    pub fn with_generator(mut self, generator: Box<dyn Generator>) -> Self {
+        self.generator = Some(generator);
+        self.progress.is_automatic = true;
+        self
+    }
+
+    /// Sets the generator for the next measurement.
+    fn set_generator(&mut self) -> Result<(), Error> {
+        const MAX_ATTEMPTS: usize = 3;
+        let Some(generator) = &mut self.generator else {
+            return Ok(());
+        };
+        let CalibrationProgress {
+            part,
+            frequency_mhz,
+            level_dbm,
+            ..
+        } = self.progress;
+        let count = match self.attempts {
+            Some((old_part, frequency, level, count))
+                if (old_part, frequency, level) == (part, frequency_mhz, level_dbm) =>
+            {
+                count + 1
+            }
+            _ => 1,
+        };
+        if count > MAX_ATTEMPTS {
+            let message = self.progress.message.as_deref().unwrap_or_default();
+            return Err(format!("The level calibration stopped. {message}").into());
+        }
+        self.attempts = Some((part, frequency_mhz, level_dbm, count));
+        generator.set(frequency_mhz, level_dbm)?;
+        self.begin(level_dbm)
+    }
+
+    /// True if `advance` has something to do.
+    pub fn is_active(&self) -> bool {
+        let progress = &self.progress;
+        progress.is_measuring
+            || (progress.is_automatic && progress.part != CalibrationPart::Complete)
     }
 
     pub fn progress(&self) -> &CalibrationProgress {
@@ -185,10 +242,13 @@ impl LevelCalibrator {
         Ok(())
     }
 
-    /// Makes one reading. Call this function again while the calibrator measures.
+    /// Sets the generator or makes one reading. Call this function again while the calibrator is active.
     pub fn advance(&mut self, tuner: &mut dyn Tuner, kernels: &Kernels) -> Result<(), Error> {
-        if !self.progress.is_measuring {
+        if !self.is_active() {
             return Ok(());
+        }
+        if !self.progress.is_measuring {
+            return self.set_generator();
         }
         match self.progress.part {
             CalibrationPart::Gains => self.advance_sweep(tuner, kernels),

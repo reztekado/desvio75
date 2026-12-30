@@ -23,6 +23,18 @@ You need:
 
 If you set a different level, type it before you press *Measure*.
 
+**Automatic calibration with a tinySA Basic.** The program can set the frequency and the level of the tinySA itself:
+
+1. Install the newest firmware of the tinySA (V1.4418 or newer). Older versions can ignore a command.
+2. Connect the *low* connector of the tinySA, the attenuator, the cable and the dongle as in step 2.
+3. Connect the USB cable of the tinySA to the computer of the program. Close all other programs that use the tinySA.
+4. Type the loss and the uncertainty, and press *Start with the tinySA*.
+
+The program selects the low output without modulation, and sets the external gain of the tinySA to 0 dB. It switches
+the output off at the end, and also if you press *Cancel* or if there is an error. If there is no clear signal after
+three attempts, the calibration stops. On Fedora, copy the file `60-desvio75.rules` of this version again (see the
+[user guide](guide.md)), because it also gives access to the tinySA. The program does not control a tinySA Ultra.
+
 **Exact loss with a NanoVNA.** An attenuator of 30 dB can have an error of 1 dB, and the cable also has a loss.
 Each error goes fully into the result. With a NanoVNA, you can measure the loss:
 

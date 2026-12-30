@@ -1,4 +1,5 @@
-# Gives the user who is logged in access to RTL-SDR dongles.
+# Gives the user who is logged in access to RTL-SDR dongles and to the tinySA Basic.
 # Copy this file to /etc/udev/rules.d/ and connect the dongle again.
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="2832", TAG+="uaccess"
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="2838", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5740", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"
