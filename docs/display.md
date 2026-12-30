@@ -233,6 +233,10 @@ No other program can use this input during the measurement.
   largest difference is 0.02 LU.
   0 LUFS refers to a 1 kHz sine wave with 75 kHz deviation in both channels after the de-emphasis. This is not the
   loudness in the studio, thus the target of −23 LUFS in EBU R 128 is not a limit for these values.
+- **Levels in the screen *Audio*:** the deviation that the left and the right channel cause, before the de-emphasis.
+  The bar is the highest peak of the last second, and the RMS level is for the same second. These are not the levels
+  of the audio that a listener hears. The bars of *De-mod* in the screen *Monitor* show those, after the
+  de-emphasis.
 - **PSR:** the peak to short-term loudness ratio of AES Convention e-Brief 373. This is the sample peak of
   the two channels, with an instant rise and a decay of 0.5 dB/s, minus the short-term loudness (3 s).
   Negative values are 0. The program measures it after the de-emphasis.
