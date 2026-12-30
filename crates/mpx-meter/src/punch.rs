@@ -3,8 +3,8 @@
 //! The method is that of S. Fenton and H. Lee, University of Huddersfield: "Towards a Perceptual Model
 //! of 'Punch' in Musical Signals" (AES 139, 2015), and of A. Parker, S. Fenton and H. Lee, "Development
 //! of a Real-Time Punch Meter Plugin" (2018). The papers do not have all values. The others come from
-//! the presentation and the videos of the Perceptual Punch Tool v1.1 of the authors. The high-pass
-//! filter of 59 Hz and [`TRANSIENT_THRESHOLD`] are not proven.
+//! measurements of the Perceptual Punch Tool v1.1 of the authors. A test compares the scores with its
+//! scores.
 
 use crate::FULL_DEVIATION;
 use crate::biquad::Biquad;
@@ -18,6 +18,7 @@ const RATE: u32 = 44_100;
 /// 100 ms, with an overlap of 50%.
 const FRAME: usize = 4410;
 const HOP: usize = FRAME / 2;
+const BANDS: usize = 5;
 /// The scores of 7 s.
 const SCORES: usize = 141;
 /// Position of the 95th percentile in the sorted scores.
@@ -29,7 +30,6 @@ const HIGHEST: f64 = 0.0;
 const REFERENCE_LOUDNESS: f64 = -23.0;
 /// A transient is a change of more than this number of times the mean change.
 const TRANSIENT_THRESHOLD: f32 = 6.75;
-const BANDS: [f64; 5] = [62.5, 125.0, 250.0, 500.0, 1000.0];
 
 /// Results of the last 7 s for a loudness of -23 LUFS.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -58,14 +58,15 @@ struct Onsets {
 /// Samples for one fine energy, and their number in one frame.
 const FINE: usize = 63;
 const FINE_HISTORY: usize = FINE + FINE / 2;
-/// Frames for the threshold of the energy, with the new frame.
-const THRESHOLD_FRAMES: usize = 5;
+/// Last frames for the threshold of the energy, with the new frame.
+const MEDIAN_FRAMES: usize = 5;
+const MEAN_FRAMES: usize = 3;
 
 impl Onsets {
     fn new(band: usize) -> Self {
         Self {
             band,
-            energies: Window::new(THRESHOLD_FRAMES),
+            energies: Window::new(MEDIAN_FRAMES),
             fine: [0.0; FINE_HISTORY],
             envelope: 0.0,
         }
@@ -92,20 +93,20 @@ impl Onsets {
         if total <= self.threshold() {
             return 0.0;
         }
-        // The 2019 paper has this weight without the 1. The videos agree only with the sum.
+        // The 2019 paper has this weight without the 1. The original program agrees with the sum.
         let weight = 0.954 - 0.171 * self.band as f64 - 0.088 * onset_step(&envelope);
         total / frame.len() as f64 * (1.0 + weight)
     }
 
-    /// Sum of the mean and the median of the last energies. Slide 11 of the presentation shows it.
+    /// Sum of the mean and the median of the last energies.
     fn threshold(&self) -> f64 {
-        let mut sorted = [0.0; THRESHOLD_FRAMES];
-        for (sorted, energy) in sorted.iter_mut().zip(self.energies.iter()) {
-            *sorted = energy;
+        let mut last = [0.0; MEDIAN_FRAMES];
+        for (last, energy) in last.iter_mut().zip(self.energies.iter().rev()) {
+            *last = energy;
         }
-        sorted.sort_by(f64::total_cmp);
-        let mean = sorted.iter().sum::<f64>() / THRESHOLD_FRAMES as f64;
-        mean + sorted[THRESHOLD_FRAMES / 2]
+        let mean = last[..MEAN_FRAMES].iter().sum::<f64>() / MEAN_FRAMES as f64;
+        last.sort_by(f64::total_cmp);
+        mean + last[MEDIAN_FRAMES / 2]
     }
 }
 
@@ -142,6 +143,11 @@ fn onset_step(envelope: &[f64]) -> f64 {
     }
 }
 
+/// Exact center frequencies from 63 Hz to 1 kHz of IEC 61260-1.
+fn band_center(band: usize) -> f64 {
+    1000.0 * 10f64.powf(0.3 * (band as f64 - BANDS as f64))
+}
+
 #[derive(Clone, Debug)]
 struct Band {
     filter: [Biquad; 3],
@@ -171,11 +177,11 @@ impl PunchMeter {
                 Biquad::high_shelf(rate, 1000.0, 10.0),
                 Biquad::high_pass(rate, 59.0),
             ],
-            bands: BANDS
-                .into_iter()
-                .zip(1..)
-                .map(|(center, band)| Band {
-                    filter: Biquad::octave(rate, center),
+            // The original program has rounded coefficients. This increases the lowest band by up to
+            // 13 dB.
+            bands: (1..=BANDS)
+                .map(|band| Band {
+                    filter: Biquad::octave(rate, band_center(band)).map(Biquad::rounded),
                     samples: Vec::new(),
                     onsets: Onsets::new(band),
                 })
@@ -201,8 +207,13 @@ impl PunchMeter {
             .collect();
         let mut audio = Vec::new();
         resampler.process(&mono, &mut audio);
+        self.add(&audio);
+    }
+
+    /// Adds samples from -1 to +1 at [`RATE`].
+    fn add(&mut self, audio: &[f32]) {
         let mut transients = Vec::new();
-        self.transients.process(&audio, &mut transients);
+        self.transients.process(audio, &mut transients);
         for x in transients {
             let filters = self.loudness_filter.iter_mut();
             let x = filters.fold(f64::from(x), |x, filter| filter.next(x));
@@ -304,24 +315,27 @@ mod tests {
         assert!((high.mean - low.mean).abs() < 0.1);
     }
 
+    /// The Perceptual Punch Tool v1.1 measured this signal, and showed these scores immediately after
+    /// its end.
     #[test]
-    fn the_threshold_is_that_of_the_original_program() {
-        // Heights in the graph on slide 11 of the presentation: the frames, and then the threshold.
-        for (energies, expected) in [
-            ([0.0, 358.0, 361.0, 3.0, 0.0], 148.0),
-            ([2.0, 137.0, 109.0, 34.0, 4.0], 92.0),
-            ([2.0, 132.0, 132.0, 1.0, 2.0], 58.0),
-        ] {
-            let mut onsets = Onsets::new(1);
-            for energy in energies {
-                onsets.energies.push(energy);
-            }
-            let threshold = onsets.threshold();
-            assert!(
-                (threshold - expected).abs() < 4.0,
-                "{threshold}, {expected}"
-            );
-        }
+    fn the_scores_are_those_of_the_original_program() {
+        let signal = |n: usize| {
+            let time = (n % 22_050) as f64;
+            let sine = |frequency: f64| (TAU * frequency * time / f64::from(RATE)).sin();
+            0.5 * (-time / 1500.0).exp() * (sine(80.0) + 0.5 * sine(900.0))
+        };
+        // The transient filter has a different delay in the original program.
+        let mut audio = vec![0.0; 512];
+        audio.extend((0..30 * RATE as usize).map(|n| signal(n) as f32));
+        audio.resize(603 * HOP + 1024, 0.0);
+        let mut meter = PunchMeter::new(AUDIO_RATE);
+        meter.add(&audio);
+        let report = meter.report(Some(REFERENCE_LOUDNESS)).unwrap();
+        println!("{report:?}");
+        assert!((report.mean - -79.0084).abs() < 0.02);
+        assert!((report.p95 - -12.8947).abs() < 0.02);
+        assert!((report.p95m.unwrap() - -16.3207).abs() < 0.02);
+        assert_eq!(meter.scores.iter().filter(Option::is_none).count(), 106);
     }
 
     #[test]

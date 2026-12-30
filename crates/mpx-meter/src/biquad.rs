@@ -57,22 +57,27 @@ impl Biquad {
         )
     }
 
-    /// Butterworth band-pass filter of the sixth order for one octave.
+    /// Butterworth band-pass filter of the sixth order for one octave of IEC 61260-1, which is a
+    /// factor of 10^0.3.
     pub fn octave(rate: f64, center: f64) -> [Self; 3] {
-        let edge = |factor: f64| (PI * center * factor / rate).tan();
-        let (low, high) = (edge(FRAC_1_SQRT_2), edge(1.0 / FRAC_1_SQRT_2));
+        let edge = |exponent: f64| (PI * center * 10f64.powf(exponent) / rate).tan();
+        let (low, high) = (edge(-0.15), edge(0.15));
         let (width, square) = (high - low, low * high);
-        let z = Complex64::from_polar(1.0, TAU * center / rate);
         // Each pole of the low-pass filter of the third order gives two poles of the band-pass. One
         // pole of each complex pair is sufficient.
         [(2.0 / 3.0, 1.0), (1.0, 1.0), (2.0 / 3.0, -1.0)].map(|(turn, sign)| {
             let half = Complex64::from_polar(width / 2.0, PI * turn);
             let pole = half + sign * (half * half - square).sqrt();
+            let gain = width / (1.0 - pole).norm_sqr();
             let pole = (1.0 + pole) / (1.0 - pole);
-            let a = [-2.0 * pole.re, pole.norm_sqr()];
-            let gain = ((z * z - 1.0) / (z * z + a[0] * z + a[1])).norm();
-            Self::new([1.0 / gain, 0.0, -1.0 / gain], a)
+            Self::new([gain, 0.0, -gain], [-2.0 * pole.re, pole.norm_sqr()])
         })
+    }
+
+    /// The same filter with coefficients of four decimals.
+    pub fn rounded(self) -> Self {
+        let round = |x: f64| (x * 1e4).round() / 1e4;
+        Self::new(self.b.map(round), self.a.map(round))
     }
 }
 
@@ -101,11 +106,11 @@ mod tests {
         let near = |value: f64, expected: f64| {
             assert!((value - expected).abs() < 0.1, "{value} is not {expected}");
         };
-        for center in [62.5, 1000.0] {
+        for center in [63.1, 1000.0] {
             let filter = Biquad::octave(RATE, center);
             near(gain(&filter, center, RATE), 0.0);
-            near(gain(&filter, center * FRAC_1_SQRT_2, RATE), -3.01);
-            near(gain(&filter, center / FRAC_1_SQRT_2, RATE), -3.01);
+            near(gain(&filter, center * 10f64.powf(-0.15), RATE), -3.01);
+            near(gain(&filter, center * 10f64.powf(0.15), RATE), -3.01);
             assert!(gain(&filter, center * 2.0, RATE) < -18.0);
         }
         let shelf = [Biquad::high_shelf(RATE, 1000.0, 10.0)];
