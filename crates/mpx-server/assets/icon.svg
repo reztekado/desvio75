@@ -1,1 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#191919"/><path d="M8 44h6l3-26 4 30 4-18 3 14h6l3-22 3 22h4l3-9 3 9h6" fill="none" stroke="#338ced" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- The number deviates to the two sides of its center, as the carrier of a station. "Desvio" is Portuguese for deviation. -->
+  <defs><path id="n" d="M4.5 9H14L8.5 24M27 9H19L18.2 15.5C23.2 13.5 27.2 15.7 27.2 19.7 27.2 24 22.2 25.3 18 23"/></defs>
+  <rect width="32" height="32" rx="7" fill="#0b1512"/>
+  <g transform="translate(16 16) scale(.92) translate(-15.85 -16.5)" fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+    <use href="#n" x="-2" stroke="#e5484d"/>
+    <use href="#n" x="2" stroke="#2f8cff"/>
+    <use href="#n" stroke="#fff"/>
+  </g>
+</svg>
