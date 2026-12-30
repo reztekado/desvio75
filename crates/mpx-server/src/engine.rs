@@ -2,6 +2,7 @@
 
 use crate::audio::{AudioFormat, AudioPacket, AudioStatus, AudioStreamer};
 use crate::display::{Display, Frame, Stream, View};
+use crate::history::{LongHistory, Minute, Origin, Values};
 use crate::inspection::{ActiveInspection, Entry, Plan, Progress, ReportFiles};
 use crate::monitoring::{Monitoring, MonitoringSettings, MonitoringStatus, Update};
 use crate::receiver::{ReceiverMeter, ReceiverReport, ReceiverTest, TestKind, TestResults};
@@ -192,14 +193,8 @@ struct State {
 struct HistoryPoint {
     /// Seconds since the start of the source.
     time: f64,
-    positive: f64,
-    negative: f64,
-    pilot: f64,
-    rds: f64,
-    power: Option<f64>,
-    power_60s: Option<f64>,
-    level: Option<f64>,
-    loudness: Option<f64>,
+    #[serde(flatten)]
+    values: Values,
 }
 
 #[derive(Serialize)]
@@ -251,6 +246,12 @@ enum Text<'a> {
         /// True if the points replace all points before them.
         full: bool,
         points: Vec<HistoryPoint>,
+    },
+    /// The last 24 hours of the active station.
+    LongHistory {
+        /// True if the points replace all points before them.
+        full: bool,
+        points: Vec<Minute>,
     },
     /// Mean values of the last seconds.
     Reading {
@@ -315,6 +316,9 @@ pub struct Engine {
     /// `None` if no browser plays the audio.
     streamer: Option<AudioStreamer>,
     history: VecDeque<HistoryPoint>,
+    long_history: LongHistory,
+    /// The station of the last full `long_history` that the pages have.
+    sent_origin: Option<Origin>,
     /// Signal time since the start of the program.
     clock: f64,
 }
@@ -548,6 +552,8 @@ impl Engine {
             speaker: None,
             streamer: None,
             history: VecDeque::with_capacity(HISTORY_LEN),
+            long_history: LongHistory::default(),
+            sent_origin: None,
             clock: 0.0,
         }
     }
@@ -779,6 +785,14 @@ impl Engine {
         self.history.clear();
         self.send_state();
         self.send_history();
+        // Most changes of the settings do not change the station.
+        if self.sent_origin != Some(self.origin()) {
+            self.send_long_history();
+        }
+    }
+
+    fn origin(&self) -> Origin {
+        Origin::new(&self.storage.contents.settings)
     }
 
     fn stop(&mut self, error: Option<String>) {
@@ -809,6 +823,15 @@ impl Engine {
             full: true,
             points: self.history.iter().copied().collect(),
         });
+    }
+
+    fn send_long_history(&mut self) {
+        let origin = self.origin();
+        self.send(&Text::LongHistory {
+            full: true,
+            points: self.long_history.of(&origin),
+        });
+        self.sent_origin = Some(origin);
     }
 
     fn execute(&mut self, command: Command) {
@@ -845,6 +868,7 @@ impl Engine {
             Command::Refresh => {
                 self.send_state();
                 self.send_history();
+                self.send_long_history();
                 self.send(&Text::Condition {
                     findings: &self.findings,
                 });
@@ -1478,14 +1502,15 @@ impl Engine {
             active.next_history = time + 1.0;
             HistoryPoint {
                 time,
-                positive: report.deviation.positive,
-                negative: report.deviation.negative,
-                pilot: report.pilot.deviation,
-                rds: report.rds.deviation,
-                power: report.power.one_second,
-                power_60s: report.power.sixty_seconds,
-                level: report.reflection.as_ref().map(|r| r.level_dbfs),
-                loudness: report.loudness.short_term,
+                values: Values {
+                    positive: report.deviation.positive,
+                    negative: report.deviation.negative,
+                    pilot: report.pilot.deviation,
+                    rds: report.rds.deviation,
+                    power: report.power.one_second,
+                    power_60s: report.power.sixty_seconds,
+                    loudness: report.loudness.short_term,
+                },
             }
         });
         for frame in frames {
@@ -1549,6 +1574,14 @@ impl Engine {
                 full: false,
                 points: vec![point],
             });
+            let now = jiff::Timestamp::now().as_second();
+            let origin = self.origin();
+            if let Some(minute) = self.long_history.add(now, &origin, point.values) {
+                self.send(&Text::LongHistory {
+                    full: false,
+                    points: vec![minute],
+                });
+            }
         }
         if let Some(frequency) = outcome.next {
             self.rotate(frequency);

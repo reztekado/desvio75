@@ -52,6 +52,8 @@ const app = {
   state: null, // Condition of the program.
   report: null, // Last results.
   history: [],
+  /** One point for each minute of the last 24 hours. */
+  longHistory: [],
   devices: { dongles: [], sound_cards: [], audio_outputs: [] },
   screen: null, // Active screen.
   socket: null,
@@ -168,6 +170,10 @@ function receive(message) {
       break;
     case "history":
       timeline.add(() => addHistory(message), timeline.last);
+      break;
+    case "long_history":
+      app.longHistory = message.full ? message.points : [...app.longHistory, ...message.points].slice(-24 * 60);
+      app.screen?.history?.(app.history);
       break;
     case "condition":
       app.findings = message.findings;
@@ -649,9 +655,41 @@ function showHistory(plot, points, seconds, entries) {
     { name, color: tone, xs, dx, x0: xs[0] ?? 0, y: historyColumns(visible, key, scale) })));
 }
 
+/** Curves of the last hours, with the range of the values in each minute. The axis shows the local time. */
+function showLongHistory(plot, seconds, entries) {
+  const minutes = seconds / 60;
+  const now = Math.floor(Date.now() / 60e3);
+  // A minute without a result makes a gap.
+  const rows = new Array(minutes).fill(null);
+  for (const point of app.longHistory) {
+    const index = point.time / 60 - now + minutes;
+    if (index >= 0 && index < minutes) rows[index] = point;
+  }
+  const column = (part, key, scale = 1) => rows.map((row) => (row?.[part][key] ?? null) === null ? NaN : row[part][key] * scale);
+  plot.show(entries.map(([name, tone, key, scale]) => (
+    { name, color: tone, isRange: true, alpha: 0.8, x0: now - minutes, dx: 1, low: column("low", key, scale), high: column("high", key, scale) })));
+}
+
+/** The time axis of a graph: minutes before now, or the local time for more than one hour. */
+function setTimeAxis(plot, seconds) {
+  const clock = (minute) => new Date(minute * 60e3).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (seconds <= LONGEST_SHORT_HISTORY) {
+    Object.assign(plot, { x: { ...minutesAxis(), min: -seconds / 60 }, xUnit: "min" });
+    return;
+  }
+  const end = Math.floor(Date.now() / 60e3);
+  const step = seconds > 6 * 3600 ? 120 : 60;
+  // The marks are at full local hours.
+  const offset = new Date().getTimezoneOffset();
+  const first = Math.ceil((end - seconds / 60 - offset) / step) * step + offset;
+  Object.assign(plot, { x: { min: end - seconds / 60, max: end, label: "Time", ticks: steps(first, end, step), format: clock, read: clock }, xUnit: "" });
+}
+
 const deviationAxis = (max, min = 0) => ({ min, max, label: `Deviation (${unit().name})` });
 const minutesAxis = () => ({ min: -5, max: 0, label: "Time (minutes)" });
-const historyTimes = [[120, "2 minutes"], [300, "5 minutes"], [900, "15 minutes"], [3600, "1 hour"]];
+const historyTimes = [[120, "2 minutes"], [300, "5 minutes"], [900, "15 minutes"], [3600, "1 hour"], [6 * 3600, "6 hours"], [24 * 3600, "24 hours"]];
+/** Longer times use one point for each minute. */
+const LONGEST_SHORT_HISTORY = 3600;
 
 // ---------- Screens ----------
 
@@ -1326,6 +1364,7 @@ function statistics() {
   deviation.lines = [{ y: limit.x, name: limit.name }];
   const power = new Plot({ x: minutesAxis(), y: { min: -12, max: 12, label: "MPX power (dBr)" }, unit: "dBr", xUnit: "min" });
   const carriers = new Plot({ x: minutesAxis(), y: deviationAxis(small), unit: name, xUnit: "min" });
+  const loudness = new Plot({ x: minutesAxis(), y: { min: -40, max: 0, label: "Loudness (LUFS)" }, unit: "LUFS", xUnit: "min" });
   const percent = (value) => (value >= 0.01 ? String(value) : value.toExponential(0));
   const exceedance = new Plot({ x: deviationAxis(large), y: { min: 1e-5, max: 100, log: true, label: "Samples above (%)", format: percent }, unit: "% of the samples", xUnit: name });
   exceedance.lines = [{ x: inUnit(SURE_EXCESS), name: limitText(SURE_EXCESS) }, { y: 1e-4, name: "0.0001%" }];
@@ -1333,10 +1372,21 @@ function statistics() {
   peaks.lines = [limit];
   const status = element("div", { className: "status big" });
   const detail = element("p", { className: "muted" });
+  const graphs = [
+    [deviation, [["Positive", "series-1", "positive", inUnit(1)], ["Negative", "series-2", "negative", inUnit(1)]]],
+    [power, [["1 s", "series-2", "power"], ["60 s", "series-1", "power_60s"]]],
+    [carriers, [["Pilot", "series-1", "pilot", inUnit(1)], ["RDS", "series-2", "rds", inUnit(1)]]],
+    [loudness, [["Short-term", "series-1", "loudness"]]],
+  ];
+  const help = element("p", { className: "muted", textContent: "Each complete minute shows its range from the lowest to the highest value. A gap is a time without a signal or a measurement." });
   const showAll = () => {
-    showHistory(deviation, app.history, seconds, [["Positive", "series-1", "positive", inUnit(1)], ["Negative", "series-2", "negative", inUnit(1)]]);
-    showHistory(power, app.history, seconds, [["60 s", "series-1", "power_60s"], ["1 s", "series-2", "power"]]);
-    showHistory(carriers, app.history, seconds, [["Pilot", "series-1", "pilot", inUnit(1)], ["RDS", "series-2", "rds", inUnit(1)]]);
+    const isLong = seconds > LONGEST_SHORT_HISTORY;
+    help.hidden = !isLong;
+    for (const [plot, entries] of graphs) {
+      setTimeAxis(plot, seconds);
+      if (isLong) showLongHistory(plot, seconds, entries);
+      else showHistory(plot, app.history, seconds, entries);
+    }
   };
   return {
     node: element("div", { className: "screen" },
@@ -1346,10 +1396,11 @@ function statistics() {
       element("div", { className: "columns" },
         card(["Deviation of all samples ", element("small", { textContent: "ITU-R SM.1268-5" })], exceedance.node),
         card("Peak deviation, distribution", peaks.node)),
-      card("Peak deviation", legend(["Positive", "series-1"], ["Negative", "series-2"]), deviation.node),
+      card("Peak deviation", legend(["Positive", "series-1"], ["Negative", "series-2"]), help, deviation.node),
       element("div", { className: "columns" },
         card("MPX power", legend(["60 s", "series-1"], ["1 s", "series-2"]), power.node),
-        card("Pilot and RDS", legend(["Pilot", "series-1"], ["RDS", "series-2"]), carriers.node))),
+        card("Pilot and RDS", legend(["Pilot", "series-1"], ["RDS", "series-2"]), carriers.node),
+        card("Short-term loudness", loudness.node))),
     state({ settings }) {
       power.lines = [{ y: settings.power_limit_db, name: powerLimitText(settings) }];
     },

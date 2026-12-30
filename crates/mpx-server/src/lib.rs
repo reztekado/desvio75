@@ -9,6 +9,7 @@ mod display;
 mod engine;
 mod flac;
 mod guide;
+mod history;
 mod inspection;
 mod log;
 mod monitoring;
