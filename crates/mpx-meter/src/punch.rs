@@ -238,7 +238,8 @@ impl PunchMeter {
             .push((sum > 0.0).then(|| 10.0 * sum.log10() - 0.691));
     }
 
-    /// `loudness` is the integrated loudness in LUFS. `None` until 7 s are complete.
+    /// `loudness` is the loudness of approximately the same time in LUFS. In the listening tests, each
+    /// piece of 7 s had its own correction to the reference. `None` until 7 s are complete.
     pub fn report(&self, loudness: Option<f64>) -> Option<PunchReport> {
         let gain = REFERENCE_LOUDNESS - loudness?;
         if !self.scores.is_full() {
@@ -269,12 +270,12 @@ mod tests {
 
     const AUDIO_RATE: f64 = 75e3;
 
-    /// Measures 12 s of a signal from -1 to +1.
+    /// Measures 24 s of a signal from -1 to +1.
     fn measure(signal: impl Fn(f64) -> f64) -> PunchReport {
         let kernels = Kernels::for_level(SimdLevel::highest()).unwrap();
         let mut loudness = LoudnessMeter::new(kernels, AUDIO_RATE);
         let mut meter = PunchMeter::new(AUDIO_RATE);
-        for block in 0..240 {
+        for block in 0..480 {
             let sample = |n: i32| signal(f64::from(block * 3750 + n) / AUDIO_RATE);
             let audio: Vec<f32> = (0..3750)
                 .map(|n| (FULL_DEVIATION * sample(n)) as f32)
@@ -282,7 +283,7 @@ mod tests {
             loudness.process([&audio, &audio]);
             meter.process([&audio, &audio]);
         }
-        let report = meter.report(loudness.report().integrated).unwrap();
+        let report = meter.report(loudness.report().long_term).unwrap();
         println!("{report:?}");
         report
     }
@@ -313,6 +314,10 @@ mod tests {
         let (high, low) = (measure(&signal), measure(|time| 0.1 * signal(time)));
         assert!((high.p95 - low.p95).abs() < 0.1);
         assert!((high.mean - low.mean).abs() < 0.1);
+        // After a change of the program, the level before it has no effect.
+        let changed = measure(|time| signal(time) * if time < 12.0 { 1.0 } else { 0.1 });
+        assert!((high.p95 - changed.p95).abs() < 0.1);
+        assert!((high.mean - changed.mean).abs() < 0.1);
     }
 
     /// The Perceptual Punch Tool v1.1 measured this signal, and showed these scores immediately after

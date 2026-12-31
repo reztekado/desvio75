@@ -270,8 +270,9 @@ No other program can use this input during the measurement.
   - **Mean:** the mean value of the scores. The authors did not compare this value alone with listeners. It shows
     mostly how many scores contain the start of a sound.
 
-  The program calculates the scores for a loudness of −23 LUFS, as in the listening tests. It uses LUFS-I for this,
-  thus the values are not stable immediately after a reset. The audio after the de-emphasis ends at 15 kHz. For
+  The program calculates the scores for a loudness of −23 LUFS, as in the listening tests. It uses LUFS-L for this,
+  because each piece of music in these tests had only 7 s. The first values come after 10 s, and a louder or quieter
+  program has no effect after the same time. The audio after the de-emphasis ends at 15 kHz. For
   one test signal, P95, P95M and the mean are within 0.02 of those of the original program, if the level is the
   same. Use the values to compare stations or settings of a processor in this program.
 - **Graphs of 6 and 24 hours (screen *Statistics*):** the program stores the lowest and the highest value of each

@@ -269,7 +269,7 @@ impl Analyzer {
             pilot,
             stereo: self.stereo.report(),
             loudness,
-            punch: self.punch.report(loudness.integrated),
+            punch: self.punch.report(loudness.long_term),
             rds: self.rds.report(),
             rds2: self.rds2.iter().map(RdsReceiver::report).collect(),
             sca: self.sca.iter().map(ScaMeter::report).collect(),
