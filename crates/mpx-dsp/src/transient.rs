@@ -22,6 +22,8 @@ const HISTORY: usize = 10;
 pub struct TransientFilter {
     forward: Arc<dyn Fft<f32>>,
     inverse: Arc<dyn Fft<f32>>,
+    /// Window for the output, with the scale of the inverse transform. The input has no window,
+    /// because with one, too many sounds pass a threshold of 6.75.
     window: Vec<f32>,
     /// A bin passes if its distance is this number of times the mean value of the frames before.
     threshold: f32,
@@ -49,8 +51,10 @@ impl TransientFilter {
         Self {
             forward: planner.plan_fft_forward(LEN),
             inverse: planner.plan_fft_inverse(LEN),
-            // The sum of two windows with a distance of one half is 1.
-            window: (0..LEN).map(|n| 0.5 - 0.5 * angle(n).cos()).collect(),
+            // The sum of two Hann windows with a distance of one half is 1.
+            window: (0..LEN)
+                .map(|n| (0.5 - 0.5 * angle(n).cos()) / LEN as f32)
+                .collect(),
             threshold,
             input: vec![0.0; HOP],
             overlap: vec![0.0; HOP],
@@ -66,24 +70,18 @@ impl TransientFilter {
         self.input.extend_from_slice(input);
         let mut start = 0;
         while let Some(samples) = self.input.get(start..start + LEN) {
-            let mut spectrum: Vec<Complex32> = samples
-                .iter()
-                .zip(&self.window)
-                .map(|(x, w)| Complex32::new(x * w, 0.0))
-                .collect();
+            let mut spectrum: Vec<Complex32> =
+                samples.iter().map(|&x| Complex32::new(x, 0.0)).collect();
             self.forward.process(&mut spectrum);
             self.mask(&mut spectrum);
             self.inverse.process(&mut spectrum);
-            let scale = 1.0 / LEN as f32;
+            for (x, weight) in spectrum.iter_mut().zip(&self.window) {
+                *x *= weight;
+            }
             let (first, second) = spectrum.split_at(HOP);
-            output.extend(
-                first
-                    .iter()
-                    .zip(&self.overlap)
-                    .map(|(x, old)| x.re * scale + old),
-            );
+            output.extend(first.iter().zip(&self.overlap).map(|(x, old)| x.re + old));
             for (old, x) in self.overlap.iter_mut().zip(second) {
-                *old = x.re * scale;
+                *old = x.re;
             }
             start += HOP;
         }
@@ -120,7 +118,8 @@ mod tests {
 
     #[test]
     fn only_changes_pass() {
-        let tone = |n: usize| 0.3 * (TAU * 0.01 * n as f32).sin();
+        // Without a window for the input, a strong tone would hide the click.
+        let tone = |n: usize| 0.03 * (TAU * 0.01 * n as f32).sin();
         // A click in the constant tone.
         let input: Vec<f32> = (0..80 * HOP)
             .map(|n| tone(n) + if n == 60 * HOP { 0.8 } else { 0.0 })

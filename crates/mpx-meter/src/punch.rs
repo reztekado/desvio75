@@ -2,8 +2,9 @@
 //!
 //! The method is that of S. Fenton and H. Lee, University of Huddersfield: "Towards a Perceptual Model
 //! of 'Punch' in Musical Signals" (AES 139, 2015), and of A. Parker, S. Fenton and H. Lee, "Development
-//! of a Real-Time Punch Meter Plugin" (2018). The papers do not have all values. The others are those
-//! of the Perceptual Punch Tool v1.1 of the authors.
+//! of a Real-Time Punch Meter Plugin" (2018). The papers do not have all values. The others come from
+//! measurements of the Perceptual Punch Tool v1.1 of the authors. A test compares the scores with its
+//! scores.
 
 use crate::FULL_DEVIATION;
 use crate::biquad::Biquad;
@@ -17,6 +18,7 @@ const RATE: u32 = 44_100;
 /// 100 ms, with an overlap of 50%.
 const FRAME: usize = 4410;
 const HOP: usize = FRAME / 2;
+const BANDS: usize = 5;
 /// The scores of 7 s.
 const SCORES: usize = 141;
 /// Position of the 95th percentile in the sorted scores.
@@ -28,7 +30,6 @@ const HIGHEST: f64 = 0.0;
 const REFERENCE_LOUDNESS: f64 = -23.0;
 /// A transient is a change of more than this number of times the mean change.
 const TRANSIENT_THRESHOLD: f32 = 6.75;
-const BANDS: [f64; 5] = [62.5, 125.0, 250.0, 500.0, 1000.0];
 
 /// Results of the last 7 s for a loudness of -23 LUFS.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -37,7 +38,8 @@ pub struct PunchReport {
     pub mean: f64,
     /// The highest 5% of the scores are above this value in dB.
     pub p95: f64,
-    /// `p95` in percent of `mean`. A lower value is more punch, because the two are negative.
+    /// `p95` in percent of `mean`, with the negative sign of the original program. A value nearer to
+    /// 0 is more punch.
     pub p95m: Option<f64>,
 }
 
@@ -56,6 +58,7 @@ struct Onsets {
 /// Samples for one fine energy, and their number in one frame.
 const FINE: usize = 63;
 const FINE_HISTORY: usize = FINE + FINE / 2;
+/// Last frames for the threshold of the energy, with the new frame.
 const MEDIAN_FRAMES: usize = 5;
 const MEAN_FRAMES: usize = 3;
 
@@ -87,16 +90,23 @@ impl Onsets {
 
         let total = energy(frame);
         self.energies.push(total);
-        let mut sorted: Vec<f64> = self.energies.iter().collect();
-        sorted.resize(MEDIAN_FRAMES, 0.0);
-        sorted.sort_by(f64::total_cmp);
-        let last = self.energies.iter().rev().take(MEAN_FRAMES);
-        let threshold = sorted[MEDIAN_FRAMES / 2] + last.sum::<f64>() / MEAN_FRAMES as f64;
-        if total <= threshold {
+        if total <= self.threshold() {
             return 0.0;
         }
+        // The 2019 paper has this weight without the 1. The original program agrees with the sum.
         let weight = 0.954 - 0.171 * self.band as f64 - 0.088 * onset_step(&envelope);
         total / frame.len() as f64 * (1.0 + weight)
+    }
+
+    /// Sum of the mean and the median of the last energies.
+    fn threshold(&self) -> f64 {
+        let mut last = [0.0; MEDIAN_FRAMES];
+        for (last, energy) in last.iter_mut().zip(self.energies.iter().rev()) {
+            *last = energy;
+        }
+        let mean = last[..MEAN_FRAMES].iter().sum::<f64>() / MEAN_FRAMES as f64;
+        last.sort_by(f64::total_cmp);
+        mean + last[MEDIAN_FRAMES / 2]
     }
 }
 
@@ -133,6 +143,11 @@ fn onset_step(envelope: &[f64]) -> f64 {
     }
 }
 
+/// Exact center frequencies from 63 Hz to 1 kHz of IEC 61260-1.
+fn band_center(band: usize) -> f64 {
+    1000.0 * 10f64.powf(0.3 * (band as f64 - BANDS as f64))
+}
+
 #[derive(Clone, Debug)]
 struct Band {
     filter: [Biquad; 3],
@@ -162,11 +177,11 @@ impl PunchMeter {
                 Biquad::high_shelf(rate, 1000.0, 10.0),
                 Biquad::high_pass(rate, 59.0),
             ],
-            bands: BANDS
-                .into_iter()
-                .zip(1..)
-                .map(|(center, band)| Band {
-                    filter: Biquad::octave(rate, center),
+            // The original program has rounded coefficients. This increases the lowest band by up to
+            // 13 dB.
+            bands: (1..=BANDS)
+                .map(|band| Band {
+                    filter: Biquad::octave(rate, band_center(band)).map(Biquad::rounded),
                     samples: Vec::new(),
                     onsets: Onsets::new(band),
                 })
@@ -192,8 +207,13 @@ impl PunchMeter {
             .collect();
         let mut audio = Vec::new();
         resampler.process(&mono, &mut audio);
+        self.add(&audio);
+    }
+
+    /// Adds samples from -1 to +1 at [`RATE`].
+    fn add(&mut self, audio: &[f32]) {
         let mut transients = Vec::new();
-        self.transients.process(&audio, &mut transients);
+        self.transients.process(audio, &mut transients);
         for x in transients {
             let filters = self.loudness_filter.iter_mut();
             let x = filters.fold(f64::from(x), |x, filter| filter.next(x));
@@ -235,7 +255,7 @@ impl PunchMeter {
         Some(PunchReport {
             mean,
             p95,
-            p95m: (mean < 0.0).then(|| 100.0 * p95 / mean),
+            p95m: (mean < 0.0).then(|| -100.0 * p95 / mean),
         })
     }
 }
@@ -284,7 +304,7 @@ mod tests {
         // A steady tone has no transients.
         let tone = measure(|time| 0.3 * (TAU * 250.0 * time).sin());
         assert!(tone.p95 < -90.0 && tone.mean < -99.0);
-        assert!(kick.p95m < slow.p95m && slow.p95m < tone.p95m);
+        assert!(kick.p95m > slow.p95m && slow.p95m > tone.p95m);
     }
 
     #[test]
@@ -293,6 +313,29 @@ mod tests {
         let (high, low) = (measure(&signal), measure(|time| 0.1 * signal(time)));
         assert!((high.p95 - low.p95).abs() < 0.1);
         assert!((high.mean - low.mean).abs() < 0.1);
+    }
+
+    /// The Perceptual Punch Tool v1.1 measured this signal, and showed these scores immediately after
+    /// its end.
+    #[test]
+    fn the_scores_are_those_of_the_original_program() {
+        let signal = |n: usize| {
+            let time = (n % 22_050) as f64;
+            let sine = |frequency: f64| (TAU * frequency * time / f64::from(RATE)).sin();
+            0.5 * (-time / 1500.0).exp() * (sine(80.0) + 0.5 * sine(900.0))
+        };
+        // The transient filter has a different delay in the original program.
+        let mut audio = vec![0.0; 512];
+        audio.extend((0..30 * RATE as usize).map(|n| signal(n) as f32));
+        audio.resize(603 * HOP + 1024, 0.0);
+        let mut meter = PunchMeter::new(AUDIO_RATE);
+        meter.add(&audio);
+        let report = meter.report(Some(REFERENCE_LOUDNESS)).unwrap();
+        println!("{report:?}");
+        assert!((report.mean - -79.0084).abs() < 0.02);
+        assert!((report.p95 - -12.8947).abs() < 0.02);
+        assert!((report.p95m.unwrap() - -16.3207).abs() < 0.02);
+        assert_eq!(meter.scores.iter().filter(Option::is_none).count(), 106);
     }
 
     #[test]
