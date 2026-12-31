@@ -148,4 +148,5 @@ fastest version of each function.
 ## Licence
 
 GPL-3.0-or-later. See [LICENSE](LICENSE). The RTL-SDR driver in `crates/mpx-rtlsdr/vendor` has the
-licence GPL-2.0-or-later. The program also contains libusb (LGPL-2.1-or-later).
+licence GPL-2.0-or-later. The program also contains libusb (LGPL-2.1-or-later). The networks of the speech meter have
+the licences Apache-2.0 and MIT, see [packaging/speech](packaging/speech/README.md).

@@ -41,6 +41,10 @@ lto = "thin"
 codegen-units = 1
 debug = "line-tables-only"
 
+# Complete debug data make the program too large for the test of the update.
+[profile.dev]
+debug = "line-tables-only"
+
 # The signal tests process millions of samples.
 [profile.test]
 opt-level = 3

@@ -679,6 +679,8 @@ const POWER_UNCERTAINTY = 0.2;
 /** A lower PSR in dB shows strong compression. */
 const GOOD_PSR = 8;
 const psrState = (psr) => (psr === null ? "" : psr >= GOOD_PSR ? "good" : "warning");
+/** Background for the clarity of speech, from red for 0% to green for 100%. */
+const clarityColor = (percent) => `hsl(${8 + 0.9 * percent} 85% ${36 - 0.08 * percent}%)`;
 /** C/N in dB. In the simulation (see accuracy.md), the noise adds less than 2 kHz to the peaks from the first value.
     Below the second value, it also changes the MPX power by more than 0.2 dB, and the RDS data has errors. */
 const [GOOD_NOISE, USABLE_NOISE] = [40, 20];
@@ -1037,8 +1039,26 @@ function monitor() {
     channels: tile("De-mod", unit().name, "wide", "Peaks of the left and right channel without de-emphasis"),
   };
   const levels = ["left", "right"].map((key) => ({ key, bar: levelBar(key === "left" ? "L" : "R") }));
-  const loudness = tile("LUFS-S", "", "", "Short-term loudness of EBU R 128: 3 s, without a gate");
-  const psr = tile("PSR", "", "", "Peak to short-term loudness ratio in dB");
+  const sound = {
+    loudness: tile("LUFS-S", "", "", "Short-term loudness of EBU R 128: 3 s, without a gate"),
+    psr: tile("PSR", "", "wide", "Peak to short-term loudness ratio in dB"),
+    punch: tile("Punch", "dB", "", "P95 of the punch in the last 7 s. A value nearer to 0 dB is more punch. See the screen Audio"),
+    speech: tile("Speech", "LUFS", "speech", ""),
+    clarity: tile("Speech clarity", "%", "speech wide", ""),
+  };
+  const SPEECH_TITLES = {
+    speech: "Loudness of the parts with speech in the last 10 s. Without speech, the number disappears",
+    clarity: "Experimental: how clear the speech is above music and noise, as the mean value of the last 10 s. Without speech, the number disappears",
+  };
+  /** Shows the values of the speech. Without speech, the last number fades away. */
+  const showSpeech = (speech) => {
+    for (const [key, value] of [["speech", speech && number(speech.loudness)], ["clarity", speech && number(speech.clarity, 0)]]) {
+      if (value) sound[key].show(value);
+      sound[key].node.classList.toggle("silent", !value);
+    }
+    if (speech) sound.clarity.node.style.setProperty("--clarity", clarityColor(speech.clarity));
+  };
+  showSpeech(null);
 
   const margin = { left: 4, right: 32, top: 20, bottom: 4 };
   const decibels = () => ({ min: -90, max: 0, ticks: steps(-84, 0, 12), opposite: true });
@@ -1090,10 +1110,9 @@ function monitor() {
       element("div", { className: "row small" }, station.clock, flags.st.node, flags.ah.node, flags.cmp.node, station.errors)),
     element("section", { className: "panel numbers" },
       element("div", { className: "readings" }, ...Object.values(tiles).map((t) => t.node)),
-      element("div", { className: "loudness" },
-        element("div", { className: "levels", title: "Audio after the de-emphasis. Bar: RMS level of 600 ms. Line: peak. 0 dB is 75 kHz (100%). Green to −12 dB, yellow to −8 dB, red above." },
-          levelScale(levels[0].bar), ...levels.map(({ bar }) => bar.node)),
-        loudness.node, psr.node)),
+      element("div", { className: "readings low" }, ...Object.values(sound).map((t) => t.node)),
+      element("div", { className: "levels", title: "Audio after the de-emphasis. Bar: RMS level of 600 ms. Line: peak. 0 dB is 75 kHz (100%). Green to −12 dB, yellow to −8 dB, red above." },
+        levelScale(levels[0].bar), ...levels.map(({ bar }) => bar.node))),
     panel(loudnessGraph, "bottom right", "Short-term loudness"),
     panel(rf, "bottom left", "RF spectrum"),
     panel(multiplex, "inside center", names.spectrum),
@@ -1126,6 +1145,11 @@ function monitor() {
       const khz = settings.deviation_bandwidth_khz;
       tiles.modulation.note.textContent = khz < FULL_BANDWIDTH_KHZ ? `up to ${khz} kHz` : "";
       station.frequency.textContent = number(settings.frequency_mhz, 2).replace(/0$/, "");
+      const isOff = !settings.speech || Boolean(state.speech_error);
+      for (const [key, title] of Object.entries(SPEECH_TITLES)) {
+        sound[key].node.classList.toggle("off", isOff);
+        sound[key].node.title = isOff ? state.speech_error ?? "The speech meter is off. Switch it on in Settings" : title;
+      }
       // A change of the volume, for example, must not remove the curves.
       const isSame = shown.key === curvesKey(state);
       shown = { session, key: curvesKey(state) };
@@ -1182,8 +1206,10 @@ function monitor() {
       tiles.pilot.show(pilot.present ? number(inUnit(pilot.deviation)) : "–", pilot.present ? range(pilot.deviation, 6e3, 7.5e3) : "");
       tiles.rds.show(rds.status === "none" ? "–" : number(inUnit(rds.deviation)), rds.status === "none" ? "" : range(rds.deviation, 1e3, 7.5e3));
       tiles.channels.show(["left", "right"].map((key) => number(inUnit(stereo[key].peak), 0)).join(" "));
-      loudness.show(number(r.loudness.short_term));
-      psr.show(number(r.loudness.psr), psrState(r.loudness.psr));
+      sound.loudness.show(number(r.loudness.short_term));
+      sound.psr.show(number(r.loudness.psr), psrState(r.loudness.psr));
+      sound.punch.show(number(r.punch?.p95 ?? null));
+      showSpeech(r.speech);
       for (const { key, bar } of levels) bar.show(stereo[key].bar_db, stereo[key].peak_deemphasized_db);
     },
     history(points) {
@@ -2145,6 +2171,8 @@ function settings() {
           "The program measures the mean RDS level and multiplies it by this factor to get the deviation. 1.444 is the theoretical value. With 1.51, the RDS deviation is 5% higher, as measured with real encoders."),
         field("Mask detector", choice("mask_detector", [["swept", "Swept (standard)"], ["realtime", "Real-time"]], s.mask_detector),
           "For the screen Mask. Swept looks at one frequency at a time, as the analyzer in ITU-R SM.1268. Real-time looks at all frequencies at the same time. It sees all short peaks and is stricter than the standard."),
+        field("Speech meter", check("speech", s.speech), app.state.speech_error
+          ?? "Shows the loudness and the clarity of speech in the screen Monitor. It needs the folder \"speech\" beside the program, and more processor time. This meter is experimental."),
         field("Measure RDS2", check("rds2", s.rds2),
           "Measures the additional RDS subcarriers at 66.5, 71.25 and 76 kHz. Few stations use them."),
         field("SCA 1 (kHz)", numeric("sca_1", s.sca_khz[0], { required: false }),

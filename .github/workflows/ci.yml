@@ -103,10 +103,11 @@ jobs:
       # The program of zip stores the permission to run the program, and the test needs it.
       - run: |
           mkdir "$NAME"
-          cp -r target/release/desvio75 README.md LICENSE docs packaging/linux/60-desvio75.rules "$NAME"
+          cp -r target/release/desvio75 README.md LICENSE docs packaging/linux/60-desvio75.rules packaging/speech "$NAME"
           zip -qr "$NAME.zip" "$NAME"
           unzip -q "$NAME.zip" -d test-zip
           "test-zip/$NAME/desvio75" --version
+          test -s "test-zip/$NAME/speech/speech.safetensors"
       - if: env.IS_RELEASE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -141,7 +142,7 @@ jobs:
           Get-Item test-settings.json
       - run: |
           New-Item -ItemType Directory desvio75-windows
-          Copy-Item -Recurse target/release/desvio75.exe, README.md, LICENSE, docs desvio75-windows
+          Copy-Item -Recurse target/release/desvio75.exe, README.md, LICENSE, docs, packaging/speech desvio75-windows
           Compress-Archive desvio75-windows desvio75-windows.zip
       - if: env.IS_RELEASE == 'true'
         env:

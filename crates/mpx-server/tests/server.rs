@@ -728,6 +728,21 @@ fn unknown_requests_give_an_error() {
     assert_eq!(condition["findings"], serde_json::json!([]));
 }
 
+/// The simulated station has no speech, thus only the condition of the meter is known.
+#[test]
+fn speech_meter_starts() {
+    let server =
+        TestServer::start_with("speech", |storage| storage.contents.settings.speech = true);
+    let mut socket = connect(&server.url, server.url.trim_end_matches('/')).unwrap();
+    let state = wait(&mut socket, |m| {
+        json(m, "state").filter(|s| s["running"] == true)
+    });
+    assert_eq!(state["settings"]["speech"], true);
+    assert_eq!(state["speech_error"], serde_json::Value::Null);
+    let report = wait(&mut socket, |m| json(m, "report"));
+    assert_eq!(report["speech"], serde_json::Value::Null);
+}
+
 /// An MPX recording becomes the signal source, and the values can be stored for a comparison.
 #[test]
 fn recordings_can_be_measured() {

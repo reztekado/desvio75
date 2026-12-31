@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 mpx-dsp.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 mpx-sim.workspace = true
