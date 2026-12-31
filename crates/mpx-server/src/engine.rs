@@ -13,6 +13,7 @@ use crate::remote::{RemoteSettings, RemoteStatus};
 use crate::settings::{Settings, SourceKind};
 use crate::source::{Samples, Source, TunerSource, duration};
 use crate::speaker::{self, Speaker};
+use crate::speech;
 use crate::storage::{Reading, Reference, Storage, StoredReading};
 use crate::uecp::{Uecp, UecpSettings, UecpStatus};
 use mpx_dsp::{FrontEndConfig, Kernels};
@@ -22,7 +23,7 @@ use mpx_input::{
 };
 use mpx_meter::{
     Analyzer, AnalyzerConfig, BlockSignals, ConditionMeter, Finding, IntervalMeter, MASK_SECONDS,
-    MaskReport, Monitor, Report, Surroundings, TestTone, TestToneMeter,
+    MaskReport, Monitor, Report, SpeechNetworks, Surroundings, TestTone, TestToneMeter,
 };
 use mpx_rtlsdr::devices;
 use mpx_scan::{Change, KnownStation, compare};
@@ -183,6 +184,8 @@ struct State {
     /// File with the settings, and the reason if the program cannot write it.
     settings_file: String,
     settings_error: Option<String>,
+    /// Reason if the speech meter is on, but cannot operate.
+    speech_error: Option<String>,
     /// Available gains in dB.
     gains: Vec<f64>,
     /// Name of the profile of the last receiver.
@@ -303,6 +306,8 @@ pub struct Engine {
     messages: broadcast::Sender<Message>,
     subscriptions: Subscriptions,
     storage: Storage,
+    /// `None` until the speech meter is on for the first time.
+    speech: Option<SpeechNetworks>,
     reports: ReportFiles,
     monitoring: Monitoring,
     recorder: Recorder,
@@ -358,7 +363,13 @@ struct Active {
 }
 
 impl Active {
-    fn new(source: Source, kernels: Kernels, settings: &Settings, view: View) -> Self {
+    fn new(
+        source: Source,
+        kernels: Kernels,
+        settings: &Settings,
+        view: View,
+        speech: Option<SpeechNetworks>,
+    ) -> Self {
         let clock_ppm = match &source {
             Source::Tuner(tuner) => tuner.ppm(),
             _ => 0.0,
@@ -369,6 +380,7 @@ impl Active {
                 ..settings.front_end()
             },
             clock_ppm,
+            speech,
             ..settings.analyzer()
         };
         Self {
@@ -531,6 +543,7 @@ impl Engine {
                 error: None,
                 settings_file: storage.path().display().to_string(),
                 settings_error: None,
+                speech_error: None,
                 gains: Vec::new(),
                 receiver: None,
                 calibration: None,
@@ -544,6 +557,7 @@ impl Engine {
                     .collect(),
             },
             storage,
+            speech: None,
             reports,
             monitoring,
             recorder,
@@ -785,6 +799,7 @@ impl Engine {
         self.start_recorder();
         self.reading = None;
         self.findings.clear();
+        let speech = self.speech_networks();
         // The audio of the last station must not continue.
         self.streamer = None;
         self.active = Some(Active::new(
@@ -792,12 +807,28 @@ impl Engine {
             self.kernels,
             &self.storage.contents.settings,
             self.storage.contents.view,
+            speech,
         ));
         self.history.clear();
         self.send_state();
         // The page must remove the problems of the last station.
         self.send_findings();
         self.send_history();
+    }
+
+    /// Networks for the speech meter, if it is on.
+    fn speech_networks(&mut self) -> Option<SpeechNetworks> {
+        self.state.speech_error = None;
+        if !self.storage.contents.settings.speech {
+            return None;
+        }
+        if self.speech.is_none() {
+            match speech::read_networks() {
+                Ok(networks) => self.speech = Some(networks),
+                Err(error) => self.state.speech_error = Some(error.to_string()),
+            }
+        }
+        self.speech.clone()
     }
 
     fn origin(&self) -> Origin {

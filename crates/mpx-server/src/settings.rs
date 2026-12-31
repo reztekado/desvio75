@@ -54,6 +54,8 @@ pub struct Settings {
     pub deviation_bandwidth_khz: f64,
     pub practical_rds: bool,
     pub rds2: bool,
+    /// Measures the clarity and the loudness of speech. This needs an additional file.
+    pub speech: bool,
     pub sca_khz: Vec<f64>,
     pub mask_detector: MaskDetector,
     /// The display compares the MPX power with this value in dBr. ITU-R BS.412 specifies 0 dBr.
@@ -110,6 +112,7 @@ impl Default for Settings {
             deviation_bandwidth_khz: DeviationConfig::MAX_BANDWIDTH / 1e3,
             practical_rds: false,
             rds2: false,
+            speech: false,
             sca_khz: Vec::new(),
             mask_detector: MaskDetector::default(),
             power_limit_db: 0.0,

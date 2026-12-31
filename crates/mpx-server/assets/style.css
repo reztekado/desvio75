@@ -353,27 +353,34 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .color-bar.vertical .track { width: 26px; align-self: center; }
 .color-bar b { color: var(--text); font-variant-numeric: tabular-nums; }
 
-.panel.numbers { gap: 6px; }
-.readings { flex: 1.5; display: flex; gap: 6px; min-height: 0; }
+.panel.numbers { gap: 5px; }
+.readings { flex: 1.25; display: flex; gap: 6px; min-height: 0; }
 .reading { position: relative; flex: 1; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .reading.wide { flex: 1.45; }
-.reading .name { font-size: clamp(11px, 2.3cqw, 16px); gap: 5px; padding: 2px 4px; white-space: pre; }
+.reading .name { font-size: clamp(11px, 2.3cqw, 16px); gap: 5px; padding: 1px 4px; white-space: pre; }
 .reading .name small { color: var(--muted); font-size: .85em; }
 .reading .value { flex: 1; padding: 0 2px; font-size: clamp(16px, min(21cqh, 5.8cqw), 60px); font-variant-numeric: tabular-nums; }
+.readings.low { flex: .95; }
+.readings.low .reading { gap: 3px; }
+.readings.low .value { font-size: clamp(14px, min(14cqh, 4.6cqw), 44px); }
+/* The number of the speech comes and goes slowly. */
+.reading.speech { transition: opacity 1s; }
+.reading.speech.off { opacity: .35; }
+.reading.speech .value { transition: color 1s, background-color 1s, text-shadow 1s; }
+.reading.speech.wide:not(.silent) .value { background-color: var(--clarity); color: #fff; text-shadow: 0 1px 3px #000a; }
+.reading.speech.silent .value { color: transparent; }
 /* The note is above the empty part of the value, thus it does not move the numbers. */
 .reading .note { position: absolute; inset: auto 0 4px; text-align: center; font-size: clamp(10px, min(5cqh, 1.9cqw), 14px); color: var(--muted); }
 :is(.reading, .tile)[data-state="good"] .value, .frequency[data-state="good"] { color: var(--lit); }
 :is(.reading, .tile)[data-state="warning"] .value, .frequency[data-state="warning"] { color: var(--warning-text); }
 .reading[data-state="critical"] .value, .frequency[data-state="critical"] { color: var(--critical-text); }
 @container (max-width: 440px) { .reading .name small { display: none; } }
-.loudness { flex: 1; display: flex; gap: 6px; min-height: 0; }
-.loudness .levels { flex: 4; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.loudness .color-bar { flex: 1; min-height: 0; flex-direction: row-reverse; }
-.loudness .color-bar > span { width: 10px; }
+.levels { flex: .95; display: flex; flex-direction: column; gap: 3px; min-width: 0; min-height: 0; }
+.levels .color-bar { flex: 1; min-height: 0; flex-direction: row-reverse; }
+.levels .color-bar > span { width: 10px; }
 /* The browser draws the levels between two results, which come each 109 ms. */
-.loudness .amount { transition: clip-path 109ms linear; }
-.loudness .mark { transition: left 109ms linear; }
-.loudness .reading .value { font-size: clamp(14px, min(15cqh, 4.6cqw), 44px); }
+.levels .amount { transition: clip-path 109ms linear; }
+.levels .mark { transition: left 109ms linear; }
 .bar-scale { position: relative; height: 24px; margin: 0 1px 0 17px; }
 .bar-scale span { position: absolute; transform: translateX(-50%); }
 .bar-scale .number { top: 0; font-size: 12px; line-height: 14px; font-variant-numeric: tabular-nums; }
@@ -387,7 +394,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
   :is(.checks, .limits, .rules) :is(th, td) { border: 0; white-space: normal; }
   :is(.limits, .rules) thead { display: none; }
   form.settings .field { grid-template-columns: 1fr; }
-  .monitor { height: auto; grid-template: 230px 230px repeat(6, 240px) / 1fr; }
+  .monitor { height: auto; grid-template: 230px 260px repeat(6, 240px) / 1fr; }
   .monitor .panel { grid-column: 1; }
   .monitor .cell { padding: 0 2px; }
   .station .bars { padding: 2px 0; gap: 2px; }

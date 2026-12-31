@@ -275,6 +275,19 @@ No other program can use this input during the measurement.
   program has no effect after the same time. The audio after the de-emphasis ends at 15 kHz. For
   one test signal, P95, P95M and the mean are within 0.02 of those of the original program, if the level is the
   same. Use the values to compare stations or settings of a processor in this program.
+- **Speech meter (screen *Monitor*, experimental):** it is off until you switch it on in *Settings*. The two boxes are then
+  dark. The program needs the folder `speech`, which is in the zip file. Keep it beside the program file. If you replace
+  only the program file, for example in the screen *Remote*, copy this folder one time. The meter needs approximately 15%
+  of one processor core.
+  - **Speech (LUFS):** the loudness of the parts with speech in the last 10 s. Compare it with LUFS-S during the music.
+  - **Speech clarity:** how clear the speech is above music, noise and distortion. A trained network finds the speech
+    sounds, and the program measures how clearly they change ([method LEAP](https://www.isca-archive.org/interspeech_2017/huber17_interspeech.html)).
+    In a test with 64 mixes in Portuguese and English, the mean value was 82% with a voice 20 dB above the background,
+    54% with 4 dB and 21% with −5 dB. The scale is that of this program, and not that of other meters.
+  - The numbers come after 2 s of speech, and disappear some seconds after its end. The network uses the sound of the
+    language only, thus it does not show if a listener knows the words.
+  - Each voice has its own usual value, with differences of 10% to 20%. Use the meter to compare the same voice with
+    different settings or background music. Rap and some songs count as speech.
 - **Graphs of 6 and 24 hours (screen *Statistics*):** the program stores the lowest and the highest value of each
   minute. A short error thus stays visible. A gap is a time without a signal or a measurement. Each station has its own
   graphs, also with a change between the stations. A change of the settings, a stop and the button *Reset* do not

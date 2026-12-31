@@ -28,6 +28,10 @@ impl<T: Copy> Window<T> {
         self.values.clear();
     }
 
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
     pub fn len(&self) -> usize {
         self.values.len()
     }

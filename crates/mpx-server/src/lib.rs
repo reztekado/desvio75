@@ -21,6 +21,7 @@ mod remote;
 mod settings;
 mod source;
 mod speaker;
+mod speech;
 mod storage;
 mod uecp;
 mod update;

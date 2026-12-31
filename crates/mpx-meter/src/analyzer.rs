@@ -10,6 +10,7 @@ use crate::punch::{PunchMeter, PunchReport};
 use crate::rds::{RdsConfig, RdsReceiver, RdsReport};
 use crate::reflection::{ReflectionMeter, ReflectionReport};
 use crate::sca::{ScaConfig, ScaMeter, ScaReport};
+use crate::speech::{SpeechMeter, SpeechNetworks, SpeechReport};
 use crate::stereo::{Deemphasis, StereoMeter, StereoReport};
 use mpx_dsp::frontend::MPX_RATE;
 use mpx_dsp::{FrontEnd, FrontEndConfig, Kernels};
@@ -32,6 +33,8 @@ pub struct AnalyzerConfig {
     /// Also receives the three additional subcarriers of RDS2.
     pub rds2: bool,
     pub sca: Vec<ScaConfig>,
+    /// `None` for no measurement of speech.
+    pub speech: Option<SpeechNetworks>,
     /// Error of the receiver clock in parts per million. A positive value is a clock that is too
     /// fast. It corrects the measured pilot frequency.
     pub clock_ppm: f64,
@@ -74,6 +77,8 @@ pub struct Report {
     pub loudness: LoudnessReport,
     /// `None` until there are sufficient results.
     pub punch: Option<PunchReport>,
+    /// `None` without speech, or if this measurement is off.
+    pub speech: Option<SpeechReport>,
     pub rds: RdsReport,
     pub rds2: Vec<RdsReport>,
     pub sca: Vec<ScaReport>,
@@ -104,6 +109,7 @@ pub struct Analyzer {
     stereo: StereoMeter,
     loudness: LoudnessMeter,
     punch: PunchMeter,
+    speech: Option<SpeechMeter>,
     rds: RdsReceiver,
     rds2: Vec<RdsReceiver>,
     sca: Vec<ScaMeter>,
@@ -130,6 +136,10 @@ impl Analyzer {
             pilot: PilotMeter::new(kernels),
             loudness: LoudnessMeter::new(kernels, stereo.audio_rate()),
             punch: PunchMeter::new(stereo.audio_rate()),
+            speech: config
+                .speech
+                .as_ref()
+                .and_then(|networks| SpeechMeter::new(networks, stereo.audio_rate())),
             stereo,
             rds: rds(RDS_FREQUENCY),
             rds2: if config.rds2 {
@@ -185,6 +195,9 @@ impl Analyzer {
         self.power.reset();
         self.loudness.reset();
         self.punch.reset();
+        if let Some(speech) = &mut self.speech {
+            speech.reset();
+        }
     }
 
     fn process_receiver(&mut self, observe: impl FnMut(BlockSignals)) {
@@ -237,6 +250,9 @@ impl Analyzer {
         if is_valid && self.was_valid {
             self.loudness.process(self.stereo.audio());
             self.punch.process(self.stereo.audio());
+            if let Some(speech) = &mut self.speech {
+                speech.process(self.stereo.audio(), self.loudness.last_power());
+            }
         }
         self.was_valid = is_valid;
         for rds in std::iter::once(&mut self.rds).chain(&mut self.rds2) {
@@ -270,6 +286,7 @@ impl Analyzer {
             stereo: self.stereo.report(),
             loudness,
             punch: self.punch.report(loudness.long_term),
+            speech: self.speech.as_ref().and_then(SpeechMeter::report),
             rds: self.rds.report(),
             rds2: self.rds2.iter().map(RdsReceiver::report).collect(),
             sca: self.sca.iter().map(ScaMeter::report).collect(),

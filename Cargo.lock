@@ -1477,6 +1477,7 @@ dependencies = [
  "mpx-dsp",
  "mpx-sim",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -21,6 +21,7 @@ mod range;
 pub mod rds;
 mod reflection;
 mod sca;
+mod speech;
 mod stereo;
 mod test_tone;
 mod window;
@@ -47,6 +48,7 @@ pub use range::Range;
 pub use rds::{RdsConfig, RdsReport, RdsStatus};
 pub use reflection::ReflectionReport;
 pub use sca::{ScaConfig, ScaReport};
+pub use speech::{SpeechNetworks, SpeechReport};
 pub use stereo::{Deemphasis, LevelReport, StereoReport};
 pub use test_tone::{SineReport, SquareReport, TestTone, TestToneMeter};
 

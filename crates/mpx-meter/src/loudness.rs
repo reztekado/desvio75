@@ -139,7 +139,7 @@ pub struct LoudnessMeter {
     count: usize,
 }
 
-fn lufs(power: f64) -> f64 {
+pub(crate) fn lufs(power: f64) -> f64 {
     -0.691 + 10.0 * power.log10()
 }
 
@@ -191,6 +191,11 @@ impl LoudnessMeter {
             let peak = f64::from(stats.max.max(-stats.min)) / FULL_DEVIATION;
             self.peak = self.peak.max(peak);
         }
+    }
+
+    /// Power of the last block. [`lufs`] gives its loudness.
+    pub fn last_power(&self) -> f64 {
+        self.mean_power(1)
     }
 
     fn mean_power(&self, blocks: usize) -> f64 {
