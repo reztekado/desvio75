@@ -6,3 +6,4 @@ desvio75-settings.json
 desvio75-logs/
 desvio75-reports/
 desvio75-recordings/
+__pycache__/
