@@ -38,8 +38,8 @@ pub struct PunchReport {
     pub mean: f64,
     /// The highest 5% of the scores are above this value in dB.
     pub p95: f64,
-    /// `p95` in percent of `mean`, with the negative sign of the original program. A value nearer to
-    /// 0 is more punch.
+    /// `p95` in percent of `mean`. A lower value is more punch, because the two are negative. The
+    /// original program shows this value with a minus sign.
     pub p95m: Option<f64>,
 }
 
@@ -255,7 +255,7 @@ impl PunchMeter {
         Some(PunchReport {
             mean,
             p95,
-            p95m: (mean < 0.0).then(|| -100.0 * p95 / mean),
+            p95m: (mean < 0.0).then(|| 100.0 * p95 / mean),
         })
     }
 }
@@ -304,7 +304,7 @@ mod tests {
         // A steady tone has no transients.
         let tone = measure(|time| 0.3 * (TAU * 250.0 * time).sin());
         assert!(tone.p95 < -90.0 && tone.mean < -99.0);
-        assert!(kick.p95m > slow.p95m && slow.p95m > tone.p95m);
+        assert!(kick.p95m < slow.p95m && slow.p95m < tone.p95m);
     }
 
     #[test]
@@ -334,7 +334,7 @@ mod tests {
         println!("{report:?}");
         assert!((report.mean - -79.0084).abs() < 0.02);
         assert!((report.p95 - -12.8947).abs() < 0.02);
-        assert!((report.p95m.unwrap() - -16.3207).abs() < 0.02);
+        assert!((report.p95m.unwrap() - 16.3207).abs() < 0.02);
         assert_eq!(meter.scores.iter().filter(Option::is_none).count(), 106);
     }
 

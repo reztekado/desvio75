@@ -1659,7 +1659,7 @@ function audio() {
             element("p", { className: "muted", textContent: "LUFS-L and LUFS-I: mean value of 10 s and since the last reset, without the quiet parts. PSR: sample peak (decay 0.5 dB/s) minus the short-term loudness. A low value shows strong compression." }),
             element("h3", {}, "Punch ", element("small", { textContent: "experimental, Fenton and Lee" })),
             group(punch),
-            element("p", { className: "muted", textContent: "Strength of the beats in the last 7 s, calculated for a loudness of −23 LUFS. P95: the highest 5% of the scores are above this value. More punch gives a higher P95, and a P95M nearer to 0." })),
+            element("p", { className: "muted", textContent: "Strength of the beats in the last 7 s, calculated for a loudness of −23 LUFS. P95: the highest 5% of the scores are above this value. P95M: P95 in percent of the mean value. More punch gives a higher P95 (nearer to 0 dB) and a lower P95M." })),
           card(["Levels ", element("small", { textContent: "deviation, before the de-emphasis" })],
             element("p", { className: "muted", textContent: "Deviation that each channel causes: highest peak and RMS of the last second. This is not the level of the audio that a listener hears. For that level, see De-mod in the screen Monitor." }),
             ...meters.map(({ meter }) => meter.node), correlation.node),

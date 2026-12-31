@@ -265,8 +265,8 @@ No other program can use this input during the measurement.
   have a larger weight. This gives 20 scores in each second. A score without the start of a sound is −100 dB.
   - **P95:** the highest 5% of the scores of the last 7 s are above this value. A higher value is more punch. In
     the listening tests of the authors, this value agreed best with the listeners.
-  - **P95M:** P95 in percent of the mean value, with a negative sign as in the program of the authors. A value
-    nearer to 0 is more punch.
+  - **P95M:** P95 in percent of the mean value. A lower value is more punch: the strong beats are then clearer than
+    the other sounds. The program of the authors shows the same number with a minus sign.
   - **Mean:** the mean value of the scores. The authors did not compare this value alone with listeners. It shows
     mostly how many scores contain the start of a sound.
 
