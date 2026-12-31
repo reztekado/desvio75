@@ -265,13 +265,14 @@ No other program can use this input during the measurement.
   have a larger weight. This gives 20 scores in each second. A score without the start of a sound is −100 dB.
   - **P95:** the highest 5% of the scores of the last 7 s are above this value. A higher value is more punch. In
     the listening tests of the authors, this value agreed best with the listeners.
-  - **P95M:** P95 in percent of the mean value, with a negative sign as in the program of the authors. A value
-    nearer to 0 is more punch.
+  - **P95M:** P95 in percent of the mean value. A lower value is more punch: the strong beats are then clearer than
+    the other sounds. The program of the authors shows the same number with a minus sign.
   - **Mean:** the mean value of the scores. The authors did not compare this value alone with listeners. It shows
     mostly how many scores contain the start of a sound.
 
-  The program calculates the scores for a loudness of −23 LUFS, as in the listening tests. It uses LUFS-I for this,
-  thus the values are not stable immediately after a reset. The audio after the de-emphasis ends at 15 kHz. For
+  The program calculates the scores for a loudness of −23 LUFS, as in the listening tests. It uses LUFS-L for this,
+  because each piece of music in these tests had only 7 s. The first values come after 10 s, and a louder or quieter
+  program has no effect after the same time. The audio after the de-emphasis ends at 15 kHz. For
   one test signal, P95, P95M and the mean are within 0.02 of those of the original program, if the level is the
   same. Use the values to compare stations or settings of a processor in this program.
 - **Graphs of 6 and 24 hours (screen *Statistics*):** the program stores the lowest and the highest value of each
